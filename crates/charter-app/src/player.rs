@@ -312,8 +312,10 @@ impl Player {
                     sound.stop(Tween::default());
                 }
                 let data = sound(&preview(clicks, *volumes));
-                // A preview that cannot play says nothing: playing the song says why.
-                self.previewing = self.device().ok().and_then(|device| device.play(data).ok());
+                let played = self.device().and_then(|device| {
+                    device.play(data).map_err(|error| chain(&error).to_string())
+                });
+                self.previewing = preview_result(played, answers);
             }
             Request::Pause => self.stop(),
             Request::Seek(to) => {
@@ -433,6 +435,19 @@ fn get_or_retry<T, E>(
         *device = None;
     }
     device.get_or_insert_with(init).as_mut()
+}
+
+/// Retain a started preview, or report its failure without ending song playback.
+fn preview_result<T>(played: Result<T, String>, answers: &mut Vec<Answer>) -> Option<T> {
+    match played {
+        Ok(sound) => Some(sound),
+        Err(why) => {
+            answers.push(Answer::Failed {
+                why: format!("Metronome preview failed: {why}"),
+            });
+            None
+        }
+    }
 }
 
 /// `clicks` mixed over silence long enough to hold them.
@@ -594,6 +609,17 @@ mod tests {
         .map(|device| *device);
         assert_eq!(retried.ok(), Some(7));
         assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn preview_failure_is_reported_without_ending_music() {
+        let mut answers = vec![Answer::Playhead(1.0)];
+        assert!(preview_result::<u8>(Err("device not found".to_owned()), &mut answers).is_none());
+        assert!(matches!(
+            answers.as_slice(),
+            [Answer::Playhead(at), Answer::Failed { why }] if (*at - 1.0).abs() < f64::EPSILON && why.contains("device not found")
+        ));
+        assert_eq!(preview_result(Ok(7), &mut answers), Some(7));
     }
 
     #[test]
