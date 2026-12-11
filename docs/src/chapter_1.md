@@ -12,6 +12,13 @@ Charter is a rhythm-game chart editor with a game-neutral core. The shared model
 StepMania, Tap Tap Revenge and osu!mania. A plugin also reads and writes its game's files, as Tap
 Tap Revenge does `.ttr2_track` and Editor on Fire MIDI.
 
+`just layers-check`, also part of `just ci`, checks the declared workspace dependency direction.
+It includes optional, target-specific and build dependencies, but excludes dev-dependencies so
+tests can reuse real plugin fixtures. Plugins depend on the core, not the editor or view;
+only the app composes them into the editor. Direct egui dependencies stay in drawing crates and
+the app, and direct burn dependencies stay in the model crates. A new workspace crate needs an
+explicit place in the check's dependency table.
+
 The editor state is split from drawing. `charter-editor` owns songs, cursor movement, selection,
 undo and redo, markers, layer edits, timing changes and automatic timing search state, playback
 note placement, modes and rates, unsaved-change file flow, recent-file decisions,

@@ -29,6 +29,11 @@ fmt:
 fmt-check:
     cargo fmt --all --check
 
+# Check declared production dependencies without counting test-only plugin fixtures
+layers-check:
+    {{ python }} .github/check-layers.py selftest
+    {{ python }} .github/check-layers.py
+
 # Run the Kani proofs of every crate Kani can build
 kani:
     cargo kani --workspace --exclude charter-beatthis-burn --exclude charter-app --exclude charter-mapperatorinator-burn
@@ -51,7 +56,7 @@ docs-check:
     {{ python }} docs/okf-frontmatter.py check docs/src
 
 # Everything a change should pass before it is committed
-ci: fmt-check clippy test docs docs-check
+ci: fmt-check layers-check clippy test docs docs-check
 
 # Run the editor, passing any arguments on (a song to open)
 run *args:

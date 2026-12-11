@@ -15,6 +15,11 @@ on its own platform. The Windows build links the C runtime in, so it needs no Vi
 redistributable.
 CI tests every push and pull request, and publishes each push to `main` as a prerelease of both
 packages, its notes listing the commits since the one before.
+Tests and Clippy run on Linux with stable Rust. Every push and pull request also checks the
+whole workspace, including test targets, with Rust 1.95.0 on Linux and stable Rust on Windows.
+The format-and-book job also runs `just layers-check` to catch production dependency violations.
+Packaging still runs only outside pull requests; the compatibility checks must pass before CI
+publishes a prerelease.
 
 ## What a package holds
 

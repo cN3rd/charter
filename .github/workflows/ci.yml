@@ -32,6 +32,7 @@ jobs:
         with:
           tool: just,mdbook
       - run: just fmt-check
+      - run: just layers-check
       - run: just docs
       - run: just docs-check
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -70,6 +71,38 @@ jobs:
           tool: just
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
       - run: just ${{ matrix.task }}
+
+  compatibility:
+    name: Check ${{ matrix.platform }} / Rust ${{ matrix.toolchain }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            runner: ubuntu-latest
+            toolchain: 1.95.0
+          - platform: windows
+            runner: windows-latest
+            toolchain: stable
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+      - if: matrix.platform == 'linux'
+        uses: rui314/setup-mold@v1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: compatibility-${{ matrix.platform }}-${{ matrix.toolchain }}
+      - if: matrix.platform == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+      - run: cargo check --locked --workspace --all-targets
 
   kani:
     name: Kani proofs
@@ -150,7 +183,7 @@ jobs:
 
   prerelease:
     name: Prerelease
-    needs: [format-and-book, rust, kani, package]
+    needs: [format-and-book, rust, compatibility, kani, package]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:

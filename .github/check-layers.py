@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Check declared production dependencies, including optional and target-specific edges.
+
+Run with `just layers-check`; `selftest` uses only in-memory Cargo metadata.
+"""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+
+def violations(metadata):
+    allowed = {
+        "charter-core": set(),
+        "charter-editor": {"charter-core"},
+        "charter-audio": {"symphonia-wrap"},
+        "charter-autotiming": {"charter-core", "charter-audio"},
+        "charter-beatthis-burn": {"charter-audio"},
+        "charter-mapperatorinator-burn": {"charter-audio"},
+        "charter-session": {"charter-core", "charter-editor", "charter-audio"},
+        "charter-style": {"charter-core"},
+        "charter-timing": {
+            "charter-core", "charter-editor", "charter-audio",
+            "charter-session", "charter-style",
+        },
+        "charter-ui": {
+            "charter-core", "charter-editor", "charter-audio",
+            "charter-session", "charter-style", "charter-timing",
+        },
+        "symphonia-wrap": set(),
+    }
+    drawing = {"charter-style", "charter-timing", "charter-ui", "charter-app"}
+    models = {"charter-beatthis-burn", "charter-mapperatorinator-burn"}
+    members = set(metadata["workspace_members"])
+    packages = [p for p in metadata["packages"] if p["id"] in members]
+    names = {p["name"] for p in packages}
+    root = Path(metadata["workspace_root"])
+    errors = []
+    for package in packages:
+        name = package["name"]
+        folder = Path(package["manifest_path"]).relative_to(root).parts[0]
+        if folder == "plugins":
+            workspace_dependencies = {"charter-core"}
+        elif name == "charter-app":
+            workspace_dependencies = names
+        elif name in allowed:
+            workspace_dependencies = allowed[name]
+        else:
+            errors.append(f"{name}: classify this workspace member in check-layers.py")
+            continue
+        for dependency in package["dependencies"]:
+            if dependency["kind"] == "dev":
+                continue
+            target = dependency["name"]
+            if target in names and target not in workspace_dependencies:
+                errors.append(f"{name} -> {target}: forbidden workspace dependency")
+            if (
+                target in {"egui", "eframe"}
+                or target.startswith(("egui-", "egui_"))
+            ) and name not in drawing:
+                errors.append(
+                    f"{name} -> {target}: drawing belongs in style, timing, UI or app"
+                )
+            if (
+                target == "burn"
+                or target.startswith(("burn-", "cubecl"))
+            ) and name not in models:
+                errors.append(
+                    f"{name} -> {target}: inference dependencies belong in model crates"
+                )
+    return errors
+
+
+def selftest():
+    def package(name, folder, dependencies=()):
+        return {
+            "id": name,
+            "name": name,
+            "manifest_path": f"/project/{folder}/Cargo.toml",
+            "dependencies": list(dependencies),
+        }
+
+    def dependency(name, kind=None, **extra):
+        return {"name": name, "kind": kind, **extra}
+
+    def metadata(*packages):
+        return {
+            "workspace_root": "/project",
+            "workspace_members": [package["id"] for package in packages],
+            "packages": packages,
+        }
+
+    core = package("charter-core", "crates/charter-core")
+    plugin = package(
+        "charter-stepmania",
+        "plugins/stepmania",
+        [dependency("charter-core")],
+    )
+    editor = package(
+        "charter-editor",
+        "crates/charter-editor",
+        [dependency("charter-core"), dependency("charter-stepmania", "dev")],
+    )
+    assert violations(metadata(core, plugin, editor)) == []
+
+    editor["dependencies"].append(dependency("charter-stepmania", rename="game"))
+    assert violations(metadata(core, plugin, editor)) == [
+        "charter-editor -> charter-stepmania: forbidden workspace dependency"
+    ]
+    editor["dependencies"].pop()
+    editor["dependencies"].append(dependency("egui", optional=True))
+    assert violations(metadata(core, editor)) == [
+        "charter-editor -> egui: drawing belongs in style, timing, UI or app"
+    ]
+    editor["dependencies"][-1] = dependency(
+        "burn", "build", target='cfg(target_os = "windows")'
+    )
+    assert violations(metadata(core, editor)) == [
+        "charter-editor -> burn: inference dependencies belong in model crates"
+    ]
+    plugin["dependencies"].append(dependency("charter-editor"))
+    assert violations(metadata(core, plugin, editor)) == [
+        "charter-stepmania -> charter-editor: forbidden workspace dependency",
+        "charter-editor -> burn: inference dependencies belong in model crates",
+    ]
+    app = package(
+        "charter-app",
+        "crates/charter-app",
+        [dependency("charter-stepmania"), dependency("eframe")],
+    )
+    model = package(
+        "charter-beatthis-burn",
+        "crates/charter-beatthis-burn",
+        [dependency("burn")],
+    )
+    assert violations(metadata(core, app, model)) == []
+    assert violations(metadata(package("new-crate", "crates/new-crate"))) == [
+        "new-crate: classify this workspace member in check-layers.py"
+    ]
+    print("ok")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["selftest"]:
+        selftest()
+    else:
+        result = subprocess.run(
+            ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
+            check=True,
+            stdout=subprocess.PIPE,
+            text=True,
+            cwd=Path(__file__).resolve().parents[1],
+        )
+        errors = violations(json.loads(result.stdout))
+        if errors:
+            print("\n".join(errors), file=sys.stderr)
+            sys.exit(1)
+        print("Production dependency layers: ok")
