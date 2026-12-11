@@ -27,6 +27,7 @@ What each one allows:
   lane of its direction — left in the first lane, right in the last, down in the middle. Slices
   go left or right, and a mega tap covers every lane. Shakes, slices and mega taps may share a
   lane with a tap or hold. The song and each level name a theme, `TTRDJ` unless you set one.
+  Shake heads show directional arrows, slices show `L` or `R`, and mega taps show `M`.
 - **osu!mania** charts keep HP and OD, and their timing can carry scroll speeds, osu!'s green
   lines.
 

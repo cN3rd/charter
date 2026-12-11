@@ -268,6 +268,13 @@ pub trait RulesetPlugin: Debug {
         Vec::new()
     }
 
+    /// Short glyph displayed on a game's custom note, when its kind needs distinction from
+    /// other custom notes. `lanes` is the chart's width.
+    fn note_glyph(&self, object: &Object, lanes: LaneCount) -> Option<&'static str> {
+        let _: (&Object, LaneCount) = (object, lanes);
+        None
+    }
+
     /// A song with no notes made from `song`, which this plugin accepts.
     ///
     /// # Errors

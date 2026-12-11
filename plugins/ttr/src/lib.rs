@@ -832,6 +832,23 @@ impl RulesetPlugin for Plugin {
         ]
     }
 
+    #[expect(
+        clippy::non_ascii_literal,
+        reason = "arrows distinguish directional shakes visually"
+    )]
+    fn note_glyph(&self, object: &Object, lanes: LaneCount) -> Option<&'static str> {
+        let kind = read_note(object, Lanes::of(lanes)?)?;
+        match kind {
+            NoteKind::Shake(Shake::Left) => Some("←"),
+            NoteKind::Shake(Shake::Right) => Some("→"),
+            NoteKind::Shake(Shake::Down) => Some("↓"),
+            NoteKind::Slice(Side::Left) => Some("L"),
+            NoteKind::Slice(Side::Right) => Some("R"),
+            NoteKind::MegaTap => Some("M"),
+            NoteKind::Tap { .. } | NoteKind::Hold { .. } => None,
+        }
+    }
+
     fn text_settings(&self) -> Vec<TextSetting> {
         let theme = |scope, about: &str| TextSetting {
             key: THEME.to_owned(),
@@ -1339,6 +1356,28 @@ mod tests {
     fn lane_object(tick: i32, index: u16, width: u16, kind: &str) -> Value {
         json!({ "tick": tick, "position": { "lane": { "index": index, "width": width } },
                 "kind": kind, "shape": "instant" })
+    }
+
+    #[test]
+    #[expect(
+        clippy::non_ascii_literal,
+        reason = "the displayed arrow is the visible contract"
+    )]
+    fn custom_gestures_have_distinct_glyphs_even_on_the_same_lane() {
+        let shake: Object = serde_json::from_value(lane_object(0, 0, 1, "ttr.shake")).unwrap();
+        let slice: Object = serde_json::from_value(lane_object(0, 0, 1, "ttr.slice")).unwrap();
+        let mega: Object = serde_json::from_value(lane_object(0, 0, 3, "ttr.mega_tap")).unwrap();
+        let lanes = LaneCount::new(3).unwrap();
+        assert_eq!(Plugin.note_glyph(&shake, lanes), Some("←"));
+        assert_eq!(Plugin.note_glyph(&slice, lanes), Some("L"));
+        assert_eq!(Plugin.note_glyph(&mega, lanes), Some("M"));
+        assert_eq!(
+            Plugin.note_glyph(
+                &serde_json::from_value(lane_object(0, 0, 1, "tap")).unwrap(),
+                lanes
+            ),
+            None
+        );
     }
 
     #[expect(

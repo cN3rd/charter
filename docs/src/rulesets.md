@@ -72,6 +72,10 @@ notes a change makes the same merge into one. Tap Tap Revenge offers four:
 - Big tap: a mega tap across every lane.
 - Tap: back to a tap on the note's first lane.
 
+A plugin can supply a short `note_glyph` for a custom note without depending on the drawing
+framework. Tap Tap Revenge uses directional arrows for shakes, `L` and `R` for slices, and `M`
+for a mega tap. The shared notefield draws that glyph on the note head.
+
 A plugin can also read another program's timing: `timing_format` supplies the format's name,
 file extensions and example text for the chooser and paste field, and
 `import_timing` turns text in it into a `Timing` for a given song, with a list of what it left

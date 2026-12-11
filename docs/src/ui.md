@@ -15,7 +15,8 @@ out as it is and how its parts work.
 
 `cargo run -p charter-app` is the editor. `cargo run -p charter-ui --example mock` is a static mock
 of the layout below, with a made-up song in each of StepMania, Tap Tap Revenge, osu!mania, Project
-Sekai and Arcaea. No ruleset plugin draws yet, so charts draw in the shared vocabulary's glyphs.
+Sekai and Arcaea. Charts draw in the shared vocabulary's shapes; a plugin can supply a short
+glyph for its custom notes without drawing through egui itself.
 
 ## Built so far
 

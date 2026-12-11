@@ -376,8 +376,6 @@ pub(super) fn events(
     }
 }
 
-/// One object on lanes, in the shared vocabulary's glyphs: the ruleset draws its own kinds
-/// once plugins can draw.
 /// The colours a note of `kind` draws in: its head, and the body of a sustain.
 pub(crate) fn kind_colours(kind: &Kind) -> (egui::Color32, egui::Color32) {
     match kind {
@@ -419,7 +417,7 @@ pub(super) fn draw_object(
     timing: Valid<'_, Timing>,
     view: View,
     object: &Object,
-    selected: bool,
+    (glyph, selected): (Option<&str>, bool),
     (layer_view, colour, tinted): (
         charter_core::LayerView,
         Option<charter_core::LayerColour>,
@@ -492,6 +490,15 @@ pub(super) fn draw_object(
             } else {
                 colour
             },
+        );
+    }
+    if let Some(glyph) = glyph {
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            glyph,
+            FontId::proportional(11.0),
+            egui::Color32::BLACK,
         );
     }
     for child in &object.children {
@@ -847,7 +854,7 @@ mod tests {
                     chart.timing(),
                     field.view,
                     &object,
-                    false,
+                    (None, false),
                     (
                         charter_core::LayerView::Shown,
                         Some(charter_core::LayerColour::Blue),
@@ -887,6 +894,39 @@ mod tests {
                 "{direction:?}: {stripes:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_plugin_glyph_is_drawn_on_its_note_head() {
+        let song = Song::new(demo::song(), &[&charter_stepmania::Plugin]);
+        let field = field(&song);
+        let chart = song.chart().unwrap();
+        let object = chart.objects().next().unwrap();
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 800.0));
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let canvas = Canvas::new(
+                ui.painter_at(area),
+                Flip {
+                    area,
+                    direction: Direction::Up,
+                },
+            );
+            draw_object(
+                &canvas,
+                &field.columns,
+                chart.timing(),
+                field.view,
+                &object,
+                (Some("M"), false),
+                (charter_core::LayerView::Shown, None, false),
+            );
+        });
+        let painted = output.shapes.iter().any(
+            |shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "M"),
+        );
+        output.textures_delta.clear();
+        assert!(painted);
     }
 
     #[test]

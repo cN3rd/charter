@@ -465,13 +465,17 @@ pub(crate) fn show(
             continue;
         }
         let selected = song.is_selected(object);
+        let glyph = match (song.plugin(), chart.lanes) {
+            (Some(plugin), Some(lane_count)) => plugin.note_glyph(object, lane_count),
+            _ => None,
+        };
         draw_object(
             &clipped,
             columns,
             timing,
             view,
             object,
-            selected,
+            (glyph, selected),
             (layer_view, colour, colour_notes_by_layer),
         );
     }
