@@ -86,9 +86,9 @@ levels of four or five lanes, which that MIDI layout cannot represent.
 Both directions report the losses they know about, such as notes the chosen game plays another
 way, charts that are not one of the four levels, markers and the preview.
 
-**Current gap:** an export merges all layers and drops their names, colours, visibility and
-locks without reporting that loss. Keep the charter JSON as the editable original — a game
-export is not a complete backup of it.
+An export merges all layers and reports the dropped names, order, colours, visibility and locks,
+with the number of layers and charts affected. Keep the charter JSON as the editable original —
+a game export is not a complete backup of it.
 
 ## osu!mania
 

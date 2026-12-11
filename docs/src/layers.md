@@ -156,8 +156,8 @@ named, and a note names its layer.
 - `view` and `locked` are left out when shown and unlocked.
 - Plugins see a note's layer and may ignore it. The built-in games' exported charts merge the
   layers. [Export loss reporting](research/topics/export-loss-reporting.md) requires reporting
-  what is lost; **the current TTR exporter drops layer data without that warning**. Keep the charter
-  JSON to preserve the names, colours, visibility and locks.
+  what is lost; the TTR exporter reports the dropped names, order, colours, visibility and locks,
+  with the number of affected layers and charts. Keep the charter JSON to preserve them.
 
 ## Keys
 

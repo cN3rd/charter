@@ -138,9 +138,9 @@ preview and artwork that is neither PNG nor JPEG. In MIDI it also leaves out the
 artwork and themes and levels of four or five lanes, which this adapter's MIDI layout does not
 represent.
 
-Layers are merged, and their names, colours, visibility and locks are dropped without a loss
-entry. This reporting gap is described in [the layers design](layers.md#in-the-file); a game
-export is not a complete backup of the charter document.
+Layers are merged. Export reports the dropped names, order, colours, visibility and locks,
+including the number of layers and charts affected. As [the layers design](layers.md#in-the-file)
+explains, a game export is not a complete backup of the charter document.
 
 `plist` reads and writes the property list and `midly` the MIDI file; the plugin walks the
 archive's fixed shape itself, since the keyed-archive crates decode by unbounded recursion and

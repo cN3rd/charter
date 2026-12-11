@@ -582,6 +582,24 @@ pub(crate) fn from_song(
     report: &mut Report,
 ) -> Result<Track, String> {
     let song = Song::try_from(valid).map_err(|why| why.to_string())?;
+    let (layers, charts) = valid
+        .document()
+        .charts
+        .iter()
+        .filter(|chart| !chart.layers.is_empty())
+        .fold((0_usize, 0_usize), |(layers, charts), chart| {
+            (
+                layers.saturating_add(chart.layers.len()),
+                charts.saturating_add(1),
+            )
+        });
+    if layers > 0 {
+        let layer_word = if layers == 1 { "layer" } else { "layers" };
+        let chart_word = if charts == 1 { "chart" } else { "charts" };
+        report.add(format!(
+            "layer names, order, colours, visibility and locks ({layers} {layer_word} across {charts} {chart_word})"
+        ));
+    }
     let ticks_per_beat = song.ticks_per_beat();
     for _ in song.markers() {
         report.add("a section or bookmark marker");
@@ -1131,6 +1149,34 @@ mod tests {
                 "a left slice, which Tap Tap Revenge plays as a left shake",
                 "the chart \"Unlevelled\", which is none of the four levels",
             ]
+        );
+    }
+
+    #[test]
+    fn export_reports_layer_presentation_lost_across_charts() {
+        let mut report = Report::default();
+        let original = song(
+            vec![
+                level(Difficulty::Easy, Vec::new()),
+                level(Difficulty::Hard, Vec::new()),
+            ],
+            &mut report,
+        )
+        .to_document();
+        let mut value = serde_json::to_value(original.document()).unwrap();
+        value["charts"][0]["layers"] = serde_json::json!([
+            {"name":"Lead","colour":"red","view":"ghosted","locked":true},
+            {"name":"Backing","colour":"blue"}
+        ]);
+        value["charts"][1]["layers"] = serde_json::json!([
+            {"name":"Lead","colour":"green"}
+        ]);
+        let valid = ValidDocument::from_json(&serde_json::to_vec(&value).unwrap()).unwrap();
+        let exported = from_song(&valid, Preset::Revenge, &mut report).unwrap();
+        assert_eq!(exported.levels.len(), 2);
+        assert_eq!(
+            report.into_lines(),
+            ["layer names, order, colours, visibility and locks (3 layers across 2 charts)"]
         );
     }
 

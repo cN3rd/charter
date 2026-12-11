@@ -297,7 +297,8 @@ mod tests {
         assert_eq!(
             harness.state().message(),
             Some(
-                "Exported Editor on Fire MIDI to /out/notes.mid, leaving out the artist, which a \
+                "Exported Editor on Fire MIDI to /out/notes.mid, leaving out layer names, order, \
+                 colours, visibility and locks (1 layer across 1 chart); the artist, which a \
                  MIDI file has no place for; the theme, which a MIDI file has no place for."
             )
         );
@@ -463,7 +464,8 @@ mod tests {
             harness.state().message(),
             Some(
                 "Exported Tap Tap Revenge track to /out/sudo.track/taptrack.ttr2_track, leaving \
-                 out the preview, which the game has no place for."
+                 out layer names, order, colours, visibility and locks (1 layer across 1 chart); \
+                 the preview, which the game has no place for."
             )
         );
     }
