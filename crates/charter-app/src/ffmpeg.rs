@@ -15,6 +15,8 @@ use crate::report::chain;
 pub(crate) struct Ffmpeg {
     /// Setting last checked, or none before the first frame.
     checked: Option<String>,
+    /// Probe currently checking the selected setting without blocking the frame.
+    checking: Option<(String, Receiver<Option<PathBuf>>)>,
     /// Executable whose version check succeeded.
     pub(crate) binary: Option<PathBuf>,
     /// Charter's data folder, or none when the host has no place for a release.
@@ -33,6 +35,31 @@ enum Progress {
 }
 
 impl Ffmpeg {
+    /// Probe a changed setting on a worker; polling `update` delivers its answer.
+    pub(crate) fn refresh_async(
+        &mut self,
+        session: &Session,
+        find: impl FnOnce(&str) -> Option<PathBuf> + Send + 'static,
+    ) -> bool {
+        let configured = &session.settings().ffmpeg_path;
+        let current = self
+            .checking
+            .as_ref()
+            .map_or(self.checked.as_ref(), |(path, _)| Some(path));
+        if current == Some(configured) {
+            return false;
+        }
+        let configured = configured.clone();
+        let (send, receive) = std::sync::mpsc::channel();
+        let chosen = configured.clone();
+        std::thread::spawn(move || {
+            drop(send.send(find(&chosen)));
+        });
+        self.binary = None;
+        self.checking = Some((configured, receive));
+        true
+    }
+
     /// Identity of the installation whose receiver is still active.
     pub(crate) fn ticket(&self) -> Option<Ticket> {
         self.download.as_ref().map(|(ticket, _)| *ticket)
@@ -49,28 +76,6 @@ impl Ffmpeg {
             folder,
             ..Self::default()
         }
-    }
-
-    /// Check on first draw and after a setting changes, reporting the result to the host.
-    pub(crate) fn refresh(
-        &mut self,
-        session: &Session,
-        answers: &mut Vec<Answer>,
-        find: impl FnOnce(&str) -> Option<PathBuf>,
-    ) -> bool {
-        let configured = &session.settings().ffmpeg_path;
-        if self.checked.as_ref() == Some(configured) {
-            return false;
-        }
-        self.binary = find(configured);
-        self.checked = Some(configured.clone());
-        if self.binary.is_some() {
-            self.cancel();
-        }
-        answers.push(Answer::FfmpegFound {
-            binary: self.binary.clone(),
-        });
-        true
     }
 
     /// Install the release for `platform` on a worker after the user agreed.
@@ -113,6 +118,42 @@ impl Ffmpeg {
 
     /// Relay worker progress and results; true while the worker is still active.
     pub(crate) fn update(&mut self, answers: &mut Vec<Answer>) -> bool {
+        let checking = self.update_check(answers);
+        self.update_download(answers) | checking
+    }
+
+    /// Poll the current probe and report the resolved path or a worker failure.
+    fn update_check(&mut self, answers: &mut Vec<Answer>) -> bool {
+        let Some((configured, receive)) = &self.checking else {
+            return false;
+        };
+        let configured = configured.clone();
+        let binary = match receive.try_recv() {
+            Ok(binary) => binary,
+            Err(TryRecvError::Empty) => return true,
+            Err(TryRecvError::Disconnected) => {
+                self.checking = None;
+                self.checked = Some(configured);
+                self.binary = None;
+                answers.push(Answer::FfmpegFound { binary: None });
+                answers.push(Answer::Failed {
+                    why: "the ffmpeg probe stopped before reporting its result".to_owned(),
+                });
+                return false;
+            }
+        };
+        self.checking = None;
+        self.checked = Some(configured);
+        self.binary.clone_from(&binary);
+        if binary.is_some() {
+            self.cancel();
+        }
+        answers.push(Answer::FfmpegFound { binary });
+        false
+    }
+
+    /// Poll installation progress separately from the executable probe.
+    fn update_download(&mut self, answers: &mut Vec<Answer>) -> bool {
         let Some((requested, work)) = &self.download else {
             return false;
         };
@@ -167,12 +208,29 @@ impl Ffmpeg {
 
 /// Check whether a candidate executable can print its version.
 fn runs(candidate: &Path) -> bool {
-    std::process::Command::new(candidate)
+    let Ok(mut child) = std::process::Command::new(candidate)
         .arg("-version")
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+        .spawn()
+    else {
+        return false;
+    };
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if started.elapsed() < std::time::Duration::from_secs(2) => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Ok(None) | Err(_) => {
+                drop(child.kill());
+                drop(child.wait());
+                return false;
+            }
+        }
+    }
 }
 
 /// Check that a candidate file runs `-version`, preferring the setting over the PATH.
@@ -645,28 +703,135 @@ mod tests {
         let mut session = Session::default();
         let mut answers = Vec::new();
         let mut ffmpeg = Ffmpeg::default();
-        assert!(ffmpeg.refresh(&session, &mut answers, |configured| {
+        let (ready, called) = std::sync::mpsc::channel();
+        assert!(ffmpeg.refresh_async(&session, move |configured| {
             assert!(configured.is_empty());
+            ready.send(()).unwrap();
             Some(PathBuf::from("/usr/bin/ffmpeg"))
         }));
+        called.recv().unwrap();
+        while ffmpeg.update(&mut answers) {
+            std::thread::yield_now();
+        }
         assert_eq!(ffmpeg.binary, Some(PathBuf::from("/usr/bin/ffmpeg")));
         assert!(
             matches!(answers.pop(), Some(Answer::FfmpegFound { binary: Some(path) }) if path == Path::new("/usr/bin/ffmpeg"))
         );
-        assert!(!ffmpeg.refresh(&session, &mut answers, |_| panic!("already checked")));
+        assert!(!ffmpeg.refresh_async(&session, |_| panic!("already checked")));
         assert!(answers.is_empty());
 
         session.answer(Answer::UsedFfmpegPath {
             path: Path::new("/tools/ffmpeg").to_path_buf(),
         });
-        assert!(ffmpeg.refresh(&session, &mut answers, |configured| {
+        let (ready_again, called_again) = std::sync::mpsc::channel();
+        assert!(ffmpeg.refresh_async(&session, move |configured| {
             assert_eq!(configured, "/tools/ffmpeg");
+            ready_again.send(()).unwrap();
             Some(PathBuf::from("/tools/ffmpeg"))
         }));
+        called_again.recv().unwrap();
+        while ffmpeg.update(&mut answers) {
+            std::thread::yield_now();
+        }
         assert_eq!(ffmpeg.binary, Some(PathBuf::from("/tools/ffmpeg")));
         assert!(
             matches!(answers.pop(), Some(Answer::FfmpegFound { binary: Some(path) }) if path == Path::new("/tools/ffmpeg"))
         );
+    }
+
+    #[test]
+    fn reverting_a_setting_while_a_probe_runs_ignores_the_obsolete_result() {
+        let mut session = Session::default();
+        session.answer(Answer::UsedFfmpegPath {
+            path: PathBuf::from("/tools/a"),
+        });
+        let mut ffmpeg = Ffmpeg::default();
+        let mut answers = Vec::new();
+        let (ready, called) = std::sync::mpsc::channel();
+        assert!(ffmpeg.refresh_async(&session, move |_| {
+            ready.send(()).unwrap();
+            Some(PathBuf::from("/tools/a"))
+        }));
+        called.recv().unwrap();
+        while ffmpeg.update(&mut answers) {
+            std::thread::yield_now();
+        }
+        assert_eq!(ffmpeg.binary, Some(PathBuf::from("/tools/a")));
+        answers.clear();
+
+        session.answer(Answer::UsedFfmpegPath {
+            path: PathBuf::from("/tools/b"),
+        });
+        let (release, blocked) = std::sync::mpsc::channel();
+        let (entered, running) = std::sync::mpsc::channel();
+        assert!(ffmpeg.refresh_async(&session, move |_| {
+            entered.send(()).unwrap();
+            if blocked.recv().is_err() {
+                return None;
+            }
+            Some(PathBuf::from("/tools/b"))
+        }));
+        running.recv().unwrap();
+        session.answer(Answer::UsedFfmpegPath {
+            path: PathBuf::from("/tools/a"),
+        });
+        let (ready_again, called_again) = std::sync::mpsc::channel();
+        let restarted = ffmpeg.refresh_async(&session, move |_| {
+            ready_again.send(()).unwrap();
+            Some(PathBuf::from("/tools/a"))
+        });
+        release.send(()).unwrap();
+        assert!(
+            restarted,
+            "the current setting must supersede the in-flight probe"
+        );
+        called_again.recv().unwrap();
+        while ffmpeg.update(&mut answers) {
+            std::thread::yield_now();
+        }
+        assert_eq!(ffmpeg.binary, Some(PathBuf::from("/tools/a")));
+        assert!(
+            matches!(answers.as_slice(), [Answer::FfmpegFound { binary: Some(path) }]
+                if path == Path::new("/tools/a"))
+        );
+    }
+
+    #[test]
+    fn checking_ffmpeg_does_not_run_the_probe_on_the_frame_thread() {
+        let session = Session::default();
+        let (send, receive) = std::sync::mpsc::channel();
+        let mut ffmpeg = Ffmpeg::default();
+        ffmpeg.refresh_async(&session, move |_| {
+            send.send(std::thread::current().id()).unwrap();
+            None
+        });
+        assert_ne!(receive.recv().unwrap(), std::thread::current().id());
+    }
+
+    #[test]
+    fn a_new_setting_stops_exports_from_using_the_old_binary_during_the_probe() {
+        let session = Session::default();
+        let mut ffmpeg = Ffmpeg {
+            binary: Some(PathBuf::from("/old/ffmpeg")),
+            ..Ffmpeg::default()
+        };
+        assert!(ffmpeg.refresh_async(&session, |_| None));
+        assert_eq!(ffmpeg.binary, None);
+    }
+
+    #[test]
+    fn a_stopped_ffmpeg_probe_reports_an_error() {
+        let (send, receive) = std::sync::mpsc::channel();
+        drop(send);
+        let mut ffmpeg = Ffmpeg {
+            checking: Some((String::new(), receive)),
+            ..Ffmpeg::default()
+        };
+        let mut answers = Vec::new();
+        assert!(!ffmpeg.update(&mut answers));
+        assert!(answers.iter().any(
+            |answer| matches!(answer, Answer::Failed { why } if why.contains("probe stopped"))
+        ));
     }
 
     #[test]

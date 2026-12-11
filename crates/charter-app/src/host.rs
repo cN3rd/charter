@@ -67,7 +67,7 @@ impl<D: Disk + 'static> eframe::App for Host<D> {
         if self
             .service
             .ffmpeg
-            .refresh(&self.session, &mut answers, ffmpeg::installed)
+            .refresh_async(&self.session, ffmpeg::installed)
         {
             ui.ctx().request_repaint();
         }
@@ -77,7 +77,7 @@ impl<D: Disk + 'static> eframe::App for Host<D> {
         if self
             .service
             .ffmpeg
-            .refresh(&self.session, &mut answers, ffmpeg::installed)
+            .refresh_async(&self.session, ffmpeg::installed)
         {
             ui.ctx().request_repaint();
         }
