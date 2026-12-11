@@ -78,6 +78,14 @@ fn stage_rates(rate: f64, pitch: Pitch) -> Vec<f64> {
     rates
 }
 
+/// The first engine's source cursor and end-of-stream phase.
+enum SourceFeed {
+    /// Next unread source frame.
+    Feeding(usize),
+    /// The source has accepted its end-of-stream marker.
+    Finished,
+}
+
 /// Engines in a row, the first fed source frames and each later one fed the one before's output.
 struct Chain {
     /// The engines, first to last.
@@ -86,6 +94,8 @@ struct Chain {
     rates: Vec<f64>,
     /// Output of each engine but the last, rendered and not yet taken by the next.
     carried: Vec<Vec<f32>>,
+    /// Cursor and end-of-stream state for the first engine's source.
+    feed: SourceFeed,
 }
 
 impl Chain {
@@ -111,21 +121,25 @@ impl Chain {
             carried: vec![Vec::new(); stages.len()],
             stages,
             rates: rates.to_vec(),
+            feed: SourceFeed::Feeding(0),
         })
     }
 
+    /// Restart the first source at the chosen source frame.
+    fn start(&mut self, at: usize) {
+        self.feed = SourceFeed::Feeding(at);
+        if let Some(first) = self.stages.first_mut() {
+            first
+                .source
+                .set_track_position(u64::try_from(at).unwrap_or(u64::MAX));
+        }
+    }
+
     /// Renders the next [`CHUNK`] frames, interleaved, into `out`, taking source frames from
-    /// `frames` from `fed` on and moving `fed` past those taken. Tells the first engine the
-    /// source has ended once `finished` is not set and it has all of them.
-    fn render(
-        &mut self,
-        frames: &[[f32; 2]],
-        fed: &mut usize,
-        finished: &mut bool,
-        out: &mut [f32],
-    ) {
+    /// `frames`, and closing the first source once all frames have been handed off.
+    fn render(&mut self, frames: &[[f32; 2]], out: &mut [f32]) {
         let last = self.stages.len().saturating_sub(1);
-        self.fill(last, frames, fed, finished);
+        self.fill(last, frames);
         if let Some(stage) = self.stages.get_mut(last) {
             stage.processor.process(out);
         }
@@ -133,7 +147,7 @@ impl Chain {
 
     /// Gives engine `index` what its next chunk needs: source frames for the first, the output
     /// of the one before for the rest.
-    fn fill(&mut self, index: usize, frames: &[[f32; 2]], fed: &mut usize, finished: &mut bool) {
+    fn fill(&mut self, index: usize, frames: &[[f32; 2]]) {
         let Some(&rate) = self.rates.get(index) else {
             return;
         };
@@ -142,17 +156,22 @@ impl Chain {
                 return;
             };
             let source = &mut stage.source;
-            while *fed < frames.len() && source.occupied_frames() < source.demand_hint(CHUNK, rate)
-            {
-                let end = fed.saturating_add(FEED).min(frames.len());
-                let taken = source.push(frames.get(*fed..end).unwrap_or_default().as_flattened());
-                if taken == 0 {
-                    break;
+            if let SourceFeed::Feeding(mut at) = self.feed {
+                while at < frames.len()
+                    && source.occupied_frames() < source.demand_hint(CHUNK, rate)
+                {
+                    let end = at.saturating_add(FEED).min(frames.len());
+                    let taken = source.push(frames.get(at..end).unwrap_or_default().as_flattened());
+                    if taken == 0 {
+                        break;
+                    }
+                    at = at.saturating_add(taken);
                 }
-                *fed = fed.saturating_add(taken);
-            }
-            if *fed >= frames.len() && !*finished {
-                *finished = source.finish();
+                self.feed = if at >= frames.len() && source.finish() {
+                    SourceFeed::Finished
+                } else {
+                    SourceFeed::Feeding(at)
+                };
             }
             return;
         }
@@ -167,7 +186,7 @@ impl Chain {
                 return;
             }
             if waiting.is_empty() {
-                self.fill(before, frames, fed, finished);
+                self.fill(before, frames);
                 let mut chunk = [0.0; CHUNK * 2];
                 if let Some(upstream) = self.stages.get_mut(before) {
                     upstream.processor.process(&mut chunk);
@@ -236,12 +255,11 @@ fn lead(rates: &[f64], sample_rate: u32, pitch: Pitch) -> Option<f64> {
         *frame = [narrow(envelope * (at * hertz * std::f64::consts::TAU).sin()); 2];
     }
     let frames = frame_index_from_f64((frame_index_as_f64(CLICK_AT) * 1.5 / rate).ceil());
-    let (mut fed, mut finished) = (0, false);
     let (mut energy, mut weighted) = (0.0, 0.0);
     let mut out = [0.0; CHUNK * 2];
     let mut at = 0;
     while at < frames {
-        chain.render(&click, &mut fed, &mut finished, &mut out);
+        chain.render(&click, &mut out);
         for [left, _] in out.as_chunks::<2>().0 {
             let power = f64::from(*left).powi(2);
             energy += power;
@@ -276,10 +294,6 @@ pub(crate) struct Stretched {
     chain: Chain,
     /// How far ahead of the source frame its output frame says the chain plays, in source frames.
     lead: f64,
-    /// Source frames handed to the chain so far.
-    fed: usize,
-    /// Whether the chain has been told the source has ended.
-    finished: bool,
     /// Silent frames to play before the chain's, where the song starts too soon to feed early.
     silence: usize,
 }
@@ -305,8 +319,6 @@ impl Stretched {
             heard: 0,
             chain,
             lead,
-            fed: 0,
-            finished: false,
             silence: 0,
         };
         stretched.start(0.0);
@@ -327,19 +339,14 @@ impl Stretched {
     /// or from the start after silence as long as the song does not reach.
     fn start(&mut self, from: f64) {
         let feed = from - self.lead;
-        if feed < 0.0 {
-            self.fed = 0;
+        let at = if feed < 0.0 {
             self.silence = frame_index_from_f64((-feed / self.rate).round());
+            0
         } else {
-            self.fed = frame_index_from_f64(feed.round()).min(self.track.frames().len());
             self.silence = 0;
-        }
-        if let Some(first) = self.chain.stages.first_mut() {
-            first
-                .source
-                .set_track_position(u64::try_from(self.fed).unwrap_or(u64::MAX));
-        }
-        self.finished = false;
+            frame_index_from_f64(feed.round()).min(self.track.frames().len())
+        };
+        self.chain.start(at);
     }
 }
 
@@ -363,12 +370,7 @@ impl Decoder for Stretched {
             vec![[0.0; 2]; quiet]
         } else {
             let mut out = [0.0; CHUNK * 2];
-            self.chain.render(
-                self.track.frames(),
-                &mut self.fed,
-                &mut self.finished,
-                &mut out,
-            );
+            self.chain.render(self.track.frames(), &mut out);
             let music = self.music;
             out.as_chunks::<2>()
                 .0
@@ -540,6 +542,19 @@ mod tests {
             decoded(&mut stretched, CHUNK)
                 .iter()
                 .all(|sample| sample.abs() < 1e-3)
+        );
+    }
+
+    #[test]
+    fn seeking_back_after_eof_resumes_source_audio() {
+        let mut stretched = playing(tone(440.0, 3.0, 0.0), 0.5, Pitch::Kept).unwrap();
+        let until = stretched.num_frames() + CHUNK * 2;
+        drop(decoded(&mut stretched, until));
+        stretched.seek(2 * 44_100).unwrap();
+        let resumed = decoded(&mut stretched, 44_100);
+        assert!(
+            resumed[22_050..].iter().any(|sample| sample.abs() > 0.1),
+            "seeking back from EOF must restart the source feed"
         );
     }
 
