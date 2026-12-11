@@ -1,35 +1,35 @@
-//! A made-up song the editor can open without a file, built through the same validation as any
-//! other document.
+//! A StepMania example with two difficulties over varied timing.
 
 use charter_core::ValidDocument;
 use serde_json::{Value, json};
 
-/// Ticks in a sixteenth note and in a 4/4 measure, at the default resolution the demo uses.
+/// Ticks in a sixteenth note, at the resolution the demo uses.
 const SIXTEENTH: i64 = 240;
-/// Ticks in one 4/4 measure of the demo.
+/// Ticks in a 4/4 measure.
 const MEASURE: i64 = 16 * SIXTEENTH;
 /// Ticks in a 7/8 measure.
 const SEVEN_EIGHT_MEASURE: i64 = 14 * SIXTEENTH;
-
-/// Tick where the demo's verse begins, after eight 4/4 measures.
+/// Where the verse begins, after eight 4/4 measures.
 const VERSE: i64 = 8 * MEASURE;
-/// Tick where the demo's chorus begins, after sixteen 4/4 measures.
+/// Where the chorus begins, after sixteen 4/4 measures.
 const CHORUS: i64 = 16 * MEASURE;
-/// Tick where the demo switches to 7/8, after twenty-four 4/4 measures.
+/// Where 7/8 begins, after twenty-four 4/4 measures.
 const BRIDGE: i64 = 24 * MEASURE;
-/// Tick where the demo returns to 4/4, after four 7/8 measures.
+/// Where 4/4 returns, after four 7/8 measures.
 const OUTRO: i64 = BRIDGE + 4 * SEVEN_EIGHT_MEASURE;
-/// Tick just beyond the four 4/4 measures of the outro.
+/// End of the four 4/4 outro measures.
 const END: i64 = OUTRO + 4 * MEASURE;
 
-/// The demo song: two StepMania dance-single charts over a tempo change, a stop and a spell of
-/// 7/8.
+/// Two dance-single charts over a tempo change, a stop and a spell of 7/8.
 ///
 /// # Panics
 ///
-/// Never: the demo is fixed data, and a test checks that it validates.
+/// Never: the fixed example data is checked by the plugin's tests.
 #[must_use]
-#[expect(clippy::expect_used, reason = "fixed demo data is checked by a test")]
+#[expect(
+    clippy::expect_used,
+    reason = "fixed example data is checked by a test"
+)]
 pub fn song() -> ValidDocument {
     let document = json!({
         "format_version": 1,
@@ -82,8 +82,7 @@ fn easy() -> Vec<Value> {
     chart.objects
 }
 
-/// Eighth notes with holds and rolls, a sixteenth stream through the chorus, and mines through
-/// the bridge.
+/// Eighth notes with holds and rolls, a chorus stream and bridge mines.
 fn hard() -> Vec<Value> {
     let mut chart = Placer::default();
     for tick in (0..END).filter(|tick| tick.rem_euclid(SIXTEENTH) == 0) {
@@ -137,17 +136,17 @@ fn walk(step: i64, lanes: &[usize]) -> usize {
     lanes.get(at).copied().unwrap_or(0)
 }
 
-/// Notes in tick order, skipping any lane that a sustain still covers so no two share a lane.
+/// Places notes in tick order without overlaps on any lane.
 #[derive(Default)]
 struct Placer {
-    /// Objects already placed, in tick order.
+    /// Notes already placed.
     objects: Vec<Value>,
-    /// First available tick on each of the four demo lanes.
+    /// First available tick on each lane.
     free_from: [i64; 4],
 }
 
 impl Placer {
-    /// Places a note, sustained for `length` ticks when that is not 0, unless its lane is busy.
+    /// Places a note unless its lane is busy.
     fn place(&mut self, tick: i64, lane: usize, kind: &str, length: i64, clap: bool) {
         let Some(free_from) = self.free_from.get_mut(lane) else {
             return;
@@ -175,38 +174,44 @@ impl Placer {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use charter_core::{Kind, RulesetPlugin, Shape, TimingKind};
 
-    use super::*;
-
     #[test]
-    fn the_demo_song_is_one_the_stepmania_plugin_accepts() {
-        charter_stepmania::Plugin.check(&song()).unwrap();
+    fn example_song_is_editable_with_stepmania_rules() {
+        let demo = crate::Plugin
+            .demo_song()
+            .expect("StepMania offers an example");
+        crate::Plugin.check(&demo).unwrap();
+        assert_eq!(
+            demo.charts()
+                .map(|chart| chart.name.clone())
+                .collect::<Vec<_>>(),
+            ["Easy", "Hard"]
+        );
     }
 
     #[test]
-    fn the_demo_song_has_an_easy_and_a_hard_chart_over_varied_timing() {
-        let song = song();
-        let names: Vec<_> = song.charts().map(|chart| chart.name.clone()).collect();
-        assert_eq!(names, ["Easy", "Hard"]);
-        let timing = &song.document().timing.events;
-        for kind in ["stop", "bpm change", "time signature"] {
-            let found = match kind {
-                "stop" => timing.iter().any(|e| matches!(e.kind, TimingKind::Stop(_))),
-                "bpm change" => song.document().timing.anchors.len() > 1,
-                _ => timing
-                    .iter()
-                    .any(|e| matches!(e.kind, TimingKind::TimeSignature(_))),
-            };
-            assert!(found, "the demo timing has a {kind}");
-        }
-        let hard: Vec<_> = song.charts().nth(1).unwrap().objects().collect();
-        assert!(hard.len() > 200, "{} objects", hard.len());
+    fn example_has_varied_timing_and_gesture_kinds() {
+        let document = song();
+        let timing = &document.document().timing;
+        assert!(timing.anchors.len() > 1);
+        assert!(
+            timing
+                .events
+                .iter()
+                .any(|event| matches!(event.kind, TimingKind::Stop(_)))
+        );
+        assert!(
+            timing
+                .events
+                .iter()
+                .any(|event| matches!(event.kind, TimingKind::TimeSignature(_)))
+        );
+        let hard: Vec<_> = document.charts().nth(1).unwrap().objects().collect();
+        assert!(hard.len() > 200);
         for kind in [Kind::Tap, Kind::Hold, Kind::Roll, Kind::Mine] {
-            assert!(
-                hard.iter().any(|object| object.kind == kind),
-                "the hard chart has a {kind}"
-            );
+            assert!(hard.iter().any(|object| object.kind == kind));
         }
         assert!(
             hard.iter()

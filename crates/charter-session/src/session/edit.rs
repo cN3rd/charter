@@ -238,7 +238,8 @@ pub(super) fn refused(refusal: impl std::fmt::Display) -> String {
 mod tests {
     use super::*;
     use crate::test_support::PLUGINS;
-    use charter_editor::{OpenSong, Song, demo};
+    use charter_editor::{OpenSong, Song};
+    use charter_stepmania::demo;
 
     #[test]
     fn layer_edits_update_the_song_and_report_refusals() {

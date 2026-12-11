@@ -182,11 +182,18 @@ impl<D: Disk> Service<D> {
                 }
             }
             Request::ChooseTimingFile => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("osu! beatmap", &["osu"])
-                    .add_filter("text", &["txt"])
-                    .pick_file()
-                {
+                let dialog =
+                    session
+                        .plugins()
+                        .iter()
+                        .fold(rfd::FileDialog::new(), |dialog, plugin| {
+                            if let Some(format) = plugin.timing_format() {
+                                dialog.add_filter(format.name, format.extensions)
+                            } else {
+                                dialog
+                            }
+                        });
+                if let Some(path) = dialog.add_filter("text", &["txt"]).pick_file() {
                     self.read_timing(&path, answers);
                 }
             }

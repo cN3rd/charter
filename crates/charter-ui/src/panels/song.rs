@@ -472,7 +472,7 @@ mod tests {
 
     #[test]
     fn a_song_waiting_for_audio_shows_no_filename_placeholder() {
-        let bytes = charter_editor::demo::song().to_json().unwrap();
+        let bytes = charter_stepmania::demo::song().to_json().unwrap();
         let bytes = String::from_utf8(bytes)
             .unwrap()
             .replace("demo.ogg", crate::new_song::NO_AUDIO);
@@ -496,7 +496,7 @@ mod tests {
     #[test]
     fn expanded_chart_settings_and_samples_show_their_values() {
         let mut document: Value =
-            serde_json::from_slice(&charter_editor::demo::song().to_json().unwrap()).unwrap();
+            serde_json::from_slice(&charter_stepmania::demo::song().to_json().unwrap()).unwrap();
         document["charts"][0]["settings"] = serde_json::json!({"level": 7});
         document["samples"]["drum"] = serde_json::json!("kick.wav");
         let song = Song::open(&serde_json::to_vec(&document).unwrap(), &[]).unwrap();
@@ -515,7 +515,7 @@ mod tests {
     fn ttr_song(name: &str, level: Option<usize>) -> Song {
         let document = charter_ttr::Plugin
             .new_song(&charter_core::NewSong {
-                metadata: charter_editor::demo::song().document().metadata.clone(),
+                metadata: charter_stepmania::demo::song().document().metadata.clone(),
                 layout: 0,
                 charts: vec![charter_core::NewChart {
                     name: name.to_owned(),
@@ -654,7 +654,7 @@ mod tests {
     #[test]
     fn a_chart_without_lanes_is_named_as_such_in_the_song_panel() {
         let mut document: Value =
-            serde_json::from_slice(&charter_editor::demo::song().to_json().unwrap()).unwrap();
+            serde_json::from_slice(&charter_stepmania::demo::song().to_json().unwrap()).unwrap();
         document["charts"][0]["lanes"] = Value::Null;
         document["charts"][0]["objects"] = serde_json::json!([]);
         let song = Song::open(&serde_json::to_vec(&document).unwrap(), &[]).unwrap();
@@ -684,7 +684,7 @@ mod tests {
             .unwrap();
         let song = game
             .new_song(&charter_core::NewSong {
-                metadata: charter_editor::demo::song().document().metadata.clone(),
+                metadata: charter_stepmania::demo::song().document().metadata.clone(),
                 layout,
                 charts: vec![charter_core::NewChart::named("Hard")],
             })
@@ -729,7 +729,7 @@ mod tests {
     }
 
     fn editable_panel() -> Harness<'static, (Song, SongDrafts, Vec<Action>, Option<String>)> {
-        let mut value = serde_json::to_value(charter_editor::demo::song().document()).unwrap();
+        let mut value = serde_json::to_value(charter_stepmania::demo::song().document()).unwrap();
         value["metadata"]["preview"] =
             serde_json::json!({"start_seconds": 1.0, "length_seconds": 2.0});
         let song = Song::open(
@@ -758,7 +758,7 @@ mod tests {
 
     #[test]
     fn a_read_only_song_disables_adding_a_layer() {
-        let song = Song::new(charter_editor::demo::song(), &[]);
+        let song = Song::new(charter_stepmania::demo::song(), &[]);
         assert!(song.read_only().is_some());
         assert!(song.chart().is_some());
         let mut harness = Harness::builder().build_ui_state(
@@ -1147,7 +1147,10 @@ mod tests {
 
     #[test]
     fn status_bar_switches_the_active_layer_from_its_menu() {
-        let mut song = Song::new(charter_editor::demo::song(), &[&charter_stepmania::Plugin]);
+        let mut song = Song::new(
+            charter_stepmania::demo::song(),
+            &[&charter_stepmania::Plugin],
+        );
         song.add_layer().unwrap();
         let mut harness = Harness::builder().build_ui_state(
             |ui, (song, actions): &mut (Song, Vec<Action>)| {
@@ -1170,7 +1173,10 @@ mod tests {
 
     #[test]
     fn status_bar_names_the_active_layer_even_in_a_single_layer_chart() {
-        let song = Song::new(charter_editor::demo::song(), &[&charter_stepmania::Plugin]);
+        let song = Song::new(
+            charter_stepmania::demo::song(),
+            &[&charter_stepmania::Plugin],
+        );
         let mut harness = Harness::builder().build_ui_state(
             |ui, (song, actions): &mut (Song, Vec<Action>)| {
                 status_bar(ui, Some(song), ("Ready", false), None, actions);
@@ -1320,7 +1326,7 @@ mod tests {
     #[test]
     fn a_narrow_transport_keeps_playback_and_sound_controls_without_crowding_in_zoom() {
         let song = Song::open(
-            &charter_editor::demo::song().to_json().unwrap(),
+            &charter_stepmania::demo::song().to_json().unwrap(),
             &[&charter_stepmania::Plugin],
         )
         .unwrap();
@@ -1357,7 +1363,7 @@ mod tests {
     fn toolbar_toggles_say_whether_they_are_on_rather_than_only_lighting_up() {
         for on in [false, true] {
             let song = Song::open(
-                &charter_editor::demo::song().to_json().unwrap(),
+                &charter_stepmania::demo::song().to_json().unwrap(),
                 &[&charter_stepmania::Plugin],
             )
             .unwrap();
@@ -1405,7 +1411,7 @@ mod tests {
     #[test]
     fn artwork_preview_failure_is_visible_without_changing_the_song() {
         let song = Song::open(
-            &charter_editor::demo::song().to_json().unwrap(),
+            &charter_stepmania::demo::song().to_json().unwrap(),
             &[&charter_stepmania::Plugin],
         )
         .unwrap();
@@ -1428,7 +1434,7 @@ mod tests {
     #[test]
     fn markers_jump_to_their_tick_and_offer_removal_only_when_editable() {
         let song = Song::open(
-            &charter_editor::demo::song().to_json().unwrap(),
+            &charter_stepmania::demo::song().to_json().unwrap(),
             &[&charter_stepmania::Plugin],
         )
         .unwrap();
@@ -1476,7 +1482,7 @@ mod tests {
             ("Help", "About charter", Action::About),
         ] {
             let song = Song::open(
-                &charter_editor::demo::song().to_json().unwrap(),
+                &charter_stepmania::demo::song().to_json().unwrap(),
                 &[&charter_stepmania::Plugin],
             )
             .unwrap();
@@ -1509,7 +1515,7 @@ mod tests {
         ] {
             let document = charter_ttr::Plugin
                 .new_song(&charter_core::NewSong {
-                    metadata: charter_editor::demo::song().document().metadata.clone(),
+                    metadata: charter_stepmania::demo::song().document().metadata.clone(),
                     layout: 0,
                     charts: vec![charter_core::NewChart::named("Easy")],
                 })
@@ -1556,7 +1562,7 @@ mod tests {
             (&[][..], false, "Paused", "Read only"),
         ] {
             let song =
-                Song::open(&charter_editor::demo::song().to_json().unwrap(), plugins).unwrap();
+                Song::open(&charter_stepmania::demo::song().to_json().unwrap(), plugins).unwrap();
             let mut harness = Harness::builder().build_ui_state(
                 move |ui, song: &mut Song| {
                     status_bar(

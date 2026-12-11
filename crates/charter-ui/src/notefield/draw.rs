@@ -660,7 +660,7 @@ mod tests {
     use super::super::*;
     use super::*;
     use charter_audio::Track;
-    use charter_editor::demo;
+    use charter_stepmania::demo;
 
     fn wheel(unit: MouseWheelUnit, down: f32, modifiers: Modifiers) -> egui::Event {
         egui::Event::MouseWheel {

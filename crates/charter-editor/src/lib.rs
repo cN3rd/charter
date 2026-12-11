@@ -1,9 +1,13 @@
 //! Editing a song without drawing it: which chart is open, where the cursor is and how it moves,
 //! notes placed, stretched and removed under the song's ruleset plugin, the selection, undo and
-//! redo, whether there are unsaved changes, and a demo song to try that on.
+//! redo, and whether there are unsaved changes.
 
 pub mod artwork;
-pub mod demo;
+/// Shared fixture for tests of editing rules; the example itself belongs to its plugin.
+#[cfg(test)]
+pub(crate) mod demo {
+    pub(crate) use charter_stepmania::demo::song;
+}
 mod edit;
 pub mod editing;
 pub mod exchange;

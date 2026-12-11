@@ -630,8 +630,12 @@ impl RulesetPlugin for Plugin {
         "Keys"
     }
 
-    fn timing_format(&self) -> Option<&str> {
-        Some("osu! timing points")
+    fn timing_format(&self) -> Option<charter_core::TimingFormat> {
+        Some(charter_core::TimingFormat {
+            name: "osu! timing points",
+            extensions: &["osu"],
+            example: "[TimingPoints]\n895,288.3229,4,1,0,60,1,0",
+        })
     }
 
     fn import_timing(
@@ -1326,7 +1330,7 @@ mod tests {
     fn the_plugin_imports_timing_and_reports_bad_pasted_points() {
         let doc =
             ValidDocument::from_json(&serde_json::to_vec(&document(json!([]))).unwrap()).unwrap();
-        assert_eq!(Plugin.timing_format(), Some("osu! timing points"));
+        assert_eq!(Plugin.timing_format().unwrap().name, "osu! timing points");
         let imported = Plugin.import_timing("250,500\n1250,-50", &doc).unwrap();
         assert_eq!(
             imported.timing.anchors[0].seconds,

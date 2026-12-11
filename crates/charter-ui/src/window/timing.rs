@@ -257,9 +257,7 @@ mod tests {
     }
     #[test]
     fn a_read_only_song_shows_its_tempo_without_changing_it() {
-        let mut harness = window(Editor::new(&[]));
-        harness.state_mut().apply(Action::OpenDemo);
-        harness.run();
+        let harness = with_demo();
         assert!(
             harness
                 .query_by_role_and_label(Role::TextInput, "BPM")
@@ -305,9 +303,7 @@ mod tests {
     }
     #[test]
     fn a_read_only_song_jumps_to_markers_without_editing_them() {
-        let mut harness = window(Editor::new(&[]));
-        harness.state_mut().apply(Action::OpenDemo);
-        harness.run();
+        let mut harness = with_demo();
         click_in_panel(&mut harness, "Verse");
         assert!(cursor_shows(&harness, "8:0:0"));
         assert!(
@@ -1189,7 +1185,7 @@ mod tests {
     )]
     fn reopening_import_after_opening_another_game_previews_for_that_song() {
         let draft = charter_core::NewSong {
-            metadata: charter_editor::demo::song().document().metadata.clone(),
+            metadata: charter_stepmania::demo::song().document().metadata.clone(),
             layout: 0,
             charts: vec![charter_core::NewChart::named("Easy")],
         };

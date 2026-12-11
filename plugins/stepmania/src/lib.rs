@@ -22,6 +22,9 @@ use charter_core::{
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, de::IntoDeserializer};
 use serde_json::Value;
 
+/// StepMania's built-in example song.
+pub mod demo;
+
 /// The ruleset namespace.
 const ID: &str = "sm";
 
@@ -710,6 +713,10 @@ pub struct Plugin;
 impl RulesetPlugin for Plugin {
     fn id(&self) -> &str {
         ID
+    }
+
+    fn demo_song(&self) -> Option<ValidDocument> {
+        Some(demo::song())
     }
 
     fn check(

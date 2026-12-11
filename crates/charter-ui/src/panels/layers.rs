@@ -487,7 +487,10 @@ mod tests {
     use super::*;
 
     fn editable_layers() -> Harness<'static, (Song, SongDrafts, Vec<Action>)> {
-        let song = Song::new(charter_editor::demo::song(), &[&charter_stepmania::Plugin]);
+        let song = Song::new(
+            charter_stepmania::demo::song(),
+            &[&charter_stepmania::Plugin],
+        );
         let mut harness = Harness::builder()
             .with_size(egui::vec2(650.0, 900.0))
             .build_ui_state(

@@ -35,6 +35,7 @@ A plugin can also start songs:
 - `name` is the game's name.
 - `layouts` lists the lane layouts a new song can have, the usual one first.
 - `layout_kind` says what the game calls one.
+- `demo_song` optionally supplies a ready-to-edit example; StepMania owns the built-in demo.
 
 `new_song` makes a song with no notes from metadata, a layout and chart names. Every chart sits on
 that layout, at 120 BPM in 4/4. StepMania's layouts are its styles, and a chart whose name spells a
@@ -71,7 +72,8 @@ notes a change makes the same merge into one. Tap Tap Revenge offers four:
 - Big tap: a mega tap across every lane.
 - Tap: back to a tap on the note's first lane.
 
-A plugin can also read another program's timing: `timing_format` names the format, and
+A plugin can also read another program's timing: `timing_format` supplies the format's name,
+file extensions and example text for the chooser and paste field, and
 `import_timing` turns text in it into a `Timing` for a given song, with a list of what it left
 out. Any song can take timing from any plugin's format, so a plugin keeps its own timing events,
 such as osu!mania's scroll speeds, only for songs of its game. osu!mania reads osu!'s

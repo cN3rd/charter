@@ -2,7 +2,7 @@
 //! `[TimingPoints]`, shown for what it holds before it takes the place of the song's. Any ruleset
 //! plugin can read a format; the window offers each one that does.
 
-use charter_core::{ImportedTiming, RulesetPlugin, TimingKind};
+use charter_core::{ImportedTiming, RulesetPlugin, TimingFormat, TimingKind};
 use charter_editor::Song;
 use egui::{RichText, Ui};
 
@@ -40,12 +40,12 @@ impl Import {
 }
 
 /// The plugins that read a timing format, with the format's name.
-fn formats<'a>(
-    plugins: &'a [&'static dyn RulesetPlugin],
-) -> Vec<(&'a str, &'static dyn RulesetPlugin)> {
+fn formats(
+    plugins: &[&'static dyn RulesetPlugin],
+) -> Vec<(TimingFormat, &'static dyn RulesetPlugin)> {
     plugins
         .iter()
-        .filter_map(|plugin| plugin.timing_format().map(|name| (name, *plugin)))
+        .filter_map(|plugin| plugin.timing_format().map(|format| (format, *plugin)))
         .collect()
 }
 
@@ -107,13 +107,13 @@ pub(crate) fn show(
 fn body(
     ui: &mut Ui,
     song: &Song,
-    formats: &[(&str, &'static dyn RulesetPlugin)],
+    formats: &[(TimingFormat, &'static dyn RulesetPlugin)],
     import: &mut Import,
     actions: &mut Vec<Action>,
     text_height: f32,
 ) -> bool {
     import.format = import.format.min(formats.len().saturating_sub(1));
-    let Some(&(name, _)) = formats.get(import.format) else {
+    let Some(&(shown_format, _)) = formats.get(import.format) else {
         ui.weak("No game charter knows reads timing.");
         return false;
     };
@@ -121,14 +121,14 @@ fn body(
         ui.label("From");
         if formats.len() > 1 {
             egui::ComboBox::from_id_salt("timing format")
-                .selected_text(name)
+                .selected_text(shown_format.name)
                 .show_ui(ui, |ui| {
-                    for (index, (format_name, _)) in formats.iter().enumerate() {
-                        ui.selectable_value(&mut import.format, index, *format_name);
+                    for (index, (candidate, _)) in formats.iter().enumerate() {
+                        ui.selectable_value(&mut import.format, index, candidate.name);
                     }
                 });
         } else {
-            ui.strong(name);
+            ui.strong(shown_format.name);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if style::icon_button(ui, icon::FOLDER_OPEN, "Read a file…", false).clicked() {
@@ -136,7 +136,7 @@ fn body(
             }
         });
     });
-    let Some(&(_, plugin)) = formats.get(import.format) else {
+    let Some(&(selected_format, plugin)) = formats.get(import.format) else {
         return false;
     };
     ui.weak("Paste the section that holds the timing, or a whole file.");
@@ -149,7 +149,7 @@ fn body(
                     .font(egui::TextStyle::Monospace)
                     .desired_rows(10)
                     .desired_width(f32::INFINITY)
-                    .hint_text("[TimingPoints]\n895,288.3229,4,1,0,60,1,0"),
+                    .hint_text(selected_format.example),
             );
         });
     ui.add_space(6.0);
@@ -282,8 +282,12 @@ mod tests {
             Ok(())
         }
 
-        fn timing_format(&self) -> Option<&str> {
-            Some("test timing")
+        fn timing_format(&self) -> Option<TimingFormat> {
+            Some(TimingFormat {
+                name: "test timing",
+                extensions: &["tim"],
+                example: "IMPORTER_EXAMPLE",
+            })
         }
 
         fn import_timing(
@@ -355,8 +359,12 @@ mod tests {
             Ok(())
         }
 
-        fn timing_format(&self) -> Option<&str> {
-            Some("alternate timing")
+        fn timing_format(&self) -> Option<TimingFormat> {
+            Some(TimingFormat {
+                name: "alternate timing",
+                extensions: &["alt"],
+                example: "ALTERNATE_EXAMPLE",
+            })
         }
     }
 
@@ -367,7 +375,7 @@ mod tests {
         plugins: &'static [&'static dyn RulesetPlugin],
     ) -> Harness<'static, (Import, Vec<Action>)> {
         let song = Song::new(
-            charter_editor::demo::song(),
+            charter_stepmania::demo::song(),
             if editable { PLUGINS } else { &[] },
         );
         Harness::builder().build_ui_state(
@@ -397,6 +405,26 @@ mod tests {
         );
         assert!(harness.query_by_label("Replace the timing").is_none());
         assert!(harness.state().1.is_empty());
+    }
+
+    #[test]
+    fn selected_format_shows_its_own_example_as_the_paste_hint() {
+        let mut harness = preview(true, &[&Importer]);
+        harness.run();
+        let labels: Vec<_> = harness
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|shape| {
+                if let egui::Shape::Text(text) = &shape.shape {
+                    Some(text.galley.text())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let visible = labels.iter().any(|text| text.contains("IMPORTER_EXAMPLE"));
+        assert!(visible, "painted text: {labels:?}");
     }
 
     #[test]
@@ -472,7 +500,8 @@ mod tests {
     #[test]
     fn import_can_be_cancelled_in_a_narrow_window() {
         let plugins: &[&dyn RulesetPlugin] = &[&Importer];
-        let song = Song::open(&charter_editor::demo::song().to_json().unwrap(), plugins).unwrap();
+        let song =
+            Song::open(&charter_stepmania::demo::song().to_json().unwrap(), plugins).unwrap();
         let mut harness = Harness::builder()
             .with_size(egui::vec2(400.0, 300.0))
             .build_ui_state(

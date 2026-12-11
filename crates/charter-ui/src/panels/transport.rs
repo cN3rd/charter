@@ -364,7 +364,7 @@ mod tests {
         let layer_name = "A very long active layer for percussion and extra overdubs";
         let audio_name = "audio-with-a-very-long-description-of-every-track-and-bonus-version.ogg";
         let mut song = Song::open(
-            &charter_editor::demo::song().to_json().unwrap(),
+            &charter_stepmania::demo::song().to_json().unwrap(),
             &[&charter_stepmania::Plugin],
         )
         .unwrap();

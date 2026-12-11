@@ -140,6 +140,17 @@ pub struct ImportedTiming {
     pub left_out: Vec<String>,
 }
 
+/// A timing file a plugin reads, with the text shown while choosing or pasting it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimingFormat {
+    /// What players call the format.
+    pub name: &'static str,
+    /// File extensions, without dots.
+    pub extensions: &'static [&'static str],
+    /// Example input shown in an empty import field.
+    pub example: &'static str,
+}
+
 /// A file format a plugin reads whole songs from and writes them to, such as Tap Tap Revenge's
 /// `.ttr2_track`.
 ///
@@ -267,9 +278,14 @@ pub trait RulesetPlugin: Debug {
         Err(format!("{} cannot start songs", self.name()).into())
     }
 
+    /// A ready-to-edit example of this game, when it offers one.
+    fn demo_song(&self) -> Option<ValidDocument> {
+        None
+    }
+
     /// The timing format this plugin reads, named as its users know it, such as `osu! timing
     /// points`. None means it reads none.
-    fn timing_format(&self) -> Option<&str> {
+    fn timing_format(&self) -> Option<TimingFormat> {
         None
     }
 

@@ -570,7 +570,7 @@ mod tests {
 
     #[test]
     fn a_stop_point_fits_on_one_row_in_the_song_panel() {
-        let document = charter_editor::demo::song();
+        let document = charter_stepmania::demo::song();
         let mut harness = Harness::builder()
             .with_size(egui::vec2(310.0, 250.0))
             .build_ui_state(
@@ -620,7 +620,7 @@ mod tests {
     #[test]
     fn the_editable_timing_section_opens_the_timing_window_on_request() {
         const PLUGINS: &[&dyn charter_core::RulesetPlugin] = &[&charter_stepmania::Plugin];
-        let song = Song::new(charter_editor::demo::song(), PLUGINS);
+        let song = Song::new(charter_stepmania::demo::song(), PLUGINS);
         let mut harness = Harness::builder().build_ui_state(
             |ui, (song, drafts, actions): &mut (Song, Drafts, Vec<Action>)| {
                 style::apply(ui.ctx(), &[]);
@@ -649,7 +649,7 @@ mod tests {
     #[test]
     fn an_invalid_timing_point_time_keeps_the_edit_for_correction() {
         const PLUGINS: &[&dyn charter_core::RulesetPlugin] = &[&charter_stepmania::Plugin];
-        let song = Song::new(charter_editor::demo::song(), PLUGINS);
+        let song = Song::new(charter_stepmania::demo::song(), PLUGINS);
         let mut harness =
             Harness::builder().build_ui_state(
                 |ui,
@@ -680,7 +680,7 @@ mod tests {
     #[test]
     fn lowering_a_timing_points_bpm_requests_a_one_bpm_change() {
         const PLUGINS: &[&dyn charter_core::RulesetPlugin] = &[&charter_stepmania::Plugin];
-        let song = Song::new(charter_editor::demo::song(), PLUGINS);
+        let song = Song::new(charter_stepmania::demo::song(), PLUGINS);
         let mut harness = Harness::builder().build_ui_state(
             |ui, (song, drafts, actions): &mut (Song, Drafts, Vec<Action>)| {
                 point_fields(ui, song, Tick::new(0), drafts, actions);

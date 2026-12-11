@@ -345,7 +345,8 @@ mod tests {
     use crate::{Action, Answer, Request};
     use charter_core::Tick;
     use charter_editor::playback::Mode;
-    use charter_editor::{OpenSong, Song, demo};
+    use charter_editor::{OpenSong, Song};
+    use charter_stepmania::demo;
     use std::path::PathBuf;
 
     #[test]

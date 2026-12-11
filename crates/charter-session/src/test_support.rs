@@ -17,6 +17,10 @@ impl RulesetPlugin for AnySm {
     fn check(&self, _: &ValidDocument) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Ok(())
     }
+
+    fn demo_song(&self) -> Option<ValidDocument> {
+        Some(charter_stepmania::demo::song())
+    }
 }
 
 pub(crate) const PLUGINS: &[&dyn RulesetPlugin] = &[&AnySm];
@@ -89,6 +93,10 @@ impl RulesetPlugin for Formats {
         Ok(())
     }
 
+    fn demo_song(&self) -> Option<ValidDocument> {
+        Some(charter_stepmania::demo::song())
+    }
+
     fn song_formats(&self) -> Vec<charter_core::SongFormat> {
         (0..2)
             .map(|index| charter_core::SongFormat {
@@ -106,7 +114,7 @@ impl RulesetPlugin for Formats {
         _: &std::collections::BTreeMap<charter_core::FileName, Vec<u8>>,
     ) -> Result<charter_core::ImportedSong, Box<dyn std::error::Error + Send + Sync>> {
         Ok(charter_core::ImportedSong {
-            document: charter_editor::demo::song(),
+            document: charter_stepmania::demo::song(),
             left_out: vec![format!("format {format} extra")],
         })
     }

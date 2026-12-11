@@ -180,7 +180,8 @@ mod tests {
     use super::*;
     use crate::Answer;
     use crate::test_support::PLUGINS;
-    use charter_editor::{OpenSong, Song, demo};
+    use charter_editor::{OpenSong, Song};
+    use charter_stepmania::demo;
 
     #[test]
     fn a_read_only_song_refuses_edits_from_actions_without_changing_its_document() {

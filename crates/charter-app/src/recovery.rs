@@ -268,7 +268,7 @@ mod tests {
 
     fn edited(path: Option<&str>) -> OpenSong {
         let mut open = OpenSong::new(
-            charter_editor::Song::new(charter_editor::demo::song(), PLUGINS),
+            charter_editor::Song::new(charter_stepmania::demo::song(), PLUGINS),
             path.map(PathBuf::from),
             None,
         );
@@ -391,7 +391,7 @@ mod tests {
     #[test]
     fn an_edited_song_waits_then_keeps_its_recovery_file() {
         let mut open = OpenSong::new(
-            charter_editor::Song::new(charter_editor::demo::song(), &[]),
+            charter_editor::Song::new(charter_stepmania::demo::song(), &[]),
             None,
             None,
         );
@@ -422,7 +422,7 @@ mod tests {
             ..Settings::default()
         };
         let mut open = OpenSong::new(
-            charter_editor::Song::new(charter_editor::demo::song(), PLUGINS),
+            charter_editor::Song::new(charter_stepmania::demo::song(), PLUGINS),
             Some(PathBuf::from("/songs/Four/Four.json")),
             None,
         );
@@ -480,7 +480,7 @@ mod tests {
             let mut recovery = Recovery::new(None);
             let disk = Memory::default();
             let mut open = OpenSong::new(
-                charter_editor::Song::new(charter_editor::demo::song(), PLUGINS),
+                charter_editor::Song::new(charter_stepmania::demo::song(), PLUGINS),
                 None,
                 None,
             );
@@ -664,7 +664,7 @@ mod tests {
         let disk = Memory::default();
         let mut recovery = Recovery::new(Some(PathBuf::from("/data")));
         let mut open = OpenSong::new(
-            charter_editor::Song::new(charter_editor::demo::song(), PLUGINS),
+            charter_editor::Song::new(charter_stepmania::demo::song(), PLUGINS),
             None,
             None,
         );

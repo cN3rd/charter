@@ -1777,6 +1777,7 @@ dependencies = [
  "charter-audio",
  "charter-core",
  "charter-editor",
+ "charter-stepmania",
  "proptest",
  "serde",
  "serde_json",

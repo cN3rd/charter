@@ -241,7 +241,7 @@ mod tests {
     fn a_games_settings_show_as_fields_for_the_song_and_its_open_chart() {
         const TTR: &[&dyn RulesetPlugin] = &[&charter_ttr::Plugin];
         let draft = charter_core::NewSong {
-            metadata: charter_editor::demo::song().document().metadata.clone(),
+            metadata: charter_stepmania::demo::song().document().metadata.clone(),
             layout: 0,
             charts: vec![charter_core::NewChart::named("Extreme")],
         };
@@ -957,10 +957,16 @@ mod tests {
     }
     #[test]
     fn an_empty_window_offers_the_demo_song() {
-        let mut harness = window(Editor::new(&[]));
+        let mut harness = window(Editor::new(PLUGINS));
         harness.get_by_label("Open the demo song").click();
         harness.run();
-        assert!(harness.query_by_label("Demo").is_some());
+        assert_eq!(
+            harness
+                .state()
+                .song()
+                .map(|song| song.document().document().metadata.title.as_str()),
+            Some("Demo")
+        );
     }
     #[test]
     fn an_opened_song_lists_its_charts() {
@@ -998,7 +1004,10 @@ mod tests {
             .unwrap()
             .replace("\"Beyond\"", "\"Future\"");
         let mut app = Editor::new(&[]);
-        app.apply(Action::OpenDemo);
+        app.answer(Answer::Opened {
+            path: PathBuf::from("demo.json"),
+            bytes: charter_stepmania::demo::song().to_json().unwrap(),
+        });
         app.answer(Answer::Opened {
             path: (Path::new("broken.json")).to_path_buf(),
             bytes: (broken.as_bytes()).to_vec(),
@@ -1274,7 +1283,8 @@ mod tests {
     }
     #[test]
     fn the_notefield_identifies_an_empty_chart_without_lanes() {
-        let mut document = serde_json::to_value(charter_editor::demo::song().document()).unwrap();
+        let mut document =
+            serde_json::to_value(charter_stepmania::demo::song().document()).unwrap();
         document["charts"][0]["objects"] = serde_json::json!([]);
         document["charts"][0]["lanes"] = serde_json::Value::Null;
         let mut app = Editor::new(&[]).with_settings(Settings {
@@ -1334,9 +1344,7 @@ mod tests {
     }
     #[test]
     fn audio_dropped_on_a_read_only_song_is_refused() {
-        let mut harness = window(Editor::new(&[]));
-        harness.state_mut().apply(Action::OpenDemo);
-        harness.run();
+        let mut harness = with_demo();
         drop_file(&mut harness, "/music/track.ogg");
         assert_eq!(audio(&harness), "demo.ogg");
         assert!(harness.query_by_label_contains("Refused").is_some());

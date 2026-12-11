@@ -809,8 +809,9 @@ impl Session {
 mod tests {
     use super::*;
     use charter_audio::playback::Loaded;
+    use charter_editor::Song;
     use charter_editor::timing_search::{Finding, Tracker};
-    use charter_editor::{Song, demo};
+    use charter_stepmania::demo;
     use std::path::PathBuf;
 
     #[test]
@@ -1103,5 +1104,13 @@ mod tests {
             artwork: None,
         });
         assert!(session.recovery().is_none());
+    }
+
+    #[test]
+    fn demo_action_without_a_plugin_does_not_install_a_game_specific_song() {
+        let mut session = Session::new(&[]);
+        session.answer(Answer::OpenedDemo);
+        assert!(session.song().is_none());
+        assert!(session.failure().is_some());
     }
 }

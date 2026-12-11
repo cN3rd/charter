@@ -79,7 +79,7 @@ pub use path::{FileName, ResourcePath};
 pub use plugin::{
     ChangeIndex, Difficulties, DifficultyPreset, ExportedSong, ImportedSong, ImportedTiming,
     Layout, NewChart, NewSong, NoteChange, RulesetPlugin, SettingScope, SongFormat, SongResource,
-    TextSetting,
+    TextSetting, TimingFormat,
 };
 #[expect(
     clippy::pub_use,

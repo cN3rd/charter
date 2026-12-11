@@ -394,7 +394,7 @@ mod tests {
 
     #[test]
     fn read_only_song_offers_edit_copy() {
-        let song = Song::open(&charter_editor::demo::song().to_json().unwrap(), &[]).unwrap();
+        let song = Song::open(&charter_stepmania::demo::song().to_json().unwrap(), &[]).unwrap();
         assert!(song.read_only().is_some());
         let mut harness = Harness::builder().build_ui_state(
             |ui, (song, actions): &mut (Song, Vec<Action>)| {
@@ -420,7 +420,7 @@ mod tests {
 
     #[test]
     fn automatic_timing_explains_why_it_is_unavailable() {
-        let bytes = charter_editor::demo::song().to_json().unwrap();
+        let bytes = charter_stepmania::demo::song().to_json().unwrap();
         let editable = Song::open(&bytes, &[&charter_stepmania::Plugin]).unwrap();
         let read_only = Song::open(&bytes, &[]).unwrap();
 

@@ -487,7 +487,10 @@ pub(crate) mod test_support {
 
     pub(crate) fn with_demo() -> Harness<'static, Editor> {
         let mut app = Editor::new(&[]);
-        app.apply(Action::OpenDemo);
+        app.answer(Answer::Opened {
+            path: PathBuf::from("demo.json"),
+            bytes: charter_stepmania::demo::song().to_json().unwrap(),
+        });
         window(app)
     }
 
@@ -520,6 +523,10 @@ pub(crate) mod test_support {
 
         fn check(&self, _: &ValidDocument) -> Result<(), Box<dyn Error + Send + Sync>> {
             Ok(())
+        }
+
+        fn demo_song(&self) -> Option<ValidDocument> {
+            Some(charter_stepmania::demo::song())
         }
     }
 
@@ -1218,8 +1225,12 @@ pub(crate) mod test_support {
             Ok(())
         }
 
-        fn timing_format(&self) -> Option<&str> {
-            Some("test timing")
+        fn timing_format(&self) -> Option<charter_core::TimingFormat> {
+            Some(charter_core::TimingFormat {
+                name: "test timing",
+                extensions: &["tim"],
+                example: "0,120",
+            })
         }
 
         fn import_timing(
@@ -1257,8 +1268,12 @@ pub(crate) mod test_support {
             Ok(())
         }
 
-        fn timing_format(&self) -> Option<&str> {
-            Some("context timing")
+        fn timing_format(&self) -> Option<charter_core::TimingFormat> {
+            Some(charter_core::TimingFormat {
+                name: "context timing",
+                extensions: &["tim"],
+                example: "0,120",
+            })
         }
 
         fn import_timing(

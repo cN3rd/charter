@@ -152,7 +152,8 @@ mod tests {
     use crate::test_support::PLUGINS;
     use crate::{Action, Answer};
     use charter_core::{LaneIndex, Position, Tick};
-    use charter_editor::{ChartIndex, LayerIndex, OpenSong, Song, demo};
+    use charter_editor::{ChartIndex, LayerIndex, OpenSong, Song};
+    use charter_stepmania::demo;
     use proptest::prelude::*;
     use std::path::Path;
 

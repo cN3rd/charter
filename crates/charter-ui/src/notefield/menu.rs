@@ -238,7 +238,7 @@ fn item(
 
 #[cfg(test)]
 mod tests {
-    use charter_editor::demo;
+    use charter_stepmania::demo;
     use egui::{Rect, pos2, vec2};
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};

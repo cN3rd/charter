@@ -5,8 +5,8 @@ use crate::{
     Discard, EmbeddedArtwork, Leaving, Offer, Request, Restoring, Saved, TagTarget, UNKNOWN_ARTIST,
     UNTITLED,
 };
+use charter_editor::Song;
 use charter_editor::file_flow::{self, Next, SaveDecision};
-use charter_editor::{Song, demo};
 use std::path::Path;
 
 impl Session {
@@ -232,9 +232,13 @@ impl Session {
 
     /// Open a built-in example after checking the current song for changes.
     pub(crate) fn open_demo(&mut self) {
+        let Some(document) = self.plugins().iter().find_map(|plugin| plugin.demo_song()) else {
+            self.failure = Some("No game offers a demo song".to_owned());
+            return;
+        };
         self.after_asking(Discard::Open {
             path: None,
-            song: Box::new(Song::new(demo::song(), self.plugins())),
+            song: Box::new(Song::new(document, self.plugins())),
             restored: false,
             audio: None,
             artwork: None,
@@ -402,7 +406,8 @@ impl Session {
 mod tests {
     use super::*;
     use crate::{Answer, Saved};
-    use charter_editor::{OpenSong, Song, demo};
+    use charter_editor::{OpenSong, Song};
+    use charter_stepmania::demo;
     use std::path::PathBuf;
 
     #[test]
