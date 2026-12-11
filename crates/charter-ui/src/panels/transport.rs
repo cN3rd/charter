@@ -9,7 +9,7 @@ use egui::AtomExt as _;
 pub(crate) fn transport_bar(
     ui: &mut Ui,
     song: Option<&Song>,
-    (zoom, rate, playing, panel, grid): (Zoom, Rate, bool, bool, NoteValue),
+    (zoom, rate, playing, panel): (Zoom, Rate, bool, bool),
     (metronome, (ticks, tuned), volumes): (bool, (bool, bool), charter_audio::Volumes),
     actions: &mut Vec<Action>,
 ) {
@@ -79,31 +79,6 @@ pub(crate) fn transport_bar(
                         .clicked()
                     {
                         actions.push(Action::FinerSnap);
-                    }
-                    if width >= 1200.0 {
-                        let mut chosen = grid;
-                        let caption = ui.weak("Grid");
-                        crate::settings::grid_choice(ui, &mut chosen, "toolbar grid lines")
-                            .on_hover_text("Lines between the beats down to this note")
-                            .labelled_by(caption.id)
-                            .widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::WidgetType::ComboBox,
-                                    true,
-                                    "Grid lines",
-                                )
-                            });
-                        if chosen != grid {
-                            actions.push(Action::SetGrid(chosen));
-                        }
-                        // The notefield draws the snap's lines when the grid leaves some out.
-                        if !grid.get().is_multiple_of(song.snap().get()) {
-                            ui.weak("+ snap").on_hover_text(format!(
-                                "The notefield draws the {} lines too, since the snap lands on \
-                                 them",
-                                ordinal(song.snap())
-                            ));
-                        }
                     }
                 });
             }

@@ -1337,13 +1337,7 @@ mod tests {
                     transport_bar(
                         ui,
                         Some(song),
-                        (
-                            Zoom::default(),
-                            Rate::default(),
-                            false,
-                            true,
-                            NoteValue::QUARTER,
-                        ),
+                        (Zoom::default(), Rate::default(), false, true),
                         (false, (false, false), charter_audio::Volumes::default()),
                         actions,
                     );
@@ -1374,7 +1368,7 @@ mod tests {
                         transport_bar(
                             ui,
                             Some(song),
-                            (Zoom::default(), Rate::default(), on, on, NoteValue::QUARTER),
+                            (Zoom::default(), Rate::default(), on, on),
                             (on, (on, on), charter_audio::Volumes::default()),
                             actions,
                         );

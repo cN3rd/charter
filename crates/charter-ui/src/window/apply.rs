@@ -762,29 +762,6 @@ mod tests {
         assert_eq!(note_count(&harness), 4);
     }
     #[test]
-    fn the_toolbar_says_when_the_grid_draws_the_snap_s_lines_too() {
-        let mut harness = editable_four_taps();
-        assert!(harness.query_by_label("+ snap").is_some());
-        for _ in 0..8 {
-            harness.key_press(egui::Key::ArrowLeft);
-        }
-        harness.run();
-        assert!(harness.query_by_label("+ snap").is_none());
-    }
-    #[test]
-    fn the_toolbar_draws_grid_lines_between_the_beats() {
-        let mut harness = editable_demo();
-        harness
-            .get_by_role_and_label(Role::ComboBox, "Grid lines")
-            .click();
-        harness.run();
-        harness.get_by_label("16th notes").click();
-        harness.run();
-        assert_eq!(harness.state().settings().grid.get(), 16);
-        let grid = harness.get_by_role_and_label(Role::ComboBox, "Grid lines");
-        assert_eq!(grid.value().as_deref(), Some("16th notes"));
-    }
-    #[test]
     fn ctrl_dragging_from_a_note_stretches_it_rather_than_removing_it() {
         let mut harness = editable_four_taps();
         let (from, to) = (spot(&harness, 1, 240, 0.0), spot(&harness, 1, 720, -3.0));

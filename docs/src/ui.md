@@ -87,9 +87,8 @@ the tempo at the cursor.
   the spectrum, a band a column and 5 ms a row, which the GPU stretches over the strip and smooths
   between; zoomed out, each row holds the loudest of the frames it covers, so a short sound still
   shows.
-- The grid draws lines between beats down to the chosen note value, each beat's brighter. Where the
-  snap has lines the grid leaves out, the notefield draws the snap's instead, so the cursor always
-  lands on a drawn line.
+- The grid follows the active snap, with quarter-note lines brighter and measure boundaries
+  marked separately. Its lines stay anchored at tick zero like edits, through meter changes.
 
 ### Files
 
@@ -136,7 +135,7 @@ the tempo at the cursor.
   unlit beside the accent fill of one that is on.
 - An unlocked layer's lock icon reaches the 3:1 non-text contrast minimum without hover, and its
   button reports locked or unlocked under one steady name.
-- As the window narrows, the transport drops its secondary tempo, snap, speed, grid and zoom
+- As the window narrows, the transport drops its secondary tempo, snap, speed and zoom
   controls, keeping playback, position, sound and settings; the menus, keys and settings still
   offer the rest. The settings window puts its page choice above its controls, the shortcut sheet
   stacks each key above its explanation, the welcome screen stacks its Start and Recent
@@ -236,7 +235,7 @@ dark playfield, often in a dim room, and notes read best as bright shapes on dar
   names where, such as `charts[1].objects[4]`. An edit that would break a rule is refused, and the
   object in its way flashes, as Tempora does with a blocking neighbour.
 - The transport toolbar holds position as `measure:beat:tick` and time, playback rate, snap,
-  zoom, grid and sound controls. The status bar shows audio state, selection count and active layer.
+  zoom and sound controls. The status bar shows audio state, selection count and active layer.
   Its editing state stays visible when long audio or layer names shorten, with their full text on
   hover. ArrowVortex allows rates from 10 to 400%, and its menu snaps, 4th to 192nd, are all exact
   at 960 ticks per beat.

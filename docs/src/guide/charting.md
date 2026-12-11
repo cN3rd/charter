@@ -21,7 +21,9 @@ The cursor is the bright line across the notefield. Notes go on it, and playback
 | Anywhere | Click or drag the minimap, or drag the cursor's handle on the ruler |
 
 Left and Right change the snap: 4th, 8th, 12th, 16th, 24th, 32nd, 48th, 64th, 96th or 192nd
-notes, shown on the toolbar. Ctrl with the wheel, Ctrl+Plus and Ctrl+Minus zoom. Dragging with
+notes, shown on the toolbar. The notefield grid follows the snap: 16ths by default, changing
+with Left and Right. Measure boundaries remain marked, and snap lines stay anchored at tick zero
+through time-signature changes. Ctrl with the wheel, Ctrl+Plus and Ctrl+Minus zoom. Dragging with
 the middle button pans by moving the cursor, and seeks the audio if the song is playing.
 
 ## Placing notes

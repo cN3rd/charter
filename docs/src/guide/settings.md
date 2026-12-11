@@ -30,8 +30,6 @@ still place notes as long as no text field has the keyboard.
 
 ## Display
 
-![The Display page: interface size, notefield direction, waveform, frequencies, minimap and grid lines](images/settings-display.png)
-
 | Setting | What it does | Range |
 |---|---|---|
 | Interface size | How large the whole window draws. | 75% to 200% |
@@ -39,7 +37,9 @@ still place notes as long as no text field has the keyboard.
 | Waveform | The song's audio in a strip beside the lanes. | on to start |
 | Frequencies | The strip shows how loud each pitch is instead of the waveform. Needs Waveform on. | off to start |
 | Minimap | The whole chart in a strip beside the notefield. | on to start |
-| Grid lines | How finely the notefield draws between beats: beats, or 8th, 12th, 16th, 24th, 32nd or 48th notes. Where the snap falls between those lines, the snap's lines are drawn too. | beats to start |
+
+Grid lines follow the active snap, changed with Left and Right or the toolbar's snap arrows.
+There is no separate grid-density setting.
 
 ## Sounds
 
@@ -95,3 +95,4 @@ Only what you changed is written, to `app.ron` in the data folder. Anything you 
 following its default, so a later version that revises that default picks the new value up
 quietly. A saved number outside a setting's range is brought to the nearest end when it is read,
 and a setting that cannot be read at all takes its default without disturbing the others.
+Older `grid` and `sixteenths` preferences are ignored without changing your saved default snap.

@@ -3,7 +3,7 @@
 use super::{
     AUDIO, Action, Answer, Direction, FfmpegOffer, Finding, Leaving, Loaded, LocalActivity, Modal,
     NO_AUDIO, Restoring, Song, Ui, Window, editable_lanes, file_name, import, keys, latency,
-    minimap, new_song, notefield, panels, settings, shown_grid, shown_strip, style, timing_panel,
+    minimap, new_song, notefield, panels, settings, shown_strip, style, timing_panel,
 };
 
 impl Window {
@@ -280,7 +280,6 @@ impl Window {
             session.playback().rate(),
             session.playback().is_playing(),
             session.settings().song_panel,
-            session.settings().grid,
         );
         egui::Panel::top("transport")
             .frame(style::toolbar())
@@ -371,7 +370,6 @@ impl Window {
                             self.spectrum.as_mut(),
                             file.as_deref(),
                         ),
-                        grid: shown_grid(session.settings().grid, active_song.snap()),
                         colour_notes_by_layer: session.settings().colour_notes_by_layer,
                     };
                     let map = session.settings().minimap && active_song.chart().is_some();
@@ -614,6 +612,49 @@ mod tests {
                 .contains("longer layer name")
         );
         assert!((width(&harness) - before).abs() < 1.0);
+    }
+
+    #[test]
+    fn the_notefield_grid_follows_snap_instead_of_a_saved_grid_density() {
+        let mut app =
+            Editor::new(PLUGINS).with_settings(Settings::from_kept(r#"{"snap":16,"grid":32}"#));
+        app.answer(Answer::Opened {
+            path: PathBuf::from("four.json"),
+            bytes: four_taps(),
+        });
+        let mut harness = window(app);
+        for (key, next, between) in [
+            (None, 240, 120),
+            (Some(egui::Key::ArrowRight), 160, 80),
+            (Some(egui::Key::ArrowLeft), 240, 120),
+            (Some(egui::Key::ArrowLeft), 320, 160),
+        ] {
+            harness.state_mut().apply(Action::JumpTo(Tick::new(0)));
+            if let Some(key) = key {
+                harness.key_press(key);
+            }
+            harness.key_press(egui::Key::ArrowDown);
+            harness.run();
+            assert_eq!(harness.state().song().unwrap().cursor(), Tick::new(next));
+            let line_at = |tick| {
+                let y = spot(&harness, 0, tick, 0.0).y;
+                harness.output().shapes.iter().any(|shape| {
+                    matches!(&shape.shape,
+                        egui::Shape::Path(path)
+                            if path.stroke.color
+                                == egui::epaint::ColorMode::Solid(style::SIXTEENTH_LINE)
+                                && path.points.len() == 2
+                                && (path.points[0].y - y).abs() < 1.0
+                                && (path.points[1].y - y).abs() < 1.0
+                    )
+                })
+            };
+            assert!(line_at(next), "missing snap line at {next}");
+            assert!(
+                !line_at(between),
+                "extra grid line between snaps at {between}"
+            );
+        }
     }
 
     #[test]

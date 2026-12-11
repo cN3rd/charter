@@ -398,15 +398,6 @@ fn display(ui: &mut egui::Ui, settings: &mut Settings) {
             switch(ui, &mut settings.minimap, minimap_name);
         },
     );
-    row(
-        ui,
-        "Grid lines",
-        "Lines between the beats down to this note, each beat's brighter. The metronome keeps to \
-        the beats.",
-        |ui, caption| {
-            grid_choice(ui, &mut settings.grid, "grid lines").labelled_by(caption);
-        },
-    );
 }
 
 /// The sounds page's note tick rows: whether they sound, and what with.
@@ -748,18 +739,6 @@ fn snapshots(
     asked
 }
 
-/// A drop-down of the grids the notefield draws.
-pub(crate) fn grid_choice(ui: &mut egui::Ui, grid: &mut NoteValue, id: &str) -> egui::Response {
-    egui::ComboBox::from_id_salt(id)
-        .selected_text(grid_name(*grid))
-        .show_ui(ui, |ui| {
-            for choice in GRIDS {
-                ui.selectable_value(grid, choice, grid_name(choice));
-            }
-        })
-        .response
-}
-
 /// `factor` displayed as a percentage rounded to a whole number.
 fn percent(factor: f32) -> String {
     format!("{:.0}%", factor * 100.0)
@@ -913,13 +892,6 @@ mod tests {
             };
             assert_ne!(value, initial, "{name}");
         }
-        harness.get_by_label("Grid lines").scroll_to_me();
-        harness.run();
-        harness.get_by_label("Grid lines").click();
-        harness.run();
-        harness.get_by_label("16th notes").click();
-        harness.run();
-        assert_eq!(harness.state().0.grid.get(), 16);
     }
 
     #[test]

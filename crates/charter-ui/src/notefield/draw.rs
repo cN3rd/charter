@@ -193,9 +193,9 @@ pub(super) enum Line {
     Between,
 }
 
-/// The lines inside `measure`, after its start: one on every `grid`th note, each on a beat
-/// marked as one, so a measure of 4/4 on a grid of 16 has sixteen places with every fourth a
-/// beat. A grid the resolution does not hold in whole ticks draws the beats alone.
+/// The lines inside `measure`, anchored at tick zero like editing snaps: one on every `grid`th
+/// note, quarter-note lines marked as beats. A grid the resolution does not hold in whole ticks
+/// draws the beats alone.
 pub(super) fn lines_in(
     measure: &Measure,
     resolution: TicksPerBeat,
@@ -215,36 +215,25 @@ pub(super) fn lines_in(
     let Some(step) = Ticks::new(step) else {
         return Vec::new();
     };
-    std::iter::successors(measure.start.checked_add(step), |tick| {
-        tick.checked_add(step)
-    })
-    .take_while(|tick| *tick < end)
-    .take(MOST_BEATS.saturating_mul(per_beat))
-    .map(|tick| {
-        let line = if i64::from(tick)
-            .saturating_sub(i64::from(measure.start))
-            .rem_euclid(beat)
-            == 0
-        {
-            Line::Beat
-        } else {
-            Line::Between
-        };
-        (tick, line)
-    })
-    .collect()
+    std::iter::successors(measure.start.next_on(step), |tick| tick.checked_add(step))
+        .take_while(|tick| *tick < end)
+        .take(MOST_BEATS.saturating_mul(per_beat))
+        .map(|tick| {
+            let line = if i64::from(tick).rem_euclid(beat) == 0 {
+                Line::Beat
+            } else {
+                Line::Between
+            };
+            (tick, line)
+        })
+        .collect()
 }
 
-/// Measure, beat and finer grid lines over the visible time, with measure numbers. On a grid
-/// finer than the beats, each beat's line draws brighter so the beats still read.
-pub(super) fn grid(
-    painter: &Canvas,
-    columns: &Columns,
-    (song, finest): (&Song, NoteValue),
-    view: View,
-    rows: Rangef,
-) {
+/// Measure boundaries and the song's snap lines over the visible time, with measure numbers.
+/// Quarter-note lines draw brighter than the finer snap lines.
+pub(super) fn grid(painter: &Canvas, columns: &Columns, song: &Song, view: View, rows: Rangef) {
     let timing = song.timing();
+    let finest = song.snap();
     let resolution = song.document().document().ticks_per_beat;
     let ruler = painter.clipped(Rect::from_x_y_ranges(columns.ruler, rows));
     let first = timing.latest_tick_by(view.seconds_at(rows.min));
@@ -759,6 +748,28 @@ mod tests {
     }
 
     #[test]
+    fn grid_lines_keep_the_editing_snap_origin_across_measure_boundaries() {
+        for (start, snap, first, step, line) in [
+            (100, 16, 240, 240, Line::Between),
+            (1440, 12, 1600, 320, Line::Between),
+            (1440, 4, 1920, 960, Line::Beat),
+            (-100, 16, 0, 240, Line::Beat),
+        ] {
+            let measure = Measure {
+                start: Tick::new(start),
+                ..common_measure()
+            };
+            let lines = lines_in(&measure, TicksPerBeat::new(960).unwrap(), grid_of(snap));
+            assert_eq!(lines.first(), Some(&(Tick::new(first), line)));
+            assert!(
+                lines
+                    .iter()
+                    .all(|(tick, _)| i64::from(*tick).rem_euclid(i64::from(step)) == 0)
+            );
+        }
+    }
+
+    #[test]
     fn a_grid_finer_than_the_resolution_holds_draws_the_beats_alone() {
         let resolution = TicksPerBeat::new(4).unwrap();
         let lines = lines_in(&common_measure(), resolution, grid_of(48));
@@ -942,7 +953,6 @@ mod tests {
                         zoom: Zoom::default(),
                         direction: Direction::Up,
                         strip: None,
-                        grid: grid_of(16),
                         colour_notes_by_layer: false,
                     },
                     &mut State::default(),
@@ -2153,7 +2163,6 @@ mod tests {
                             zoom: Zoom::default(),
                             direction: Direction::Up,
                             strip: None,
-                            grid: grid_of(16),
                             colour_notes_by_layer: false,
                         },
                         &mut state.notefield,

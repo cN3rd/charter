@@ -385,6 +385,4 @@ pub enum Action {
     ChooseFormat(crate::FormatId),
     /// Dismiss a format choice without importing or exporting.
     CancelFormat,
-    /// Draws the notefield's grid down to this note value.
-    SetGrid(NoteValue),
 }

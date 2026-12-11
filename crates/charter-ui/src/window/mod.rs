@@ -18,7 +18,7 @@ use charter_audio::{Peaks, Spectrum};
 use charter_core::ResolvedTime;
 #[cfg(test)]
 use charter_core::RulesetPlugin;
-use charter_core::{NoteValue, Tick};
+use charter_core::Tick;
 use egui::Ui;
 
 use charter_editor::Song;
@@ -209,23 +209,6 @@ impl Window {
 #[cfg(test)]
 use charter_session::Clipped;
 
-/// The notefield grid's finest lines for the chosen `grid` at `snap`: the coarsest lines holding
-/// both the grid's and the snap's, so the cursor never steps onto a line the grid leaves out and
-/// the grid keeps every line it was chosen for. Past 192nds, the snap's alone.
-fn shown_grid(grid: NoteValue, snap: NoteValue) -> NoteValue {
-    let (a, b) = (u32::from(grid.get()), u32::from(snap.get()));
-    let (mut x, mut y) = (a, b);
-    while y != 0 {
-        (x, y) = (y, x.rem_euclid(y));
-    }
-    let both = a.div_euclid(x).saturating_mul(b);
-    u16::try_from(both)
-        .ok()
-        .filter(|both| *both <= 192)
-        .and_then(NoteValue::new)
-        .unwrap_or(snap)
-}
-
 /// What the audio strip draws of `file`, the audio the song plays, when `settings` want the
 /// strip: its frequencies if they ask for those and they are ready, else its waveform.
 fn shown_strip<'a>(
@@ -255,7 +238,7 @@ pub(crate) mod test_support {
     pub(crate) use std::error::Error;
 
     pub(crate) use charter_core::{
-        Chart, LaneCount, LaneIndex, LaneSpan, Position, Tick, Valid, ValidDocument,
+        Chart, LaneCount, LaneIndex, LaneSpan, NoteValue, Position, Tick, Valid, ValidDocument,
     };
     pub(crate) use egui::accesskit::Role;
     pub(crate) use egui_kittest::Harness;
@@ -1513,26 +1496,5 @@ mod tests {
         harness.run();
         assert_eq!(harness.state().message(), None);
         assert!(harness.query_by_label("Dismiss").is_none());
-    }
-}
-
-#[cfg(kani)]
-mod proofs {
-    use super::*;
-
-    #[kani::proof]
-    #[kani::unwind(34)]
-    fn the_shown_grid_holds_both_requested_lines_or_falls_back_to_snap() {
-        let a: u16 = u16::from(kani::any::<u8>());
-        let b: u16 = u16::from(kani::any::<u8>());
-        kani::assume(a > 0 && a <= 192 && b > 0 && b <= 192);
-        let grid = NoteValue::new(a).expect("positive");
-        let snap = NoteValue::new(b).expect("positive");
-        let shown = shown_grid(grid, snap).get();
-        if shown != b {
-            assert!(shown <= 192);
-            assert_eq!(shown % a, 0);
-            assert_eq!(shown % b, 0);
-        }
     }
 }

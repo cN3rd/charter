@@ -9,9 +9,8 @@ use crate::style::{
     ACCENT_FILL, ON_ACCENT, PANEL, TEXT, WEAK_TEXT, dialog_title, glyph, icon, quiet_icon, switch,
 };
 use charter_audio::{Gain, Kit};
-use charter_core::NoteValue;
 use charter_editor::SNAPS;
-use charter_session::settings::{GRIDS, Settings, Sound};
+use charter_session::settings::{Settings, Sound};
 use charter_session::{
     AlternateRate, AutosaveSeconds, Direction, SnapshotMinutes, SnapshotsKept, SnippetMs,
     ZoomPercent,
@@ -47,19 +46,10 @@ pub(crate) enum FfmpegStatus {
     Found(std::path::PathBuf),
 }
 
-/// The label for this note-value grid in settings and the toolbar.
-pub(crate) fn grid_name(grid: NoteValue) -> String {
-    if grid == NoteValue::QUARTER {
-        "Beats".to_owned()
-    } else {
-        format!("{} notes", ordinal(grid))
-    }
-}
-
 /// The interface sizes on offer, as factors.
 /// Interface size factors offered in display settings.
 const SCALES: [f32; 6] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
 mod page;
 
-pub(crate) use page::{grid_choice, show, volume};
+pub(crate) use page::{show, volume};

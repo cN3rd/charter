@@ -119,13 +119,8 @@ Close the window with Ctrl+T when the rows line up.
 
 ## 4. Decide where notes may land
 
-Two controls on the toolbar decide how finely you can place notes.
-
-- **Snap** is where the cursor can stop. `Snap 16th` means sixteenth notes: four positions a
-  beat. Left and Right make it coarser and finer.
-- **Grid** is only what the notefield draws. It changes nothing about the chart.
-
-![The Grid dropdown: beats, 8th, 12th, 16th, 24th, 32nd and 48th notes](images/grid-menu.png)
+**Snap** on the toolbar is where the cursor can stop. `Snap 16th` means sixteenth notes: four
+positions a beat. Left and Right make it coarser and finer, and the notefield grid follows it.
 
 Start on 8ths or 16ths. Reach for 12ths or 24ths when the music is in triplets, and leave 192nds
 alone unless you have a reason.

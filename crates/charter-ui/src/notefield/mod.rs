@@ -330,7 +330,6 @@ pub(crate) fn show(
         zoom,
         direction,
         strip,
-        grid: finest,
         colour_notes_by_layer,
     }: Shown<'_>,
     State {
@@ -449,7 +448,7 @@ pub(crate) fn show(
             None => {}
         }
     }
-    grid(&clipped, columns, (song, finest), view, rows);
+    grid(&clipped, columns, song, view, rows);
     markers(&clipped, columns, song, view, rows, (first, last));
     events(&clipped, columns, song, view, rows, (first, last));
     let band = Rect::from_x_y_ranges(columns.timeline(), view.now_y - 12.0..=view.now_y + 12.0);
@@ -609,8 +608,6 @@ pub(crate) struct Shown<'a> {
     pub direction: Direction,
     /// What the strip beside the lanes shows of the song's audio, if anything.
     pub strip: Option<Strip<'a>>,
-    /// The note value of the grid's finest lines: 4 draws beats alone, 16 sixteenths.
-    pub grid: NoteValue,
     /// Tint whole notes by layer instead of marking their leading edge.
     pub colour_notes_by_layer: bool,
 }

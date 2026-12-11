@@ -91,20 +91,16 @@ line in bug reports. The window also gives the licence and credits:
 
 ### The transport toolbar
 
-![The transport toolbar, left to right: panel toggle, jump to start, play, jump to end, the cursor readout, the tempo, the snap, the grid lines, the speed, the zoom, and on the right the volumes, metronome, tuned lanes, note ticks and settings](images/toolbar.png)
-
 - The **readout** is where the cursor is, twice over: `64:0:0` is measure 64, beat 0, tick 0, and
   `01:53.801` is the same place in the audio.
 - **135 BPM** is the tempo in force at the cursor, not the song's average.
 - **Snap 16th** is how far one press of Up or Down moves the cursor. The arrows beside it, and
-  the Left and Right keys, make it coarser or finer.
-- **Grid** chooses how many lines the notefield draws between beats. When the snap lands between
-  those lines, `+ snap` appears and the notefield draws the snap's lines as well.
+  the Left and Right keys, make it coarser or finer. The notefield grid follows the snap.
 - **Speed** and **Zoom** change how the song plays and how close the notefield sits. Neither
   touches the chart.
 - On the right: the volumes, the metronome, tuned lanes, note ticks and the settings window.
 
-As the window narrows the toolbar drops controls rather than squeezing them: zoom and grid go
+As the window narrows the toolbar drops controls rather than squeezing them: zoom goes
 below 1200 points of width, speed below 950, and the tempo and snap below 800. The menus still
 have all of them.
 

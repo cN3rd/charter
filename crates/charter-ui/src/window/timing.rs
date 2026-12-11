@@ -396,16 +396,6 @@ mod tests {
         );
     }
     #[test]
-    fn the_grid_draws_every_snap_line() {
-        let n = |value: u16| NoteValue::new(value).unwrap();
-        assert_eq!(shown_grid(n(4), n(16)), n(16));
-        assert_eq!(shown_grid(n(16), n(4)), n(16));
-        assert_eq!(shown_grid(n(48), n(12)), n(48));
-        assert_eq!(shown_grid(n(16), n(12)), n(48));
-        assert_eq!(shown_grid(n(48), n(64)), n(192));
-        assert_eq!(shown_grid(n(16), n(16)), n(16));
-    }
-    #[test]
     fn the_metronome_follows_every_timing_point_offset_tempo_meter_and_stop() {
         let song = serde_json::json!({
             "format_version": 0,

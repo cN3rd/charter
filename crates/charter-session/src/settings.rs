@@ -10,17 +10,6 @@ use serde_json::Value;
 
 use crate::Direction;
 
-/// Grid subdivisions shared by the persisted grid choice and its view.
-pub const GRIDS: [NoteValue; 7] = [
-    NoteValue::QUARTER,
-    NoteValue::new(8).unwrap(),
-    NoteValue::new(12).unwrap(),
-    NoteValue::new(16).unwrap(),
-    NoteValue::new(24).unwrap(),
-    NoteValue::new(32).unwrap(),
-    NoteValue::new(48).unwrap(),
-];
-
 /// A sound the editor can make while a song plays.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -296,10 +285,6 @@ pub struct Settings {
     pub minimap: bool,
     /// Tint whole notes with their layer's colour instead of marking their leading edge.
     pub colour_notes_by_layer: bool,
-    /// The note value of the notefield grid's finest lines, one of [`GRIDS`]: 4 draws the beats
-    /// alone. Older versions kept a sixteenths switch here.
-    #[serde(alias = "sixteenths", deserialize_with = "grid_or_switch")]
-    pub grid: NoteValue,
     /// Whether the metronome clicks on every line of the timing window's grid, not only on the
     /// beats.
     pub metronome_grid: bool,
@@ -352,7 +337,6 @@ impl Default for Settings {
             frequencies: false,
             minimap: true,
             colour_notes_by_layer: false,
-            grid: BEATS,
             metronome_grid: false,
             rate_b: AlternateRate::default(),
             snippet_ms: SnippetMs::default(),
@@ -363,30 +347,6 @@ impl Default for Settings {
             input_latency_ms: LatencyMs::default(),
         }
     }
-}
-
-/// The grid of beats alone.
-const BEATS: NoteValue = NoteValue::QUARTER;
-
-/// The grid, read from a note value or, as older versions kept it, a sixteenths switch. A value
-/// the notefield does not offer draws the beats alone.
-fn grid_or_switch<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<NoteValue, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Kept {
-        Grid(u16),
-        Sixteenths(bool),
-    }
-    let grid = match Kept::deserialize(deserializer)? {
-        Kept::Grid(grid) => grid,
-        Kept::Sixteenths(true) => 16,
-        Kept::Sixteenths(false) => 4,
-    };
-    Ok(NoteValue::new(grid)
-        .filter(|value| GRIDS.contains(value))
-        .unwrap_or(BEATS))
 }
 
 /// Whether a sound is on, read from a switch or, as older versions kept it, the name of a
@@ -557,34 +517,17 @@ mod tests {
     }
 
     #[test]
-    fn a_sixteenths_switch_stored_by_an_older_version_comes_back_as_the_grid() {
-        let on: Settings = serde_json::from_str(r#"{ "sixteenths": true }"#).unwrap();
-        assert_eq!(on.grid.get(), 16);
-        let off: Settings = serde_json::from_str(r#"{ "sixteenths": false }"#).unwrap();
-        assert_eq!(off.grid.get(), 4);
-    }
-
-    #[test]
-    fn the_grid_opens_on_beats_and_keeps_to_the_grids_it_offers() {
-        assert_eq!(Settings::default().grid.get(), 4);
-        let odd: Settings = serde_json::from_str(r#"{ "grid": 7 }"#).unwrap();
-        assert_eq!(odd.grid.get(), 4);
-    }
-
-    #[test]
-    fn snap_and_grid_note_values_keep_their_numeric_settings() {
-        let settings = Settings {
-            snap: NoteValue::new(24).unwrap(),
-            grid: NoteValue::new(16).unwrap(),
-            ..Settings::default()
-        };
-        let stored: Value = serde_json::from_str(&settings.to_kept()).unwrap();
-        assert_eq!(stored, serde_json::json!({ "snap": 24, "grid": 16 }));
-        let restored = Settings::from_kept(r#"{ "snap": 24, "grid": 16 }"#);
-        assert_eq!(
-            (restored.snap, restored.grid),
-            (settings.snap, settings.grid)
-        );
+    fn obsolete_grid_preferences_do_not_override_or_outlive_the_snap() {
+        for kept in [
+            r#"{"snap":24,"grid":32}"#,
+            r#"{"snap":24,"sixteenths":false}"#,
+            r#"{"snap":24,"grid":"bad"}"#,
+        ] {
+            let settings = Settings::from_kept(kept);
+            assert_eq!(settings.snap.get(), 24);
+            let stored: Value = serde_json::from_str(&settings.to_kept()).unwrap();
+            assert_eq!(stored, serde_json::json!({ "snap": 24 }));
+        }
     }
 
     #[test]
@@ -618,7 +561,6 @@ mod tests {
             frequencies: true,
             minimap: false,
             colour_notes_by_layer: true,
-            grid: NoteValue::new(24).unwrap(),
             metronome_grid: true,
             rate_b: 0.5.into(),
             snippet_ms: 120_u32.into(),
@@ -806,37 +748,27 @@ mod tests {
         let cases = [
             (
                 r#"{"sixteenths":true,"note_ticks":"beep","metronome":"off"}"#,
-                16,
                 true,
                 false,
             ),
             (
                 r#"{"sixteenths":false,"note_ticks":"off","metronome":"click"}"#,
-                4,
                 false,
                 true,
             ),
-            (
-                r#"{"grid":0,"tick_sound":"off","zoom":175}"#,
-                4,
-                false,
-                false,
-            ),
+            (r#"{"grid":0,"tick_sound":"off","zoom":175}"#, false, false),
             (
                 r#"{"grid":7,"tick_sound":"hit","latency_ms":18}"#,
-                4,
                 true,
                 false,
             ),
         ];
-        for (kept, grid, ticks, metronome) in cases {
+        for (kept, ticks, metronome) in cases {
             let settings = Settings::from_kept(kept);
-            assert_eq!(settings.grid.get(), grid, "{kept}");
             assert_eq!(settings.note_ticks, ticks, "{kept}");
             assert_eq!(settings.metronome, metronome, "{kept}");
         }
         let mixed = Settings::from_kept(r#"{"sixteenths":true,"zoom":"bad","auto_jump":false}"#);
-        assert_eq!(mixed.grid.get(), 16);
         assert!(!mixed.auto_jump);
         assert!((mixed.zoom.percent() - 100.0).abs() < f32::EPSILON);
         assert_eq!(Settings::from_kept("[]"), Settings::default());

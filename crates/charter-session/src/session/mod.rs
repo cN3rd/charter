@@ -391,7 +391,6 @@ impl Session {
             Action::ToggleMetronome => self.settings.metronome = !self.settings.metronome,
             Action::ToggleTicks => self.settings.note_ticks = !self.settings.note_ticks,
             Action::ToggleTunedLanes => self.settings.tuned_lanes = !self.settings.tuned_lanes,
-            Action::SetGrid(grid) => self.settings.grid = grid,
             Action::SetVolumes(volumes) => self.settings.volumes = volumes,
             Action::ZoomBy(_)
             | Action::Settings
