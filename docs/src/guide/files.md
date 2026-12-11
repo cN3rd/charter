@@ -18,8 +18,12 @@ file in its folder saves over it.
 A save that would lose something stops instead and says why: different audio already at the
 destination, a copy that fails, or another picture under the artwork's name that this song did
 not name. A song whose file would pass 64 MiB, a few hundred thousand notes, stops too, since
-charter opens no larger file. Saves write beside the song and then move over it, so a failed
-save leaves the old file untouched.
+charter opens no larger file. Saves write and flush a file beside the song before moving it over
+the destination. A failure before that move leaves the old JSON untouched. On Unix, charter also
+flushes the parent directory after the move. If that final flush fails, the error explicitly says
+the new file was published but its durability is uncertain; it does not mean the old file is still
+there. On Windows, the file is flushed, but the safe standard-library interface cannot flush the
+directory, so persistence of the rename across power loss is not guaranteed.
 
 An export to another program's format says it is exporting while its files are written, and
 reports success only once the main file, the files beside it and the copied resources are all
@@ -64,8 +68,16 @@ start offers the work back:
 ![A dialog reading "Restore unsaved changes to Last Train To Paradise (Dr. Fresch Remix).json? charter closed before they were saved", with Restore and Discard](images/recovery.png)
 
 **Restore** reopens the song with those changes, still unsaved, against the file they belong to.
-An autosave that the start cannot read is not thrown away: charter says so and moves it to
+An autosave that the start cannot decode is not thrown away: charter says so and moves it to
 `recovery-unreadable.json` beside it, where later autosaves leave it alone for repair.
+If reading the file or moving it aside fails, or that backup already exists, charter names the
+original location and refuses to overwrite it with another autosave. Move retained files to a safe
+place and restart before relying on autosave again. Failed removal or snapshot cleanup is reported
+too.
+
+Recovery files and snapshots use the same file-flush and platform directory-flush policy as
+document saves. Cached analysis does not: it can be rebuilt after a crash. None of these measures
+guarantees recovery from failing storage or from changes made after the last completed autosave.
 
 ## Snapshots
 

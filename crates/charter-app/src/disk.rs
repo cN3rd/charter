@@ -7,6 +7,30 @@ use std::path::{Path, PathBuf};
 
 use charter_audio::AudioCodec;
 
+/// A rename succeeded, but syncing its directory failed.
+#[derive(Debug)]
+struct Published(io::Error);
+
+impl std::fmt::Display for Published {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "file was published but its directory could not be synced; durability is uncertain: {}",
+            self.0
+        )
+    }
+}
+
+#[expect(
+    clippy::missing_trait_methods,
+    reason = "the deprecated Error description and cause methods default to source"
+)]
+impl std::error::Error for Published {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
 /// Failure when neither the chosen `FFmpeg` nor the system one can run.
 const MISSING_FFMPEG: &str = "ffmpeg was found neither at the configured path nor on the PATH";
 
@@ -49,6 +73,11 @@ pub(crate) trait Disk {
     /// # Errors
     /// Whatever keeps the file from being written.
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
+    /// Flushes a file after writing it.
+    fn sync_file(&self, path: &Path) -> io::Result<()>;
+    /// Flushes the published file's parent directory where supported. On Windows the standard
+    /// library cannot flush directories; successful saves there guarantee only a synced file.
+    fn sync_parent(&self, path: &Path) -> io::Result<()>;
     /// Moves a file from `transfer.from` to `transfer.to`.
     ///
     /// # Errors
@@ -99,6 +128,29 @@ impl Disk for Real {
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         std::fs::write(path, bytes)
+    }
+    fn sync_file(&self, path: &Path) -> io::Result<()> {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)?
+            .sync_all()
+    }
+    fn sync_parent(&self, path: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            let parent = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            std::fs::File::open(parent)?.sync_all()
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            // ponytail: std cannot flush Windows directory entries; file sync still runs. Use a
+            // safe OS-backed directory flush when the platform exposes one without new unsafe.
+            Ok(())
+        }
     }
 
     fn rename(&self, transfer: Transfer<'_>) -> io::Result<()> {
@@ -189,27 +241,45 @@ fn m4a_command(
     command
 }
 
-/// Writes `bytes` beside `path`, then moves them over the file at `path`, so a failed write never
-/// leaves the file half written.
+/// Syncs `bytes` in a file beside `path`, then publishes it. On Unix the parent directory is
+/// synced too; on Windows only the file is synced, so the renamed directory entry may not survive
+/// power loss. A pre-publication failure leaves the old file untouched. A directory-sync failure
+/// happens after publication: the new file exists, but its persistence across power loss is
+/// uncertain.
 ///
 /// # Errors
 ///
-/// Whatever kept the bytes from being written or moved; the file at `path` is as it was.
-pub(crate) fn write_whole(disk: &impl Disk, path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// An I/O error, including an unsupported file or Unix directory sync. A post-publication sync
+/// error explicitly says the new file was published.
+pub(crate) fn write_whole(
+    disk: &(impl Disk + ?Sized),
+    path: &Path,
+    bytes: &[u8],
+) -> io::Result<()> {
     let beside = partial_path(path);
-    // ponytail: no fsync, since some filesystems refuse it. The autosave covers a crash; sync
-    // here if saves on power loss turn out to matter.
-    let written = disk.write(&beside, bytes).and_then(|()| {
-        disk.rename(Transfer {
-            from: &beside,
-            to: path,
-        })
-    });
+    let written = disk
+        .write(&beside, bytes)
+        .and_then(|()| disk.sync_file(&beside))
+        .and_then(|()| {
+            disk.rename(Transfer {
+                from: &beside,
+                to: path,
+            })
+        });
     if written.is_err() {
         // The write already failed; a partial file left over is the lesser problem.
         drop(disk.remove(&beside));
     }
-    written
+    written?;
+    disk.sync_parent(path)
+        .map_err(|error| io::Error::new(error.kind(), Published(error)))
+}
+
+/// Whether a failed write already replaced the destination, despite uncertain durability.
+pub(crate) fn was_published(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(<dyn std::error::Error + Send + Sync>::is::<Published>)
 }
 
 /// The partial file used for a write-then-rename update of `path`.
@@ -228,7 +298,22 @@ pub(crate) fn write_cache(disk: &impl Disk, path: &Path, bytes: &[u8]) -> io::Re
     if let Some(folder) = path.parent() {
         disk.make_folder(folder)?;
     }
-    write_whole(disk, path, bytes)
+    write_without_sync(disk, path, bytes)
+}
+
+/// Cache files are expendable after a crash; don't demand file or directory syncing.
+fn write_without_sync(disk: &(impl Disk + ?Sized), path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let beside = partial_path(path);
+    let result = disk.write(&beside, bytes).and_then(|()| {
+        disk.rename(Transfer {
+            from: &beside,
+            to: path,
+        })
+    });
+    if result.is_err() {
+        drop(disk.remove(&beside));
+    }
+    result
 }
 
 /// Copies audio without leaving a failed partial copy at its destination. An existing file is
@@ -237,7 +322,7 @@ pub(crate) fn write_cache(disk: &impl Disk, path: &Path, bytes: &[u8]) -> io::Re
 /// # Errors
 ///
 /// The source cannot be read or copied, the destination differs, or the copy cannot be moved.
-pub(crate) fn copy_whole(disk: &impl Disk, transfer: Transfer<'_>) -> io::Result<()> {
+pub(crate) fn copy_whole(disk: &(impl Disk + ?Sized), transfer: Transfer<'_>) -> io::Result<()> {
     if disk.exists(transfer.to) {
         // ponytail: read both files to compare; stream if large existing audio costs real memory.
         if disk.read(transfer.from)? == disk.read(transfer.to)? {
@@ -256,7 +341,7 @@ pub(crate) fn copy_whole(disk: &impl Disk, transfer: Transfer<'_>) -> io::Result
 /// # Errors
 ///
 /// The source cannot be read or copied, or the copy cannot be moved; the destination is as it was.
-pub(crate) fn copy_over(disk: &impl Disk, transfer: Transfer<'_>) -> io::Result<()> {
+pub(crate) fn copy_over(disk: &(impl Disk + ?Sized), transfer: Transfer<'_>) -> io::Result<()> {
     if let Some(folder) = transfer.to.parent() {
         disk.make_folder(folder)?;
     }
@@ -285,7 +370,7 @@ pub(crate) fn copy_over(disk: &impl Disk, transfer: Transfer<'_>) -> io::Result<
 ///
 /// The source cannot be read or the file cannot be written; the destination is as it was.
 pub(crate) fn m4a_over(
-    disk: &impl Disk,
+    disk: &(impl Disk + ?Sized),
     ffmpeg: Option<&Path>,
     transfer: Transfer<'_>,
 ) -> io::Result<()> {
@@ -307,7 +392,7 @@ pub(crate) fn m4a_over(
 /// The picture cannot be read or decoded, or the PNG cannot be written; the destination is as
 /// it was.
 pub(crate) fn square_artwork_over(
-    disk: &impl Disk,
+    disk: &(impl Disk + ?Sized),
     transfer: Transfer<'_>,
     side: NonZeroU32,
 ) -> io::Result<()> {
@@ -328,7 +413,7 @@ pub(crate) fn square_artwork_over(
     if let Some(folder) = transfer.to.parent() {
         disk.make_folder(folder)?;
     }
-    write_whole(disk, transfer.to, &output.into_inner())
+    write_without_sync(disk, transfer.to, &output.into_inner())
 }
 
 /// Converts the source to M4A through a partial file, then replaces the destination.
@@ -337,7 +422,7 @@ pub(crate) fn square_artwork_over(
 ///
 /// The audio cannot be converted, or the result cannot be moved; the destination is as it was.
 fn convert_over(
-    disk: &impl Disk,
+    disk: &(impl Disk + ?Sized),
     ffmpeg: Option<&Path>,
     transfer: Transfer<'_>,
     conversion: M4aConversion,
@@ -393,6 +478,14 @@ pub(crate) mod memory {
         pub(crate) stuck: bool,
         /// Whether a copy writes half its bytes before failing.
         pub(crate) partial_copy_fail: bool,
+        /// Files refusing flushes.
+        pub(crate) unsyncable: Vec<PathBuf>,
+        /// Directory entries refusing flushes.
+        pub(crate) unsyncable_parent: Vec<PathBuf>,
+        /// Files refusing removal.
+        pub(crate) unremovable: Vec<PathBuf>,
+        /// Folders refusing listing.
+        pub(crate) unlistable: Vec<PathBuf>,
         /// Binary the host passed to ffmpeg, if any.
         pub(crate) converted_with: RefCell<Option<PathBuf>>,
     }
@@ -469,6 +562,23 @@ pub(crate) mod memory {
                 .insert(path.to_path_buf(), bytes.to_vec());
             Ok(())
         }
+        fn sync_file(&self, path: &Path) -> io::Result<()> {
+            if self.unsyncable.contains(&path.to_path_buf()) {
+                Err(io::Error::other("file sync failed"))
+            } else {
+                Ok(())
+            }
+        }
+        fn sync_parent(&self, path: &Path) -> io::Result<()> {
+            if self.unsyncable_parent.contains(&path.to_path_buf()) {
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "filesystem does not support directory sync",
+                ))
+            } else {
+                Ok(())
+            }
+        }
 
         fn rename(&self, transfer: Transfer<'_>) -> io::Result<()> {
             if self.stuck {
@@ -487,6 +597,9 @@ pub(crate) mod memory {
         }
 
         fn remove(&self, path: &Path) -> io::Result<()> {
+            if self.unremovable.contains(&path.to_path_buf()) {
+                return Err(io::Error::other("remove failed"));
+            }
             self.files
                 .borrow_mut()
                 .remove(path)
@@ -541,6 +654,9 @@ pub(crate) mod memory {
         }
 
         fn list(&self, folder: &Path) -> io::Result<Vec<PathBuf>> {
+            if self.unlistable.contains(&folder.to_path_buf()) {
+                return Err(io::Error::other("listing failed"));
+            }
             if !self.has_folder(folder) {
                 return Err(missing(folder));
             }
@@ -653,8 +769,54 @@ mod tests {
             unwritable: vec![PathBuf::from("/s/song.json.partial")],
             ..Memory::with(&[("/s/song.json", b"old")])
         };
+        let error = write_whole(&disk, Path::new("/s/song.json"), b"new").unwrap_err();
+        assert!(!was_published(&error));
+        assert_eq!(disk.get("/s/song.json").as_deref(), Some(&b"old"[..]));
+    }
+
+    #[test]
+    fn a_failed_file_sync_preserves_the_previous_document() {
+        let disk = Memory {
+            unsyncable: vec![PathBuf::from("/s/song.json.partial")],
+            ..Memory::with(&[("/s/song.json", b"old")])
+        };
         assert!(write_whole(&disk, Path::new("/s/song.json"), b"new").is_err());
         assert_eq!(disk.get("/s/song.json").as_deref(), Some(&b"old"[..]));
+        assert_eq!(disk.get("/s/song.json.partial"), None);
+    }
+
+    #[test]
+    fn a_failed_directory_sync_reports_that_publication_is_not_durable() {
+        let disk = Memory {
+            unsyncable_parent: vec![PathBuf::from("/s/song.json")],
+            ..Memory::with(&[("/s/song.json", b"old")])
+        };
+        let error = write_whole(&disk, Path::new("/s/song.json"), b"new").unwrap_err();
+        assert!(was_published(&error));
+        assert_eq!(disk.get("/s/song.json").as_deref(), Some(&b"new"[..]));
+    }
+
+    #[test]
+    fn unsupported_directory_sync_from_a_filesystem_is_reported_after_publication() {
+        let disk = Memory {
+            unsyncable_parent: vec![PathBuf::from("/s/song.json")],
+            ..Memory::with(&[("/s/song.json", b"old")])
+        };
+        let error = write_whole(&disk, Path::new("/s/song.json"), b"new").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(was_published(&error));
+        assert_eq!(disk.get("/s/song.json").as_deref(), Some(&b"new"[..]));
+    }
+
+    #[test]
+    fn a_cache_write_succeeds_when_flush_is_unavailable() {
+        let disk = Memory {
+            unsyncable: vec![PathBuf::from("/s/cache.peaks.partial")],
+            unsyncable_parent: vec![PathBuf::from("/s/cache.peaks")],
+            ..Memory::with(&[("/s/old", b"old")])
+        };
+        write_cache(&disk, Path::new("/s/cache.peaks"), b"cache").unwrap();
+        assert_eq!(disk.get("/s/cache.peaks").as_deref(), Some(&b"cache"[..]));
     }
 
     #[test]

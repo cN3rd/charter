@@ -313,7 +313,11 @@ impl<D: Disk> Service<D> {
                 });
             }
             Request::OpenPath { path } => self.read(&path, answers),
-            Request::DropAutosave => self.recovery.drop(&self.disk),
+            Request::DropAutosave => {
+                if let Err(why) = self.recovery.drop(&self.disk) {
+                    answers.push(Answer::Failed { why });
+                }
+            }
         }
     }
 
@@ -441,13 +445,20 @@ impl<D: Disk> Service<D> {
             None => Ok(()),
         });
         let wrote_artwork = copied.is_ok();
-        let saved = match copied.and_then(|()| {
-            disk::write_whole(&self.disk, &path, bytes)
-                .map_err(|error| format!("{}: {}", path.display(), chain(&error)))
+        let saved = match copied.map_err(|why| (why, false)).and_then(|()| {
+            disk::write_whole(&self.disk, &path, bytes).map_err(|error| {
+                (
+                    format!("{}: {}", path.display(), chain(&error)),
+                    disk::was_published(&error),
+                )
+            })
         }) {
             Ok(()) => Saved::To(path),
-            Err(error) => {
-                if wrote_artwork && let Some((to, old)) = before {
+            Err((error, published)) => {
+                if wrote_artwork
+                    && !published
+                    && let Some((to, old)) = before
+                {
                     // Best effort: the save says it failed either way.
                     drop(match old {
                         Some(old) => disk::write_whole(&self.disk, to, &old),

@@ -1051,6 +1051,29 @@ mod tests {
     }
 
     #[test]
+    fn a_published_song_with_unsynced_directory_keeps_its_new_artwork() {
+        let song = sm_song_with(Some("art.png"));
+        let image = png(2, 2);
+        let mut host = host(Memory {
+            unsyncable_parent: vec![PathBuf::from("/s/Song/Song.json")],
+            ..Memory::with(&[
+                ("/s/Song/Song.json", b"old song"),
+                ("/s/Song/art.png", b"old picture"),
+            ])
+        });
+        host.session = charter_session::Session::new(PLUGINS);
+        host.open("/s/Song/Song.json", &song);
+        host.use_artwork("art.png", image.clone());
+        host.write(PathBuf::from("/s/Song/Song.json"), &song);
+        assert_eq!(host.disk.get("/s/Song/Song.json"), Some(song));
+        assert_eq!(host.disk.get("/s/Song/art.png"), Some(image));
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::Saved(Saved::Failed(why))]
+                if why.contains("published") && why.contains("directory"))
+        );
+    }
+
+    #[test]
     fn an_unreadable_timing_file_reports_the_failure_without_importing_it() {
         let mut host = host(Memory {
             unreadable: vec![PathBuf::from("/m/map.osu")],

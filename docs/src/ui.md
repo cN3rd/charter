@@ -97,8 +97,10 @@ the tempo at the cursor.
   its audio, and anything worked out from the audio. Audio in a relative subfolder keeps it.
   Different audio already at the destination, or a failed copy, refuses the save without changing
   the open song or its JSON.
-- Saves write beside the song and move over it, without forcing the write to disk, since some
-  filesystems refuse that; the autosave covers a crash.
+- Saves flush the staged JSON before replacing it, then flush the directory on Unix. A failed
+  post-replacement flush reports that publication succeeded but durability is uncertain.
+  Windows flushes the file but cannot flush the directory through the safe standard-library
+  interface. Autosaves and snapshots follow the same policy; disposable analysis caches do not.
 - Errors shown in the window name each cause behind them, `: ` apart. A panic prints color-eyre's
   report on a terminal, with a backtrace when `RUST_BACKTRACE=1` is set, writes a crash file with a
   backtrace, and shows a dialog when the window's own thread panicked. A panic on a worker thread,
