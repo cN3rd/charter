@@ -9,16 +9,28 @@ use charter_session::{Answer, RecoveryPlan, Session, Settings};
 use crate::disk::{self, Disk};
 use crate::{is_copy_of, report::chain, stamp};
 
-/// Host-owned recovery location and whether a recovery file is kept.
+/// What the host knows about the recovery path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RecoveryStatus {
+    /// No recovery file is owned by this host.
+    #[default]
+    Absent,
+    /// An intact file can be replaced or removed.
+    Recoverable,
+    /// An unreadable file may still hold unsaved changes.
+    ProtectedUnreadable,
+    /// A published or removed path has not passed directory sync.
+    DurabilityUncertain,
+}
+
+/// Host-owned recovery location and status.
 pub(crate) struct Recovery {
     /// The recovery file, when the platform has a data folder.
     path: Option<PathBuf>,
     /// The data folder for default snapshots.
     data_folder: Option<PathBuf>,
-    /// Whether this run or an earlier one kept unsaved changes.
-    kept: bool,
-    /// Damaged bytes still occupy the recovery path and must not be overwritten.
-    blocked: bool,
+    /// State of recovery bytes at the path.
+    status: RecoveryStatus,
 }
 
 /// Host write results; only successful writes advance the session's deadlines.
@@ -41,8 +53,7 @@ impl Recovery {
                 .as_ref()
                 .map(|folder| folder.join("recovery.json")),
             data_folder,
-            kept: false,
-            blocked: false,
+            status: RecoveryStatus::Absent,
         }
     }
 
@@ -159,9 +170,12 @@ impl Recovery {
         let Some(path) = &self.path else {
             return Err("there is no folder to keep it in".to_owned());
         };
-        if self.blocked {
+        if matches!(
+            self.status,
+            RecoveryStatus::ProtectedUnreadable | RecoveryStatus::DurabilityUncertain
+        ) {
             return Err(format!(
-                "{} still contains unreadable changes; move it aside and restart before saving another recovery",
+                "{} may contain unsaved changes; check recovery before saving another recovery",
                 path.display()
             ));
         }
@@ -169,17 +183,24 @@ impl Recovery {
             .parent()
             .map_or(Ok(()), |folder| disk.make_folder(folder))
             .and_then(|()| disk::write_whole(disk, path, bytes));
-        if disk.exists(path) {
-            self.kept = true;
+        if written.as_ref().is_err_and(disk::was_published) {
+            self.status = RecoveryStatus::DurabilityUncertain;
+        } else if disk.exists(path) {
+            self.status = RecoveryStatus::Recoverable;
         }
         written.map_err(|error| format!("{}: {}", path.display(), chain(&error)))?;
-        self.kept = true;
+        self.status = RecoveryStatus::Recoverable;
         Ok(())
     }
 
     /// Drop this run's recovery file after saving or discarding the changes.
     pub(crate) fn drop(&mut self, disk: &impl Disk) -> Result<(), String> {
-        if self.kept {
+        if self.status == RecoveryStatus::DurabilityUncertain {
+            return Err(
+                "recovery durability is uncertain; check recovery before removing it".into(),
+            );
+        }
+        if matches!(self.status, RecoveryStatus::Recoverable) {
             if let Some(path) = &self.path {
                 match disk.remove(path) {
                     Ok(()) => {}
@@ -189,6 +210,7 @@ impl Recovery {
                     }
                 }
                 disk.sync_parent(path).map_err(|error| {
+                    self.status = RecoveryStatus::DurabilityUncertain;
                     format!(
                         "{} was removed, but its directory could not be synced; durability is uncertain: {}",
                         path.display(),
@@ -196,7 +218,7 @@ impl Recovery {
                     )
                 })?;
             }
-            self.kept = false;
+            self.status = RecoveryStatus::Absent;
         }
         Ok(())
     }
@@ -213,15 +235,13 @@ impl Recovery {
         match disk.read(path) {
             Ok(bytes) => match charter_editor::recovery::read(&bytes, plugins) {
                 Ok(saved) => {
-                    self.kept = true;
-                    self.blocked = false;
+                    self.status = RecoveryStatus::Recoverable;
                     Ok(Some(saved))
                 }
                 Err(error) => {
                     let aside = path.with_file_name(charter_editor::recovery::UNREADABLE_AUTOSAVE);
                     if disk.exists(&aside) {
-                        self.kept = false;
-                        self.blocked = true;
+                        self.status = RecoveryStatus::ProtectedUnreadable;
                         return Err(format!(
                             "Unsaved changes from last time could not be restored: {error}. \
                              {} remains in place because {} already exists",
@@ -237,9 +257,9 @@ impl Recovery {
                     });
                     match moved {
                         Ok(()) => {
-                            self.kept = false;
-                            self.blocked = false;
+                            self.status = RecoveryStatus::Absent;
                             if let Err(why) = disk.sync_parent(&aside) {
+                                self.status = RecoveryStatus::DurabilityUncertain;
                                 return Err(format!(
                                     "Unsaved changes from last time could not be restored: {error}. \
                                      {} was moved to {}, but its directory could not be synced; \
@@ -256,8 +276,7 @@ impl Recovery {
                             ))
                         }
                         Err(why) => {
-                            self.kept = false;
-                            self.blocked = true;
+                            self.status = RecoveryStatus::ProtectedUnreadable;
                             Err(format!(
                                 "Unsaved changes from last time could not be restored: {error}. \
                                  {} remains at its original path; moving it aside failed: {}",
@@ -269,12 +288,11 @@ impl Recovery {
                 }
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                self.blocked = false;
+                self.status = RecoveryStatus::Absent;
                 Ok(None)
             }
             Err(error) => {
-                self.kept = false;
-                self.blocked = true;
+                self.status = RecoveryStatus::ProtectedUnreadable;
                 Err(format!("{} did not open: {error}", path.display()))
             }
         }
@@ -845,7 +863,7 @@ mod tests {
             keep(&mut recovery, &mut open, None, &settings, 33.0, &disk);
             assert!(!disk.exists(Path::new("/data/recovery.json")));
             recovery.drop(&disk).unwrap();
-            assert!(!recovery.kept);
+            assert_eq!(recovery.status, RecoveryStatus::Absent);
         }
     }
 
@@ -874,7 +892,7 @@ mod tests {
                 .1
                 .is_some()
         );
-        assert!(!recovery.kept);
+        assert_eq!(recovery.status, RecoveryStatus::Absent);
     }
 
     #[test]
@@ -946,7 +964,7 @@ mod tests {
         let mut recovery = Recovery::new(Some(PathBuf::from("/data")));
         let kept = recovery.recover(&disk, PLUGINS).unwrap().unwrap();
         assert_eq!(kept.path.as_deref(), Some(Path::new("four.json")));
-        assert!(recovery.kept);
+        assert_eq!(recovery.status, RecoveryStatus::Recoverable);
         recovery.drop(&disk).unwrap();
         assert!(!disk.exists(Path::new("/data/recovery.json")));
 
@@ -957,7 +975,7 @@ mod tests {
                 .unwrap_err()
                 .contains("could not be restored")
         );
-        assert!(!recovery.kept);
+        assert_eq!(recovery.status, RecoveryStatus::Absent);
         assert!(!damaged_disk.exists(Path::new("/data/recovery.json")));
         assert_eq!(
             damaged_disk
@@ -982,9 +1000,9 @@ mod tests {
             ..Memory::with(&[("/data/recovery.json", b"saved")])
         };
         let mut recovery = Recovery::new(Some(PathBuf::from("/data")));
-        recovery.kept = true;
+        recovery.status = RecoveryStatus::Recoverable;
         assert!(recovery.drop(&disk).is_err());
-        assert!(recovery.kept);
+        assert_eq!(recovery.status, RecoveryStatus::Recoverable);
         assert!(disk.exists(Path::new("/data/recovery.json")));
     }
 
@@ -995,7 +1013,7 @@ mod tests {
             ..Memory::with(&[("/data/recovery.json", b"saved")])
         };
         let mut recovery = Recovery::new(Some(PathBuf::from("/data")));
-        recovery.kept = true;
+        recovery.status = RecoveryStatus::Recoverable;
         let mut session = Session::new(PLUGINS);
         session.answer(Answer::OpenedDemo);
         let mut answers = Vec::new();
@@ -1003,7 +1021,7 @@ mod tests {
         assert!(
             matches!(answers.as_slice(), [Answer::Failed { why }] if why.contains("remove failed"))
         );
-        assert!(recovery.kept);
+        assert_eq!(recovery.status, RecoveryStatus::Recoverable);
         assert!(disk.exists(Path::new("/data/recovery.json")));
     }
 
@@ -1014,9 +1032,42 @@ mod tests {
             ..Memory::with(&[("/data/recovery.json", b"saved")])
         };
         let mut recovery = Recovery::new(Some(PathBuf::from("/data")));
-        recovery.kept = true;
+        recovery.status = RecoveryStatus::Recoverable;
         assert!(recovery.drop(&disk).is_err());
-        assert!(recovery.kept);
+        assert_eq!(recovery.status, RecoveryStatus::DurabilityUncertain);
+        assert!(
+            recovery.drop(&disk).is_err(),
+            "uncertain durability persists"
+        );
+    }
+
+    #[test]
+    fn uncertain_removal_blocks_a_new_autosave_until_recovery_is_checked() {
+        let disk = Memory {
+            unsyncable_parent: vec![PathBuf::from("/data/recovery.json")],
+            ..Memory::with(&[("/data/recovery.json", b"saved")])
+        };
+        let mut recovery = Recovery::new(Some(PathBuf::from("/data")));
+        recovery.status = RecoveryStatus::Recoverable;
+        assert!(recovery.drop(&disk).is_err());
+        assert!(recovery.write_autosave(&disk, b"new song").is_err());
+        assert!(!disk.exists(Path::new("/data/recovery.json")));
+    }
+
+    #[test]
+    fn uncertain_autosave_publication_blocks_another_write() {
+        let disk = Memory {
+            unsyncable_parent: vec![PathBuf::from("/data/recovery.json")],
+            ..Memory::default()
+        };
+        let mut recovery = Recovery::new(Some(PathBuf::from("/data")));
+        assert!(recovery.write_autosave(&disk, b"unsaved").is_err());
+        assert_eq!(recovery.status, RecoveryStatus::DurabilityUncertain);
+        assert!(recovery.write_autosave(&disk, b"another song").is_err());
+        assert_eq!(
+            disk.get("/data/recovery.json").as_deref(),
+            Some(&b"unsaved"[..])
+        );
     }
 
     #[test]
@@ -1041,7 +1092,7 @@ mod tests {
         assert!(why.contains("move failed"), "{why}");
         assert!(!why.contains("kept as recovery-unreadable.json"), "{why}");
         assert!(disk.exists(Path::new("/data/recovery.json")));
-        assert!(!recovery.kept);
+        assert_eq!(recovery.status, RecoveryStatus::ProtectedUnreadable);
         recovery.drop(&disk).unwrap();
         assert!(disk.exists(Path::new("/data/recovery.json")));
         assert!(recovery.write_autosave(&disk, b"new song").is_err());
@@ -1068,7 +1119,7 @@ mod tests {
             disk.get("/data/recovery.json").as_deref(),
             Some(&b"{ new damage"[..])
         );
-        assert!(!recovery.kept);
+        assert_eq!(recovery.status, RecoveryStatus::ProtectedUnreadable);
         recovery.drop(&disk).unwrap();
         assert!(disk.exists(Path::new("/data/recovery.json")));
         assert!(recovery.write_autosave(&disk, b"new song").is_err());

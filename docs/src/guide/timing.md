@@ -141,9 +141,10 @@ playback speed. A search started before loading finishes decodes the file separa
 
 ![The status bar reading "Finding the timing... (Shift+Esc to stop waiting)"](images/status-finding.png)
 
-Editing carries on while a search runs. **Shift+Esc** stops waiting and ignores the result,
-though the worker may run to the end, so another search can only start after that. A timing
-found after you opened another song, or changed this song's audio, is thrown away.
+Editing carries on while a search runs. **Shift+Esc** cancels the search and ignores its result.
+An active model invocation must finish, but no new chunk batch is started after cancellation.
+Another search can start once that worker exits. A timing found after you opened another song,
+or changed this song's audio, is thrown away.
 
 ![A dialog reading "Use the timing found? Found 3 tempo points, ending at 135 BPM", with Use it and Keep the current timing](images/found-timing.png)
 

@@ -75,3 +75,29 @@ impl Edit {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_timing_edit_changes_the_tail_tempo_as_one_undoable_step() {
+        let mut song = Song::new(
+            charter_stepmania::demo::song(),
+            crate::test_support::PLUGINS,
+        );
+        let before = song.document().document().timing.tempo;
+        let changed = Bpm::try_from(137.0).unwrap();
+        Edit::TailBpm {
+            bpm: changed,
+            merge: false,
+        }
+        .apply(&mut song)
+        .unwrap();
+        assert_eq!(song.document().document().timing.tempo, changed);
+        song.undo().unwrap();
+        assert_eq!(song.document().document().timing.tempo, before);
+        song.redo().unwrap();
+        assert_eq!(song.document().document().timing.tempo, changed);
+    }
+}

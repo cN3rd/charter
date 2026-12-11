@@ -40,10 +40,14 @@ pub(crate) fn four_taps() -> Vec<u8> {
                             "kind": "tap", "shape": "instant" })
     };
     serde_json::to_vec(&serde_json::json!({
-        "format_version": 0,
+        "format_version": 1,
         "ruleset": { "id": "sm", "version": "1" },
         "metadata": { "title": "Four", "artist": "a", "audio": "a.ogg" },
-        "timing": { "offset_seconds": 0.0, "events": [ { "tick": 0, "kind": { "bpm": 120.0 } } ] },
+        "timing": {
+            "anchors": [ { "tick": 0, "seconds": 0.0 } ],
+            "tempo": 120.0,
+            "events": []
+        },
         "charts": [ { "name": "Easy", "lanes": 4,
                       "objects": [tap(0, 0), tap(240, 1), tap(480, 2), tap(720, 3)] } ]
     }))

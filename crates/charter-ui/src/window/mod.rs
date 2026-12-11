@@ -24,9 +24,6 @@ use egui::Ui;
 use charter_editor::Song;
 use charter_editor::editing::editable_lanes;
 use charter_editor::editing::file_name;
-#[cfg(test)]
-#[cfg(test)]
-use charter_editor::file_flow::SaveLocation as Saving;
 use charter_editor::timing_search::Finding;
 
 use crate::artwork::Artwork;
@@ -35,8 +32,6 @@ use crate::notefield::{self, Zoom};
 use crate::settings;
 use crate::{import, keys, latency, minimap, panels, style, timing_panel};
 use charter_session::Direction;
-#[cfg(test)]
-use charter_session::Discard;
 #[cfg(test)]
 use charter_session::Picture;
 use charter_session::{Leaving, Restoring, Session, Settings};
@@ -55,8 +50,6 @@ pub struct Window {
     ffmpeg_status: settings::FfmpegStatus,
     /// How the host says to get `FFmpeg`.
     ffmpeg_help: FfmpegHelp,
-    /// Whether the settings window is showing.
-    settings_open: bool,
     /// The timing window.
     sync: charter_timing::TimingWindow,
     /// The frame clock this frame, in seconds.
@@ -65,18 +58,14 @@ pub struct Window {
     calibration: latency::Calibration,
     /// The import timing window.
     import: import::Import,
-    /// Which help windows are showing.
-    help: HelpWindows,
     /// Fonts for what the bundled ones cannot draw, such as CJK titles, named.
     fallback_fonts: Vec<(String, Arc<egui::FontData>)>,
     /// What the keyboard shortcuts are filtered to.
     help_filter: String,
-    /// Whether the current input gesture requests host clipboard text this frame.
-    request_paste: bool,
     /// Spectrum tiles prepared for drawing on the notefield.
     spectrum: Option<OfFile<notefield::Tiles>>,
-    /// Dialogs and pending answers.
-    dialogs: Dialogs,
+    /// Concurrent view interactions and their drafts.
+    activities: ViewActivities,
 }
 
 mod apply;
@@ -105,7 +94,7 @@ use charter_session::Request;
 use charter_session::Tracker;
 use charter_session::{Action, Answer, FfmpegHelp, FfmpegOffer, Outcome};
 use open_song::SongView;
-pub(in crate::window) use state::{ArtworkPreviews, Dialogs, HelpWindows, PendingPaste, Typing};
+pub(in crate::window) use state::{ArtworkPreviews, LocalActivity, Modal, Typing, ViewActivities};
 
 impl Window {
     /// Discard per-song drawing state when the session installs a song.
@@ -126,10 +115,10 @@ impl Window {
         if self.open.as_ref().map_or(0, |view| view.generation) == session.generation() {
             return;
         }
-        self.dialogs.new_song = None;
-        self.dialogs.resetting = false;
+        self.activities.finish_new_song();
+        self.activities.finish_format();
+        self.activities.set_open(LocalActivity::ResetTiming, false);
         self.import.invalidate();
-        self.request_paste = false;
         self.sync_song_view(session);
     }
 
@@ -162,10 +151,10 @@ impl Window {
             && binary.is_none()
             && offer
         {
-            self.dialogs.ffmpeg = true;
+            self.activities.set_open(LocalActivity::Ffmpeg, true);
         }
         if binary.is_some() {
-            self.dialogs.ffmpeg = false;
+            self.activities.set_open(LocalActivity::Ffmpeg, false);
         }
         self.ffmpeg_status = binary.map_or(
             settings::FfmpegStatus::Missing,
@@ -180,13 +169,13 @@ impl Window {
 
     /// Show why the host could not install `FFmpeg` and allow the help to be reopened.
     fn show_ffmpeg_failed(&mut self) {
-        self.dialogs.ffmpeg = false;
+        self.activities.set_open(LocalActivity::Ffmpeg, false);
         self.ffmpeg_status = settings::FfmpegStatus::Missing;
     }
 
     /// Set the installed release as the chosen path, pending the host's version check.
     fn show_ffmpeg_installed(&mut self) {
-        self.dialogs.ffmpeg = false;
+        self.activities.set_open(LocalActivity::Ffmpeg, false);
         self.ffmpeg_status = settings::FfmpegStatus::Unknown;
     }
 
@@ -205,23 +194,17 @@ impl Window {
         self.sync_draft_audio(session);
         self.sync_draft_tags(session);
         match outcome {
-            Outcome::SpectrumReady { file, spectrum } => self.spectrum_ready(&file, spectrum),
-            Outcome::TimingFileRead(text) => self.timing_file_read(&text),
-            Outcome::FfmpegFound { binary, offer } => self.ffmpeg_found(binary, offer),
-            Outcome::FfmpegFailed => self.show_ffmpeg_failed(),
-            Outcome::FfmpegInstalled => self.show_ffmpeg_installed(),
-            Outcome::FfmpegProgress(share) => self.ffmpeg_progress(share),
-            Outcome::None
-            | Outcome::PasteRequested
-            | Outcome::LayerRenamed
-            | Outcome::ChartOpened
-            | Outcome::TimingEdited(_) => {}
+            Some(Outcome::SpectrumReady { file, spectrum }) => self.spectrum_ready(&file, spectrum),
+            Some(Outcome::TimingFileRead(text)) => self.timing_file_read(&text),
+            Some(Outcome::FfmpegFound { binary, offer }) => self.ffmpeg_found(binary, offer),
+            Some(Outcome::FfmpegFailed) => self.show_ffmpeg_failed(),
+            Some(Outcome::FfmpegInstalled) => self.show_ffmpeg_installed(),
+            Some(Outcome::FfmpegProgress(share)) => self.ffmpeg_progress(share),
+            None
+            | Some(Outcome::LayerRenamed | Outcome::ChartOpened | Outcome::TimingEdited(_)) => {}
         }
     }
 }
-
-/// Frames the menu's paste waits for the clipboard's text before pasting the notes copied last.
-const PASTE_WAIT: u8 = 3;
 
 #[cfg(test)]
 use charter_session::Clipped;
@@ -326,7 +309,7 @@ pub(crate) mod test_support {
             self.session.settings()
         }
         pub(crate) fn message(&self) -> Option<&str> {
-            self.session.failure()
+            self.session.message()
         }
         pub(crate) fn take_requests(&mut self) -> Vec<Request> {
             let mut requests = std::mem::take(&mut self.requests);
@@ -434,7 +417,7 @@ pub(crate) mod test_support {
         }
 
         pub(crate) fn is_playing(&self) -> bool {
-            self.session.playback().playing.is_some()
+            self.session.playback().is_playing()
         }
     }
 

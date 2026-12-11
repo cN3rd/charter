@@ -291,10 +291,10 @@ pub(crate) fn ask_to_use_timing(ui: &Ui, summary: &str) -> Option<FoundTiming> {
 
 /// Asks which of `names` a file is, for formats that share its extension.
 /// `chosen` is the pick so far.
-pub(crate) fn choose_format(
+pub(crate) fn choose_format<'a>(
     ui: &Ui,
     verb: &str,
-    names: &[String],
+    names: impl IntoIterator<Item = &'a str>,
     chosen: &mut usize,
 ) -> Option<ChooseFormat> {
     let mut answer = None;
@@ -305,8 +305,8 @@ pub(crate) fn choose_format(
         ui.add_space(4.0);
         ui.label("Games read the same kind of file their own ways, so the notes depend on which.");
         ui.add_space(8.0);
-        for (index, name) in names.iter().enumerate() {
-            ui.radio_value(chosen, index, name.as_str());
+        for (index, name) in names.into_iter().enumerate() {
+            ui.radio_value(chosen, index, name);
         }
         ui.add_space(14.0);
         ui.horizontal(|ui| {
@@ -471,13 +471,7 @@ mod tests {
         ] {
             let mut harness = Harness::builder().build_ui_state(
                 |ui, (chosen, answer): &mut (usize, Option<ChooseFormat>)| {
-                    *answer = choose_format(
-                        ui,
-                        "Import",
-                        &["First".to_owned(), "Second".to_owned()],
-                        chosen,
-                    )
-                    .or(*answer);
+                    *answer = choose_format(ui, "Import", ["First", "Second"], chosen).or(*answer);
                 },
                 (0, None),
             );

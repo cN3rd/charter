@@ -63,9 +63,9 @@ pub struct ExportPlan {
 }
 
 /// Formats offered by all plugins, in their order.
-pub fn song_formats(
-    plugins: &'static [&'static dyn RulesetPlugin],
-) -> impl Iterator<Item = (&'static dyn RulesetPlugin, usize, SongFormat)> {
+pub fn song_formats<'a>(
+    plugins: &'a [&'static dyn RulesetPlugin],
+) -> impl Iterator<Item = (&'static dyn RulesetPlugin, usize, SongFormat)> + 'a {
     plugins.iter().flat_map(|&plugin| {
         plugin
             .song_formats()
@@ -77,7 +77,7 @@ pub fn song_formats(
 
 /// Find the plugin matching the song's ruleset.
 pub fn song_plugin(
-    plugins: &'static [&'static dyn RulesetPlugin],
+    plugins: &[&'static dyn RulesetPlugin],
     song: &Song,
 ) -> Option<&'static dyn RulesetPlugin> {
     let id = song.document().document().ruleset.id.as_str();
@@ -86,7 +86,7 @@ pub fn song_plugin(
 
 /// Formats available to import, and companion files to request from the host.
 pub fn importable(
-    plugins: &'static [&'static dyn RulesetPlugin],
+    plugins: &[&'static dyn RulesetPlugin],
 ) -> (Vec<(String, Vec<String>)>, Vec<FileName>) {
     let mut companions = Vec::new();
     let formats = song_formats(plugins)
@@ -101,7 +101,7 @@ pub fn importable(
 }
 
 /// Matching formats for a file to import.
-pub fn imports_for(plugins: &'static [&'static dyn RulesetPlugin], path: &Path) -> Vec<Choice> {
+pub fn imports_for(plugins: &[&'static dyn RulesetPlugin], path: &Path) -> Vec<Choice> {
     let extension = extension(path);
     song_formats(plugins)
         .filter(|(_, _, format)| named(format, extension.as_deref()))
@@ -237,6 +237,17 @@ mod tests {
     }
 
     const PLUGINS: &[&dyn RulesetPlugin] = &[&Formats];
+
+    #[test]
+    fn choices_outlive_a_locally_owned_plugin_list() {
+        let choices = {
+            let registry = PLUGINS.to_vec();
+            imports_for(&registry, Path::new("song.track"))
+        };
+        let names: Vec<_> = choices.iter().map(|(_, _, name)| name.as_str()).collect();
+        assert_eq!(names, ["first", "second"]);
+        assert_eq!(choices[1].1, 1);
+    }
 
     #[test]
     fn matching_is_case_insensitive_and_companions_are_unique() {

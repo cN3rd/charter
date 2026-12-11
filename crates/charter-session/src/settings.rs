@@ -42,23 +42,69 @@ pub enum Sound {
     Finish,
 }
 
-/// A latency calibration value, in milliseconds.
-#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd, Serialize, Deserialize)]
-#[serde(from = "f64", into = "f64")]
-pub struct LatencyMs(f64);
+/// Defines a bounded floating-point setting that clamps finite values and falls back to its
+/// default on non-finite input.
+macro_rules! bounded_float {
+    (
+        $(#[$meta:meta])*
+        pub struct $name:ident($ty:ty, $ty_str:literal),
+        $bounds_vis:vis bounds: $min:expr, $max:expr,
+        default: $default:expr,
+        getter: $getter:ident, $getter_doc:literal
+        $(, derive: $($extra_derive:ident),+)?
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, $($($extra_derive,)+)? Serialize, Deserialize)]
+        #[serde(from = $ty_str, into = $ty_str)]
+        pub struct $name($ty);
+
+        impl $name {
+            /// Lower bound for this setting.
+            $bounds_vis const MIN: $ty = $min;
+            /// Upper bound for this setting.
+            $bounds_vis const MAX: $ty = $max;
+
+            #[doc = $getter_doc]
+            #[must_use]
+            pub const fn $getter(self) -> $ty {
+                self.0
+            }
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self($default)
+            }
+        }
+
+        impl From<$ty> for $name {
+            fn from(value: $ty) -> Self {
+                if value.is_finite() {
+                    Self(value.clamp(Self::MIN, Self::MAX))
+                } else {
+                    Self::default()
+                }
+            }
+        }
+
+        impl From<$name> for $ty {
+            fn from(value: $name) -> Self {
+                value.$getter()
+            }
+        }
+    };
+}
+
+bounded_float!(
+    /// A latency calibration value, in milliseconds.
+    pub struct LatencyMs(f64, "f64"),
+    pub bounds: -500.0, 500.0,
+    default: 0.0,
+    getter: ms, "This latency in milliseconds.",
+    derive: PartialOrd
+);
 
 impl LatencyMs {
-    /// Smallest latency, in milliseconds.
-    pub const MIN: f64 = -500.0;
-    /// Largest latency, in milliseconds.
-    pub const MAX: f64 = 500.0;
-
-    /// This latency in milliseconds.
-    #[must_use]
-    pub const fn ms(self) -> f64 {
-        self.0
-    }
-
     /// This latency as seconds at `rate`.
     #[must_use]
     pub fn seconds_at(self, rate: f64) -> f64 {
@@ -66,141 +112,29 @@ impl LatencyMs {
     }
 }
 
-impl From<f64> for LatencyMs {
-    fn from(ms: f64) -> Self {
-        if ms.is_finite() {
-            Self(ms.clamp(Self::MIN, Self::MAX))
-        } else {
-            Self::default()
-        }
-    }
-}
+bounded_float!(
+    /// A notefield zoom as a percentage of its usual size.
+    pub struct ZoomPercent(f32, "f32"),
+    pub bounds: 12.5, 1250.0,
+    default: 100.0,
+    getter: percent, "Zoom as a percentage."
+);
 
-impl From<LatencyMs> for f64 {
-    fn from(latency: LatencyMs) -> Self {
-        latency.ms()
-    }
-}
+bounded_float!(
+    /// The size of the editor window's interface, as a factor.
+    pub struct InterfaceScale(f32, "f32"),
+    bounds: 0.5, 3.0,
+    default: 1.0,
+    getter: factor, "Interface size as a factor."
+);
 
-/// A notefield zoom as a percentage of its usual size.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(from = "f32", into = "f32")]
-pub struct ZoomPercent(f32);
-
-impl ZoomPercent {
-    /// Smallest zoom percentage shared with the notefield.
-    pub const MIN: f32 = 12.5;
-    /// Largest zoom percentage shared with the notefield.
-    pub const MAX: f32 = 1250.0;
-
-    /// Zoom as a percentage.
-    #[must_use]
-    pub const fn percent(self) -> f32 {
-        self.0
-    }
-}
-
-impl Default for ZoomPercent {
-    fn default() -> Self {
-        Self(100.0)
-    }
-}
-
-impl From<f32> for ZoomPercent {
-    fn from(percent: f32) -> Self {
-        if percent.is_finite() {
-            Self(percent.clamp(Self::MIN, Self::MAX))
-        } else {
-            Self::default()
-        }
-    }
-}
-
-impl From<ZoomPercent> for f32 {
-    fn from(zoom: ZoomPercent) -> Self {
-        zoom.percent()
-    }
-}
-
-/// The size of the editor window's interface, as a factor.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(from = "f32", into = "f32")]
-pub struct InterfaceScale(f32);
-
-impl InterfaceScale {
-    /// Smallest interface size the window can draw.
-    const MIN: f32 = 0.5;
-    /// Largest interface size the window can draw.
-    const MAX: f32 = 3.0;
-
-    /// Interface size as a factor.
-    #[must_use]
-    pub const fn factor(self) -> f32 {
-        self.0
-    }
-}
-
-impl Default for InterfaceScale {
-    fn default() -> Self {
-        Self(1.0)
-    }
-}
-
-impl From<f32> for InterfaceScale {
-    fn from(factor: f32) -> Self {
-        if factor.is_finite() {
-            Self(factor.clamp(Self::MIN, Self::MAX))
-        } else {
-            Self::default()
-        }
-    }
-}
-
-impl From<InterfaceScale> for f32 {
-    fn from(scale: InterfaceScale) -> Self {
-        scale.factor()
-    }
-}
-
-/// The alternate playback speed, as a factor of normal speed.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(from = "f64", into = "f64")]
-pub struct AlternateRate(f64);
-
-impl AlternateRate {
-    /// Slowest playback speed shared with the window.
-    pub const MIN: f64 = Rate::SLOWEST;
-    /// Fastest playback speed shared with the window.
-    pub const MAX: f64 = Rate::FASTEST;
-
-    /// Playback speed as a factor.
-    #[must_use]
-    pub const fn factor(self) -> f64 {
-        self.0
-    }
-}
-
-impl Default for AlternateRate {
-    fn default() -> Self {
-        Self(0.6)
-    }
-}
-
-impl From<f64> for AlternateRate {
-    fn from(factor: f64) -> Self {
-        if factor.is_finite() {
-            Self(factor.clamp(Self::MIN, Self::MAX))
-        } else {
-            Self::default()
-        }
-    }
-}
-
-impl From<AlternateRate> for f64 {
-    fn from(rate: AlternateRate) -> Self {
-        rate.factor()
-    }
-}
+bounded_float!(
+    /// The alternate playback speed, as a factor of normal speed.
+    pub struct AlternateRate(f64, "f64"),
+    pub bounds: Rate::SLOWEST, Rate::FASTEST,
+    default: 0.6,
+    getter: factor, "Playback speed as a factor."
+);
 
 /// An integer setting kept between `MIN` and `MAX`, starting at `START`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

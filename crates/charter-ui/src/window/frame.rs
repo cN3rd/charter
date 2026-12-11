@@ -1,8 +1,8 @@
 //! Per-frame egui integration and drawing.
 
 use super::{
-    AUDIO, Action, Answer, Direction, FfmpegOffer, Finding, Leaving, Loaded, NO_AUDIO,
-    PendingPaste, Restoring, Song, Ui, Window, editable_lanes, file_name, import, keys, latency,
+    AUDIO, Action, Answer, Direction, FfmpegOffer, Finding, Leaving, Loaded, LocalActivity, Modal,
+    NO_AUDIO, Restoring, Song, Ui, Window, editable_lanes, file_name, import, keys, latency,
     minimap, new_song, notefield, panels, settings, shown_grid, shown_strip, style, timing_panel,
 };
 
@@ -37,88 +37,118 @@ impl Window {
         }
     }
     /// Draws modal questions and answers their choices.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one coordinated match draws every modal question"
+    )]
     pub(super) fn dialogs(&mut self, session: &mut super::Session, ui: &Ui) {
-        if self.dialogs.ffmpeg
-            && let Some(answer) = panels::ask_to_install_ffmpeg(ui, &self.ffmpeg_help)
-        {
-            self.dialogs.ffmpeg = false;
-            if answer == panels::FfmpegAnswer::CopyCommand
-                && let FfmpegOffer::Command(command) = &self.ffmpeg_help.offer
-            {
-                ui.ctx().copy_text(command.clone());
-            }
-            if answer == panels::FfmpegAnswer::Download
-                && matches!(&self.ffmpeg_status, settings::FfmpegStatus::Missing)
-            {
-                self.apply(session, Action::InstallFfmpeg);
-                self.ffmpeg_progress(0.0);
-            }
-        }
         self.sync_draft_audio(session);
-        if matches!(
-            session.files().prompt(),
-            Some(charter_session::Prompt::NewSong)
-        ) && let Some(draft) = &mut self.dialogs.new_song
-        {
-            match new_song::show(ui, session.plugins(), draft, session.no_drops()) {
-                Some(new_song::Answer::Create { plugin, song }) => {
-                    self.apply(
-                        session,
-                        Action::CreateSong {
-                            ruleset: plugin.id().to_owned(),
-                            song,
-                        },
-                    );
-                    if let Some(form) = &mut self.dialogs.new_song {
-                        form.error = session.failure().map(str::to_owned);
+        if session.files().choosing().is_none() {
+            self.activities.finish_format();
+        }
+        match self.modal(session) {
+            Some(Modal::Local(LocalActivity::Ffmpeg)) => {
+                if let Some(answer) = panels::ask_to_install_ffmpeg(ui, &self.ffmpeg_help) {
+                    self.activities.set_open(LocalActivity::Ffmpeg, false);
+                    if answer == panels::FfmpegAnswer::CopyCommand
+                        && let FfmpegOffer::Command(command) = &self.ffmpeg_help.offer
+                    {
+                        ui.ctx().copy_text(command.clone());
+                    }
+                    if answer == panels::FfmpegAnswer::Download
+                        && matches!(&self.ffmpeg_status, settings::FfmpegStatus::Missing)
+                    {
+                        self.apply(session, Action::InstallFfmpeg);
+                        self.ffmpeg_progress(0.0);
                     }
                 }
-                Some(new_song::Answer::ChooseAudio) => self.apply(session, Action::ChooseAudio),
-                Some(new_song::Answer::Cancel) => {
-                    self.dialogs.new_song = None;
-                    self.apply(session, Action::CancelNewSong);
+            }
+            Some(Modal::Question(charter_session::Question::NewSong)) => {
+                if let Some(draft) = self.activities.new_song_mut() {
+                    match new_song::show(ui, session.plugins(), draft, session.no_drops()) {
+                        Some(new_song::Answer::Create { plugin, song }) => {
+                            self.apply(
+                                session,
+                                Action::CreateSong {
+                                    ruleset: plugin.id().to_owned(),
+                                    song,
+                                },
+                            );
+                            self.activities.new_song_error(session.message());
+                        }
+                        Some(new_song::Answer::ChooseAudio) => {
+                            self.apply(session, Action::ChooseAudio);
+                        }
+                        Some(new_song::Answer::Cancel) => {
+                            self.activities.finish_new_song();
+                            self.apply(session, Action::CancelNewSong);
+                        }
+                        None => {}
+                    }
                 }
-                None => {}
             }
-        }
-        if matches!(
-            session.files().prompt(),
-            Some(charter_session::Prompt::OfferTags)
-        ) && let Some(offered) = &session.files().offer
-            && let Some(answer) =
-                panels::offer_tags(ui, offered.title.as_deref(), offered.artist.as_deref())
-        {
-            match answer {
-                panels::OfferTags::Import => {
-                    self.apply(session, Action::AcceptTags);
-                    self.sync_draft_tags(session);
+            Some(Modal::Question(charter_session::Question::OfferTags)) => {
+                if let Some(offered) = session.files().offer()
+                    && let Some(answer) =
+                        panels::offer_tags(ui, offered.title.as_deref(), offered.artist.as_deref())
+                {
+                    match answer {
+                        panels::OfferTags::Import => {
+                            self.apply(session, Action::AcceptTags);
+                            self.sync_draft_tags(session);
+                        }
+                        panels::OfferTags::KeepMine => self.apply(session, Action::DismissTags),
+                    }
                 }
-                panels::OfferTags::KeepMine => self.apply(session, Action::DismissTags),
             }
-        }
-        if matches!(
-            session.files().prompt(),
-            Some(charter_session::Prompt::Restore)
-        ) && let Some(Restoring { path, song, .. }) = &session.files().restoring
-            && let Some(restore) = panels::ask_to_restore(ui, &file_name(path.as_deref(), song))
-        {
-            self.answer_restore(session, restore);
-        }
-        if matches!(
-            session.files().prompt(),
-            Some(charter_session::Prompt::SaveChanges)
-        ) {
-            let name = session.song().map(|song| Self::file_name(session, song));
-            if let Some(answer) = panels::ask_to_save(ui, name.as_deref().unwrap_or_default()) {
-                self.answer_save_changes(session, answer);
+            Some(Modal::Question(charter_session::Question::Restore)) => {
+                if let Some(Restoring { path, song, .. }) = session.files().restoring()
+                    && let Some(restore) =
+                        panels::ask_to_restore(ui, &file_name(path.as_deref(), song))
+                {
+                    self.answer_restore(session, restore);
+                }
             }
+            Some(Modal::Question(charter_session::Question::SaveChanges)) => {
+                let name = session.song().map(|song| Self::file_name(session, song));
+                if let Some(answer) = panels::ask_to_save(ui, name.as_deref().unwrap_or_default()) {
+                    self.answer_save_changes(session, answer);
+                }
+            }
+            Some(Modal::Question(charter_session::Question::ChooseFormat { importing, id })) => {
+                self.choose_format(session, ui, id, importing);
+            }
+            Some(Modal::Question(charter_session::Question::ReviewFoundTiming)) => {
+                self.review_found_timing(session, ui);
+            }
+            Some(Modal::Question(charter_session::Question::DownloadWeights)) => {
+                if let Some(download) =
+                    panels::ask_to_download_weights(ui, session.search().tracker())
+                {
+                    self.apply(
+                        session,
+                        Action::AnswerWeights(download == panels::DownloadWeights::Download),
+                    );
+                }
+            }
+            Some(Modal::Question(charter_session::Question::RunOnCpu)) => {
+                if let Some(on_cpu) = panels::ask_to_run_on_cpu(ui) {
+                    self.apply(session, Action::AnswerCpu(on_cpu == panels::RunOnCpu::Run));
+                }
+            }
+            Some(Modal::Local(LocalActivity::ResetTiming)) => {
+                if let Some(answer) = panels::ask_to_reset_timing(ui) {
+                    self.activities.set_open(LocalActivity::ResetTiming, false);
+                    if answer == panels::ResetTiming::Reset {
+                        self.apply(session, Action::ResetTiming);
+                    }
+                }
+            }
+            Some(Modal::Local(
+                LocalActivity::Settings | LocalActivity::Shortcuts | LocalActivity::About,
+            ))
+            | None => {}
         }
-        if let Some(charter_session::Prompt::ChooseFormat { options, importing }) =
-            session.files().prompt()
-        {
-            self.choose_format(session, ui, &options, importing);
-        }
-        self.review_found_timing(session, ui);
     }
     /// Filters raw key actions through focused text fields, modals and the timing window.
     pub(super) fn keyboard(&mut self, session: &super::Session, ui: &Ui) -> Vec<Action> {
@@ -135,8 +165,9 @@ impl Window {
         let asked = ui.input(|input| keys::key_actions(input, lanes, lane_keys));
         // A focused widget or a question takes the keyboard, but a lane key coming up still ends
         // its chord.
-        let asking =
-            self.dialogs.asking(session.files(), session.search()) || self.calibration.is_open();
+        let asking = self
+            .active_activities(session)
+            .any(|activity| activity.takes_keyboard());
         // A button that Tab focused wants no letters, so only a text field counts.
         let typing = ui
             .ctx()
@@ -177,11 +208,7 @@ impl Window {
             .collect()
     }
     /// Draws one editor frame and applies the actions its controls produce.
-    #[expect(
-        clippy::too_many_lines,
-        clippy::cognitive_complexity,
-        reason = "one frame, panels in drawing order"
-    )]
+    #[expect(clippy::too_many_lines, reason = "one frame, panels in drawing order")]
     pub fn ui(&mut self, ui: &mut Ui, session: &mut super::Session) {
         style::apply(ui.ctx(), &self.fallback_fonts);
         self.frame_time = ui.input(|input| input.time);
@@ -189,15 +216,15 @@ impl Window {
         if (ui.ctx().zoom_factor() - scale).abs() > f32::EPSILON {
             ui.ctx().set_zoom_factor(scale);
         }
-        if session.files().leaving == Leaving::Now {
+        if session.files().leaving() == Leaving::Now {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             self.apply(session, Action::CloseSent);
         }
         if ui.input(|input| input.viewport().close_requested())
-            && session.files().leaving == Leaving::Staying
+            && session.files().leaving() == Leaving::Staying
         {
             self.apply(session, Action::CloseRequested);
-            if session.files().leaving == Leaving::Staying {
+            if session.files().leaving() == Leaving::Staying {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::CancelClose);
             }
@@ -210,7 +237,7 @@ impl Window {
         let song = session.song();
         let audio_state = self.audio_state(session);
         let mut dismissed = false;
-        let playing = session.playback().playing.is_some();
+        let playing = session.playback().is_playing();
         egui::Panel::top("menu")
             .frame(style::chrome())
             .show(ui, |ui| {
@@ -250,8 +277,8 @@ impl Window {
             self.open
                 .as_ref()
                 .map_or_else(notefield::Zoom::default, |open| open.zoom),
-            session.playback().rate,
-            session.playback().playing.is_some(),
+            session.playback().rate(),
+            session.playback().is_playing(),
             session.settings().song_panel,
             session.settings().grid,
         );
@@ -266,7 +293,7 @@ impl Window {
                 panels::status_bar(
                     ui,
                     session.song(),
-                    (&audio_state, session.playback().playing.is_some()),
+                    (&audio_state, session.playback().is_playing()),
                     matches!(&self.ffmpeg_status, settings::FfmpegStatus::Downloading(_))
                         .then_some(audio_state.as_str()),
                     &mut actions,
@@ -274,28 +301,6 @@ impl Window {
             });
         if let Some(text) = session.take_clipboard_text() {
             ui.ctx().copy_text(text);
-        }
-        if std::mem::take(&mut self.request_paste) {
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-        }
-        // No text on the clipboard sends no paste, so the notes copied last go instead.
-        match self.open.as_ref().and_then(|open| open.pasting) {
-            Some(PendingPaste { wait: 0 }) => {
-                if let Some(open) = &mut self.open {
-                    open.pasting = None;
-                }
-                self.apply(session, Action::Paste(None));
-            }
-            Some(PendingPaste { wait }) => {
-                if let Some(open) = &mut self.open {
-                    open.pasting = Some(PendingPaste {
-                        wait: wait.saturating_sub(1),
-                    });
-                }
-                ui.ctx().request_repaint();
-            }
-            None => {}
         }
         if let (Some(open), Some(panel_song)) = (
             self.open.as_mut().filter(|_| session.settings().song_panel),
@@ -327,16 +332,16 @@ impl Window {
                 })
                 .inner;
             if let Some(why) = refused {
-                self.apply(session, Action::Fail(why));
+                self.apply(session, Action::Message(why));
             }
         }
         egui::CentralPanel::default()
             .frame(style::canvas())
             .show(ui, |ui| {
-                if let Some(failure) = session.failure() {
+                if let Some(message) = session.message() {
                     // Over the canvas rather than in its layout, so the notefield never moves
                     // under a drag when a message comes or goes.
-                    dismissed = panels::toast(ui, failure);
+                    dismissed = panels::toast(ui, message);
                 }
                 if let Some(why) = session.song().and_then(Song::read_only) {
                     panels::read_only(ui, why);
@@ -351,7 +356,7 @@ impl Window {
                         &mut actions,
                     );
                 }
-                let file = session.opened().and_then(|open| open.editing.audio_file());
+                let file = session.audio_file();
                 let length = match Self::loaded(session) {
                     Some(Loaded::Ready(seconds)) => Some(*seconds),
                     _ => None,
@@ -413,13 +418,19 @@ impl Window {
                 }
             });
         let mut settings = session.settings().clone();
+        let mut settings_open = self.activities.is_open(LocalActivity::Settings);
         let asked = settings::show(
             ui.ctx(),
             &mut settings,
-            &mut self.settings_open,
-            session.files().data_folder.as_deref(),
+            &mut settings_open,
+            session
+                .files()
+                .data_folder()
+                .map(std::path::PathBuf::as_path),
             &self.ffmpeg_status,
         );
+        self.activities
+            .set_open(LocalActivity::Settings, settings_open);
         if &settings != session.settings() {
             self.apply(session, Action::ReplaceSettings(Box::new(settings)));
         }
@@ -432,7 +443,7 @@ impl Window {
         if asked == Some(settings::Asked::InstallFfmpeg)
             && matches!(&self.ffmpeg_status, settings::FfmpegStatus::Missing)
         {
-            self.dialogs.ffmpeg = true;
+            self.activities.set_open(LocalActivity::Ffmpeg, true);
         }
         if asked == Some(settings::Asked::Calibrate) {
             self.calibration.set_open(true);
@@ -455,28 +466,6 @@ impl Window {
         if let Some(clicks) = preview {
             self.apply(session, Action::Preview(clicks));
         }
-        if session.search().phase() == Finding::Asking
-            && let Some(download) = panels::ask_to_download_weights(ui, session.search().tracker())
-        {
-            self.apply(
-                session,
-                Action::AnswerWeights(download == panels::DownloadWeights::Download),
-            );
-        }
-        if session.search().phase() == Finding::NoGpu
-            && let Some(on_cpu) = panels::ask_to_run_on_cpu(ui)
-        {
-            self.apply(session, Action::AnswerCpu(on_cpu == panels::RunOnCpu::Run));
-        }
-        if self.dialogs.resetting
-            && let Some(answer) = panels::ask_to_reset_timing(ui)
-        {
-            self.dialogs.resetting = false;
-            match answer {
-                panels::ResetTiming::Reset => actions.push(Action::ResetTiming),
-                panels::ResetTiming::Cancel => {}
-            }
-        }
         if let Some(settings::Asked::Preview(preview_kit)) = asked {
             let clicks = (0..4_u8).map(|beat| {
                 let tone = if beat == 0 {
@@ -495,9 +484,10 @@ impl Window {
             &mut self.import,
             &mut actions,
         );
-        if self.sync.is_open() {
+        // The timing window must also see closed frames to release a held momentary mute.
+        {
             // The timing window shows the audio whether or not the notefield's waveform is on.
-            let file = session.opened().and_then(|open| open.editing.audio_file());
+            let file = session.audio_file();
             let peaks = session
                 .analysis()
                 .waveform
@@ -512,9 +502,10 @@ impl Window {
                 .map_or(&[][..], |analysis| analysis.value.as_ref());
             let inputs = charter_timing::Inputs {
                 song: session.song(),
+                generation: session.generation(),
                 peaks,
                 onsets,
-                playing: session.playback().playing.is_some(),
+                playing: session.playback().is_playing(),
                 latency_ms: session.settings().audio_latency_ms.ms(),
             };
             let mut commands = Vec::new();
@@ -524,7 +515,7 @@ impl Window {
                     charter_timing::Command::Edit(edit) => actions.push(Action::Timing(edit)),
                     charter_timing::Command::PlayFrom(tick) => {
                         actions.push(Action::JumpTo(tick));
-                        if session.playback().playing.is_none() {
+                        if !session.playback().is_playing() {
                             actions.push(Action::TogglePlay);
                         }
                     }
@@ -544,10 +535,15 @@ impl Window {
             }
         }
         if dismissed {
-            self.apply(session, Action::DismissFailure);
+            self.apply(session, Action::DismissMessage);
         }
-        panels::shortcuts(ui.ctx(), &mut self.help.shortcuts, &mut self.help_filter);
-        panels::about(ui.ctx(), &mut self.help.about);
+        let mut shortcuts = self.activities.is_open(LocalActivity::Shortcuts);
+        panels::shortcuts(ui.ctx(), &mut shortcuts, &mut self.help_filter);
+        self.activities
+            .set_open(LocalActivity::Shortcuts, shortcuts);
+        let mut about = self.activities.is_open(LocalActivity::About);
+        panels::about(ui.ctx(), &mut about);
+        self.activities.set_open(LocalActivity::About, about);
         let before = session.song().map(Song::cursor);
         for action in actions {
             self.apply(session, action);
@@ -568,6 +564,19 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use crate::window::test_support::*;
+
+    #[test]
+    fn a_pending_file_question_precedes_reset_without_losing_the_reset() {
+        let mut harness = edited_four_taps();
+        harness.state_mut().apply(Action::AskResetTiming);
+        harness.state_mut().apply(Action::CloseRequested);
+        harness.run();
+        assert!(harness.query_by_label_contains("Save changes to").is_some());
+        assert!(harness.query_by_label("Reset the timing?").is_none());
+        harness.get_by_label("Cancel").click();
+        harness.run();
+        assert!(harness.query_by_label("Reset the timing?").is_some());
+    }
 
     #[test]
     fn ctrl_minus_zooms_out_where_the_layout_puts_minus_on_a_digit_key() {

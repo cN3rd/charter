@@ -45,28 +45,53 @@ into actions. It keeps only drawing state: per-song notefield state rebuilt when
 changes songs, editable drafts, textures, held keys and which windows are open. Facts it alone
 knows, like the timing window's grid, reach the session as actions too.
 
+Concurrent work is represented by activity owners, not by an exclusive mode for the entire
+session. File replacement, restoration, metadata offers, format selection, saving, export and
+paste each keep their own transition data. A timing search carries its audio source and result
+in the phase that uses them. Note-entry records keep a held lane's tick and audio position
+together; a playing transport keeps its mode and mix snapshot together.
+
+`Session::questions()` supplies the ordered model questions. The view combines these with its
+local activities in one inventory, used both to select the modal to draw and to decide whether
+lane keys are blocked. Modeless settings and help windows can remain open together. Format
+selection drafts belong to a particular question identity, not to the displayed list of names.
+Timing fit previews retain the timing, onsets and selection they were calculated from, and are
+discarded when those inputs or the song change. Momentary mute owns its release even if the
+timing window closes while the key is held.
+
 `charter-app` is the host and owns the session beside the window. It takes the session's requests
 before polling workers and after each frame, serving them with real I/O: files through a `Disk`
 trait, dialogs with rfd,
 audio with kira, export conversion with ffmpeg, timing searches and recovery writes. Every result
 comes back as an `Answer` dispatched through the session, so host services are also tested
 without a window. The host also drives autosave and snapshot deadlines and reports crashes.
-Timing searches, audio loads and ffmpeg installs keep the session-issued ticket with their
+Timing searches, audio preparation and ffmpeg installs keep the session-issued ticket with their
 receivers. Their answers pair that ticket with a result specific to the job kind; an untagged
-worker result cannot reach the session. Superseded answers are ignored, and dropping the old
-receiver lets its worker stop at the next checkpoint.
+worker result cannot reach the session. Superseded answers are ignored. Timing cancellation
+stops before the next batch and retains the old worker until it exits.
 Exports also carry tickets and run one at a time on an owned worker. The recovery host asks for
 an immutable `RecoveryPlan`; planning advances deadline bookkeeping without exposing a mutable
 song. Only an answer acknowledging the same song generation and revision marks a recovery write
 complete.
 
-Audio decoding and per-file waveform and onset results are handled by `charter-audio` through
-`symphonia-wrap`. Playback rate changes the
-audio's speed and keeps or follows its pitch without changing the chart.
-Timing searches share the player's original-rate decoded `Arc<Track>` when the file and current
-audio-load ticket match. Reopening the same path does not reuse an earlier generation's track.
-If decoding has not finished, the finder can still decode the file itself; its chosen source
-stays with the search through model downloading and CPU fallback.
+The host's `AudioPreparation` owns decoding and analysis workers, using `charter-audio` and
+`symphonia-wrap`. It gives the `Player` decoded audio as soon as it can be played, then continues
+calculating spectrum and onsets. A failed analysis is distinct from complete preparation and
+does not throw away playable audio. `Player` owns playback, not a decoder function or its job.
+Playback rate changes speed and keeps or follows pitch without changing the chart; alternate
+speed retains the normal rate it must restore.
+
+Timing searches share the original-rate decoded `Arc<Track>` only when the preparation and
+playback identities match the current file and audio-load ticket. Reopening the same path does
+not reuse an earlier generation's track. If decoding has not finished, the finder can still
+decode the file itself; its chosen source stays with the search through model downloading and
+CPU fallback.
+
+Menu paste requests a native clipboard read with its own ticket and captured destination. The
+host reuses egui-winit's clipboard adapter, including its Wayland backend, and returns a tagged
+answer. Missing text uses the last locally copied notes. A superseded reply cannot paste into
+another song or cause a second paste after a manual Ctrl+V. Ordinary egui paste events remain
+manual input, rather than being guessed to belong to a pending request.
 
 Automatic timing has two trackers. `charter-beatthis-burn` runs the Beat This! model on the CPU,
 and `charter-autotiming` turns its beats and downbeats into a tempo map.

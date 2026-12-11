@@ -63,6 +63,9 @@ impl<T> FileFlow<T> {
 
     /// Apply the user's answer to the question, if one is open.
     pub fn answer(&mut self, decision: SaveDecision) -> Next<T> {
+        if !self.is_asking() {
+            return Next::None;
+        }
         let Self::Asking(operation) = std::mem::take(self) else {
             return Next::None;
         };
@@ -78,6 +81,9 @@ impl<T> FileFlow<T> {
 
     /// Continue a held operation only after a successful save.
     pub fn saved(&mut self, success: bool) -> Option<T> {
+        if !matches!(self, Self::Saving(_)) {
+            return None;
+        }
         match std::mem::take(self) {
             Self::Saving(operation) if success => Some(operation),
             Self::Idle | Self::Asking(_) | Self::Saving(_) => None,
@@ -118,6 +124,25 @@ pub fn title(name: Option<&str>, modified: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_save_answer_does_not_consume_an_unanswered_replacement_question() {
+        for success in [false, true] {
+            let mut flow = FileFlow::default();
+            flow.before_replace(true, "close");
+            assert_eq!(flow.saved(success), None);
+            assert_eq!(flow.answer(SaveDecision::DontSave), Next::Continue("close"));
+        }
+    }
+
+    #[test]
+    fn a_late_question_answer_does_not_discard_an_operation_waiting_for_save() {
+        let mut flow = FileFlow::default();
+        flow.before_replace(true, "open");
+        assert_eq!(flow.answer(SaveDecision::Save), Next::Save);
+        assert_eq!(flow.answer(SaveDecision::Cancel), Next::None);
+        assert_eq!(flow.saved(true), Some("open"));
+    }
 
     #[test]
     fn replacing_dirty_work_waits_for_a_successful_save() {

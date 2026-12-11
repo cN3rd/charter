@@ -8,23 +8,57 @@
     )
 )]
 use super::*;
-use charter_editor::timing_search::TimingSearch;
-use charter_session::Files;
+use charter_session::Ticket;
 
-/// A delayed paste waiting for the platform clipboard.
+/// View activities that can be open alongside one another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct PendingPaste {
-    /// Frames left before falling back to the in-memory copy.
-    pub(super) wait: u8,
+pub(super) enum LocalActivity {
+    /// Settings page.
+    Settings,
+    /// Keyboard shortcuts help.
+    Shortcuts,
+    /// About page.
+    About,
+    /// Confirm reset of the chart's timing.
+    ResetTiming,
+    /// Installation help for `FFmpeg`.
+    Ffmpeg,
 }
 
-/// The Help menu's windows, each showing or not.
-#[derive(Debug, Default)]
-pub(super) struct HelpWindows {
-    /// Whether the keyboard shortcuts are showing.
-    pub(super) shortcuts: bool,
-    /// Whether the About window is showing.
-    pub(super) about: bool,
+/// One active interaction in the view, including the model's queued questions.
+#[derive(Debug)]
+pub(super) enum Activity {
+    /// One view-owned window or question.
+    Local(LocalActivity),
+    /// One model-owned question.
+    Question(charter_session::Question),
+    /// Input latency calibration.
+    Calibration,
+    /// Timing import window.
+    Import,
+    /// Timing editor window.
+    Timing,
+}
+
+impl Activity {
+    /// A modal question or calibration takes lane keys; other modeless windows do not.
+    pub(super) const fn takes_keyboard(&self) -> bool {
+        matches!(
+            self,
+            Self::Question(_)
+                | Self::Calibration
+                | Self::Local(LocalActivity::Ffmpeg | LocalActivity::ResetTiming)
+        )
+    }
+}
+
+/// The single question currently entitled to draw a modal and take the keyboard.
+#[derive(Debug)]
+pub(super) enum Modal {
+    /// A view-owned question.
+    Local(LocalActivity),
+    /// The highest-priority model question.
+    Question(charter_session::Question),
 }
 
 /// Lane-key typing state.
@@ -41,75 +75,162 @@ pub(super) struct ArtworkPreviews {
     pub(super) current: Artwork,
 }
 
-/// Dialogs and pending answers.
+/// Local windows and their view-only drafts.
 #[derive(Debug, Default)]
-pub(super) struct Dialogs {
-    /// Whether the window asks whether to reset the timing.
-    pub(super) resetting: bool,
-    /// Whether installation help for a missing `FFmpeg` is open.
-    pub(super) ffmpeg: bool,
+pub(super) struct ViewActivities {
+    /// Currently visible view windows and local questions.
+    open: Vec<LocalActivity>,
     /// The dialog that starts a song, while it shows.
-    pub(super) new_song: Option<new_song::Draft>,
-    /// Selected row in the current import/export format question.
-    pub(super) format_choice: usize,
+    new_song: Option<new_song::Draft>,
+    /// Selection and identity of the current import/export format question.
+    format: Option<FormatSelection>,
 }
 
-impl Dialogs {
-    /// Whether a question is open and needs the keyboard.
-    #[expect(
-        clippy::unneeded_field_pattern,
-        reason = "listing every field makes new dialogs require a keyboard-gate decision"
-    )]
-    pub(super) const fn asking(&self, files: &Files, search: &TimingSearch) -> bool {
-        let Self {
-            resetting,
-            ffmpeg,
-            new_song,
-            format_choice: _,
-        } = self;
-        new_song.is_some()
-            || files.pending.is_asking()
-            || files.restoring.is_some()
-            || files.offer.is_some()
-            || *resetting
-            || *ffmpeg
-            || files.choosing.is_some()
-            || search.review().is_some()
-            || matches!(search.phase(), Finding::Asking | Finding::NoGpu)
+/// The format choice and the prompt identity to which it belongs.
+#[derive(Debug)]
+struct FormatSelection {
+    /// Model identity of the current question.
+    id: Ticket,
+    /// The selected option within the current question.
+    chosen: usize,
+}
+
+impl ViewActivities {
+    /// Begin editing the new-song form if it was not already showing.
+    pub(super) fn begin_new_song(&mut self) -> &mut new_song::Draft {
+        self.new_song.get_or_insert_default()
+    }
+
+    /// The current form's draft.
+    pub(super) const fn new_song(&self) -> Option<&new_song::Draft> {
+        self.new_song.as_ref()
+    }
+
+    /// Let the form edit its draft without replacing its activity.
+    pub(super) const fn new_song_mut(&mut self) -> Option<&mut new_song::Draft> {
+        self.new_song.as_mut()
+    }
+
+    /// End the new-song form after canceling or installing a song.
+    pub(super) fn finish_new_song(&mut self) {
+        self.new_song = None;
+    }
+
+    /// Preserve a rejected draft and show why it could not be created.
+    pub(super) fn new_song_error(&mut self, error: Option<&str>) {
+        if let Some(form) = self.new_song_mut() {
+            form.error = error.map(str::to_owned);
+        }
+    }
+
+    /// Selection for this particular format question.
+    pub(super) fn format_choice(&mut self, id: Ticket) -> &mut usize {
+        let choice = self.format.get_or_insert(FormatSelection { id, chosen: 0 });
+        if choice.id != id {
+            *choice = FormatSelection { id, chosen: 0 };
+        }
+        &mut choice.chosen
+    }
+
+    /// Forget the answered or canceled format question.
+    pub(super) const fn finish_format(&mut self) {
+        self.format = None;
+    }
+
+    /// Whether this local window or question is visible.
+    pub(super) fn is_open(&self, activity: LocalActivity) -> bool {
+        self.open.contains(&activity)
+    }
+
+    /// Open or close just this local activity.
+    pub(super) fn set_open(&mut self, activity: LocalActivity, open: bool) {
+        if open && !self.is_open(activity) {
+            self.open.push(activity);
+        } else if !open {
+            self.open.retain(|shown| *shown != activity);
+        }
+    }
+
+    /// Toggle a view-owned window without closing its peers.
+    pub(super) fn toggle(&mut self, activity: LocalActivity) {
+        self.set_open(activity, !self.is_open(activity));
+    }
+}
+
+impl Window {
+    /// Gather concurrent model and view activities without copying ownership of their state.
+    pub(super) fn active_activities<'a>(
+        &'a self,
+        session: &'a Session,
+    ) -> impl Iterator<Item = Activity> + 'a {
+        self.activities
+            .is_open(LocalActivity::Ffmpeg)
+            .then_some(Activity::Local(LocalActivity::Ffmpeg))
+            .into_iter()
+            .chain(session.questions().map(Activity::Question))
+            .chain(
+                self.activities
+                    .is_open(LocalActivity::ResetTiming)
+                    .then_some(Activity::Local(LocalActivity::ResetTiming)),
+            )
+            .chain(
+                self.activities
+                    .open
+                    .iter()
+                    .copied()
+                    .filter(|activity| {
+                        !matches!(activity, LocalActivity::Ffmpeg | LocalActivity::ResetTiming)
+                    })
+                    .map(Activity::Local),
+            )
+            .chain(self.calibration.is_open().then_some(Activity::Calibration))
+            .chain(self.import.is_open().then_some(Activity::Import))
+            .chain(self.sync.is_open().then_some(Activity::Timing))
+    }
+
+    /// `FFmpeg` help precedes the session's ordered questions; reset waits behind them.
+    pub(super) fn modal(&self, session: &Session) -> Option<Modal> {
+        self.active_activities(session)
+            .find_map(|activity| match activity {
+                Activity::Local(local @ (LocalActivity::Ffmpeg | LocalActivity::ResetTiming)) => {
+                    Some(Modal::Local(local))
+                }
+                Activity::Question(question) => Some(Modal::Question(question)),
+                Activity::Local(
+                    LocalActivity::Settings | LocalActivity::Shortcuts | LocalActivity::About,
+                )
+                | Activity::Calibration
+                | Activity::Import
+                | Activity::Timing => None,
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use charter_editor::file_flow::FileFlow;
 
     #[test]
-    fn pending_questions_take_keys_but_background_work_does_not() {
-        let mut dialogs = Dialogs::default();
-        let mut files = Files::default();
-        let mut search = TimingSearch::default();
-        assert!(!dialogs.asking(&files, &search));
-
-        files.pending = FileFlow::Asking(Discard::Close);
-        assert!(dialogs.asking(&files, &search));
-        files.pending = FileFlow::Idle;
-        dialogs.resetting = true;
-        assert!(dialogs.asking(&files, &search));
-        dialogs.resetting = false;
-        search.start(
-            PathBuf::from("song.ogg"),
-            charter_core::TicksPerBeat::default(),
-            Tracker::BeatThis,
-        );
-        search.weights_needed();
-        assert!(dialogs.asking(&files, &search));
-        search.gpu_missing();
-        assert!(dialogs.asking(&files, &search));
-        search.weights_progress(0.5);
-        assert!(!dialogs.asking(&files, &search));
-        // A save in flight holds the same work, but asks the user nothing, so it leaves the keys.
-        files.pending = FileFlow::Saving(Discard::Close);
-        assert!(!dialogs.asking(&files, &search));
+    fn a_new_format_question_with_the_same_options_starts_unselected() {
+        let mut session = Session::default();
+        let [first, second] = std::array::from_fn(|_| {
+            session.update(Action::InstallFfmpeg);
+            let requests = session.take_requests();
+            let [Request::InstallFfmpeg { ticket }] = requests.as_slice() else {
+                panic!("expected an installation ticket");
+            };
+            let current = *ticket;
+            session.answer(Answer::Ffmpeg {
+                ticket: current,
+                result: charter_session::FfmpegJob::Failed {
+                    why: "offline".into(),
+                },
+            });
+            current
+        });
+        let mut activities = ViewActivities::default();
+        *activities.format_choice(first) = 1;
+        assert_eq!(*activities.format_choice(first), 1);
+        assert_eq!(*activities.format_choice(second), 0);
     }
 }

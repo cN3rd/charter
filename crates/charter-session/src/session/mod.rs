@@ -4,25 +4,23 @@
 )]
 //! State shared between the window and its native host.
 
+use self::activity::TimingReport;
+use self::edit::refused;
 use crate::{
-    Action, Answer, AudioJob, EmbeddedArtwork, FfmpegJob, Files, Leaving, Playback, Request,
-    Settings, Ticket, TimingJob,
+    Action, Answer, AudioJob, FfmpegJob, Files, Leaving, Playback, Prompt, Request, Settings,
+    Ticket, TimingJob,
 };
 use charter_audio::playback::{Analysis, AudioStatus, Loaded, OfFile};
-use charter_core::RulesetPlugin;
-use charter_core::{LaneIndex, Tick};
+use charter_core::{LaneIndex, RulesetPlugin, Tick, TimeShift};
+use charter_editor::editing::{fresh_timing, nudge_bpm, pattern};
 use charter_editor::file_flow::SaveLocation;
-use charter_editor::timing_search::{SearchResult, TimingSearch};
-use charter_editor::{DeadlineAction, OpenSong};
+use charter_editor::playback::{Mode, Rate};
+use charter_editor::timing_search::{Finding, SearchResult, TimingSearch};
+use charter_editor::{DeadlineAction, LayerIndex, OpenSong, Selecting, Step};
 
 /// View-only work produced by a model update or host answer.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub enum Outcome {
-    /// No view reaction is needed.
-    #[default]
-    None,
-    /// Ask the platform clipboard for text before completing a paste.
-    PasteRequested,
     /// Display spectrum frames prepared for drawing.
     SpectrumReady {
         /// Audio file the frames belong to.
@@ -53,20 +51,7 @@ pub enum Outcome {
     TimingEdited(Option<charter_editor::Refusal>),
 }
 
-impl Outcome {
-    /// Whether an update needs no view reaction.
-    #[must_use]
-    pub const fn is_none(&self) -> bool {
-        matches!(self, Self::None)
-    }
-
-    /// Whether an update needs a view reaction.
-    #[must_use]
-    pub const fn is_some(&self) -> bool {
-        !self.is_none()
-    }
-}
-
+mod activity;
 mod artwork;
 mod clipboard;
 mod edit;
@@ -75,22 +60,30 @@ mod formats;
 mod playback;
 mod timing;
 
-/// Actions that alter a note or held lane key rather than a panel.
-const fn is_key_action(action: &Action) -> bool {
-    matches!(
-        action,
-        Action::Move(_)
-            | Action::MoveMeasure(_)
-            | Action::FinerSnap
-            | Action::CoarserSnap
-            | Action::Toggle(..)
-            | Action::LaneUp(_)
-            | Action::LanesReleased
-            | Action::Undo
-            | Action::Redo
-            | Action::Place { .. }
-            | Action::Stretch { .. }
-    )
+/// One question from an activity, ordered by the session before the view handles keys.
+#[derive(Debug)]
+pub enum Question {
+    /// Restore a previous autosave.
+    Restore,
+    /// Save before replacing or closing a song.
+    SaveChanges,
+    /// Accept audio metadata.
+    OfferTags,
+    /// Choose an import or export format.
+    ChooseFormat {
+        /// Identity of this format question.
+        id: Ticket,
+        /// Whether the format reads rather than writes.
+        importing: bool,
+    },
+    /// Complete a new-song draft.
+    NewSong,
+    /// Allow a tracker to download model weights.
+    DownloadWeights,
+    /// Allow a tracker to run without a GPU.
+    RunOnCpu,
+    /// Decide whether to use the found timing.
+    ReviewFoundTiming,
 }
 
 /// JSON representation of selected notes on the system clipboard.
@@ -109,17 +102,59 @@ pub struct Clipboard {
     pub out: Option<String>,
 }
 
-/// The open song and its pending save request.
+/// An open song with independent save, note-entry and paste activities.
+#[expect(
+    clippy::partial_pub_fields,
+    reason = "the song and note entry are view-readable, but staged save and paste only transition through session actions"
+)]
 #[derive(Debug)]
 pub struct Opened {
     /// The song, its file and its recovery bookkeeping.
     pub editing: OpenSong,
     /// Last save requested since host work was drained.
-    pub saving: Option<SaveLocation>,
+    save: SaveActivity,
     /// In-progress lane-key chord and hold placement.
     pub typing: Typing,
-    /// Destination of a paste waiting for the platform clipboard.
-    pub paste_at: Option<Tick>,
+    /// Pending targeted clipboard paste destination and request ticket.
+    paste: Option<(Tick, Ticket)>,
+}
+
+/// A save request held until the host request drain sees the latest song revision.
+// ponytail: saves complete synchronously at the host; add tickets to Write/SaveAs/Saved
+// if answers can arrive out of order after another song starts writing.
+#[derive(Debug, Default)]
+struct SaveActivity {
+    /// Most recent destination requested before draining.
+    staged: Option<SaveLocation>,
+    /// Number of in-order save answers still due.
+    outstanding: usize,
+}
+
+impl SaveActivity {
+    /// Replace the previous staged destination.
+    const fn stage(&mut self, location: SaveLocation) {
+        self.staged = Some(location);
+    }
+
+    /// Consume a save request once after any intervening edits have finished.
+    const fn take_staged(&mut self) -> Option<SaveLocation> {
+        self.staged.take()
+    }
+
+    /// Await an answer after the host request has actually been queued.
+    const fn dispatched(&mut self) {
+        self.outstanding = self.outstanding.saturating_add(1);
+    }
+
+    /// Consume exactly one answer while a save of this song is outstanding.
+    const fn answered(&mut self) -> bool {
+        if let Some(remaining) = self.outstanding.checked_sub(1) {
+            self.outstanding = remaining;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 /// Immutable recovery work for one frame; only a host answer can acknowledge its write.
@@ -141,17 +176,108 @@ pub struct RecoveryPlan<'a> {
     pub dirty: bool,
 }
 
+/// One held tap, with the audio position recorded only while playing.
+#[derive(Debug)]
+struct HeldNote {
+    /// Lane whose tap is still held.
+    lane: LaneIndex,
+    /// Beat-grid tick where the tap was placed.
+    start: Tick,
+    /// Signed audio-time shift at key down; absent outside playback.
+    pressed_at: Option<TimeShift>,
+}
+
 /// Editing state carried across lane-key actions and playhead answers.
 #[derive(Debug, Default)]
 pub struct Typing {
-    /// Whether the current chord placed a note.
-    pub placed: bool,
-    /// Held taps, by lane and start tick.
-    pub holding: Vec<(LaneIndex, Tick)>,
-    /// The audio position when each held tap was pressed.
-    pub pressed: Vec<(LaneIndex, f64)>,
-    /// History step before the first note in the chord.
-    pub chord_since: Option<usize>,
+    /// Held notes, with their own press positions rather than parallel collections.
+    held: Vec<HeldNote>,
+    /// History step before the first placement of the current lane-key chord.
+    chord_since: Option<usize>,
+    /// A placement since the last full lane-key release triggers one auto-jump.
+    placed_since_release: bool,
+}
+
+impl Typing {
+    /// Whether a note is still held by any lane key.
+    #[must_use]
+    pub const fn is_holding(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    /// Whether a chord is waiting to merge its history steps.
+    #[must_use]
+    pub const fn has_chord(&self) -> bool {
+        self.chord_since.is_some()
+    }
+
+    /// Start collecting a chord at this history step if not already collecting one.
+    const fn begin_chord(&mut self, since: usize) {
+        if self.chord_since.is_none() {
+            self.chord_since = Some(since);
+        }
+    }
+
+    /// Merge all placements of the current chord into one undo step.
+    fn finish_chord(&mut self, song: &mut charter_editor::Song) {
+        if let Some(since) = self.chord_since.take() {
+            song.merge_since(since);
+        }
+    }
+
+    /// Remember a newly placed tap until its lane key comes up.
+    fn hold(&mut self, lane: LaneIndex, start: Tick, pressed_at: Option<TimeShift>) {
+        self.held.push(HeldNote {
+            lane,
+            start,
+            pressed_at,
+        });
+        self.placed_since_release = true;
+    }
+
+    /// A note other than a held tap was placed in this lane-key batch.
+    const fn placed(&mut self) {
+        self.placed_since_release = true;
+    }
+
+    /// Forget all held notes for the released lane.
+    fn release_lane(&mut self, lane: LaneIndex) {
+        self.held.retain(|note| note.lane != lane);
+    }
+
+    /// Whether this release needs one cursor jump when playback is stopped.
+    fn release_all(&mut self, song: &mut charter_editor::Song) -> bool {
+        self.finish_chord(song);
+        std::mem::take(&mut self.placed_since_release)
+    }
+
+    /// Stretch all held notes to the cursor after navigation.
+    fn stretch(&self, song: &mut charter_editor::Song) -> Option<String> {
+        let holding: Vec<_> = self
+            .held
+            .iter()
+            .map(|note| (note.lane, note.start))
+            .collect();
+        charter_editor::editing::stretch(song, &holding)
+    }
+
+    /// Grow held notes from audio time, optionally for only the released lane.
+    fn grow(
+        &self,
+        song: &mut charter_editor::Song,
+        now: charter_core::ResolvedTime,
+        lane: Option<LaneIndex>,
+    ) -> Option<String> {
+        let active = self
+            .held
+            .iter()
+            .filter(|note| lane.is_none_or(|lane| note.lane == lane));
+        let holding: Vec<_> = active.clone().map(|note| (note.lane, note.start)).collect();
+        let pressed: Vec<_> = active
+            .filter_map(|note| note.pressed_at.map(|at| (note.lane, at.seconds())))
+            .collect();
+        charter_editor::editing::grow(song, &holding, &pressed, now)
+    }
 }
 
 /// The open song, plugins, host requests, message and choices for an editing session.
@@ -167,18 +293,14 @@ pub struct Session {
     requests: Vec<Request>,
     /// Next identity reserved for a host job.
     next_ticket: u64,
-    /// Results of this search alone may affect the session.
-    timing_ticket: Option<Ticket>,
-    /// Results of this audio load alone may affect the session.
-    audio_ticket: Option<Ticket>,
-    /// Results of this installation alone may affect the session.
-    ffmpeg_ticket: Option<Ticket>,
-    /// Only this export's completion may affect the session.
-    export_ticket: Option<Ticket>,
-    /// Audio file the host was last asked to load.
-    wanted_audio: Option<std::path::PathBuf>,
-    /// The message shown to the user after an error or refused edit.
-    failure: Option<String>,
+    /// Search and the only worker allowed to report its result.
+    timing: activity::TimingActivity,
+    /// Audio source and the only decoder allowed to report its results.
+    audio: activity::AudioActivity,
+    /// Current external installer.
+    ffmpeg: activity::FfmpegActivity,
+    /// The user-facing status or refusal message shown over the editor.
+    message: Option<String>,
     /// Choices kept by the host between runs.
     settings: Settings,
     /// Pending file operations and their decisions.
@@ -187,16 +309,10 @@ pub struct Session {
     playback: Playback,
     /// Waveform and onset analysis results.
     analysis: Analysis,
-    /// Automatic timing search state.
-    search: TimingSearch,
-    /// Artwork decoded before its song was opened.
-    pending_embedded: Option<EmbeddedArtwork>,
     /// Decoded artwork and the previews parked alongside undo history.
     artwork: artwork::ArtworkState,
     /// Notes and outgoing text for the platform clipboard.
     clipboard: Clipboard,
-    /// Refusal to show beside the timing view's rejected edit.
-    timing_refusal: Option<charter_editor::Refusal>,
     /// The timing window's grid, which a gridded metronome follows; beats until it is set.
     timing_grid: Option<charter_core::NoteValue>,
     /// Whether files dropped on the window never arrive, so messages offer choosing instead.
@@ -204,38 +320,55 @@ pub struct Session {
 }
 
 impl Session {
-    /// Apply persisted choices independently of the open song.
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "only persisted preferences are dispatched to this helper"
-    )]
-    fn update_preferences(&mut self, action: &Action) -> bool {
-        match action {
-            Action::ToggleLayerColours => {
-                self.settings.colour_notes_by_layer = !self.settings.colour_notes_by_layer;
-            }
-            Action::ClearRecent => self.settings.recent.clear(),
-            Action::ToggleSongPanel => self.settings.song_panel = !self.settings.song_panel,
-            Action::ToggleMetronome => self.settings.metronome = !self.settings.metronome,
-            Action::ToggleTicks => self.settings.note_ticks = !self.settings.note_ticks,
-            Action::ToggleTunedLanes => self.settings.tuned_lanes = !self.settings.tuned_lanes,
-            Action::SetGrid(grid) => self.settings.grid = *grid,
-            Action::SetVolumes(volumes) => self.settings.volumes = *volumes,
-            _ => return false,
-        }
-        true
+    /// All pending user questions; the first owns modal input.
+    pub fn questions(&self) -> impl Iterator<Item = Question> + '_ {
+        let timing = match self.timing.search().phase() {
+            Finding::Asking => Some(Question::DownloadWeights),
+            Finding::NoGpu => Some(Question::RunOnCpu),
+            Finding::Review => Some(Question::ReviewFoundTiming),
+            Finding::Idle | Finding::Downloading(_) | Finding::Running(_) => None,
+        };
+        self.files
+            .questions()
+            .map(|question| match question {
+                Prompt::Restore => Question::Restore,
+                Prompt::SaveChanges => Question::SaveChanges,
+                Prompt::OfferTags => Question::OfferTags,
+                Prompt::ChooseFormat { id, importing } => Question::ChooseFormat { id, importing },
+                Prompt::NewSong => Question::NewSong,
+            })
+            .chain(timing)
     }
 
-    /// Apply an action, returning only view work it caused.
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "view-only actions, such as showing help, leave the model unchanged"
-    )]
+    /// The highest-priority question waiting for an answer.
+    #[must_use]
+    pub fn question(&self) -> Option<Question> {
+        self.questions().next()
+    }
+
+    /// Run a fallible edit on the open song and record any refusal as the current message.
+    fn edit_song(
+        &mut self,
+        edit: impl FnOnce(&mut charter_editor::Song) -> Result<(), charter_editor::Refusal>,
+    ) {
+        if let Some(song) = self.song_mut() {
+            self.message = edit(song).err().map(refused);
+        }
+    }
+
+    /// Run an infallible mutation on the open song when one is open.
+    fn with_song(&mut self, f: impl FnOnce(&mut charter_editor::Song)) {
+        if let Some(song) = self.song_mut() {
+            f(song);
+        }
+    }
+
+    /// Apply an action, returning view-only work it caused if any.
     #[expect(
         clippy::too_many_lines,
-        reason = "one dispatch arm per action family keeps the protocol readable in one place"
+        reason = "single exhaustive dispatch keeps every action's routing visible without double-matching"
     )]
-    pub fn update(&mut self, action: Action) -> Outcome {
+    pub fn update(&mut self, action: Action) -> Option<Outcome> {
         if !matches!(
             action,
             Action::Toggle(..)
@@ -247,48 +380,61 @@ impl Session {
         ) {
             self.close_chord();
         }
-        if is_key_action(&action) {
-            self.update_keys(action);
-            return Outcome::None;
-        }
-        if self.update_preferences(&action) {
-            return Outcome::None;
-        }
+        self.sync_keep_notes();
         match action {
+            // Persisted preferences and view-only actions.
+            Action::ToggleLayerColours => {
+                self.settings.colour_notes_by_layer = !self.settings.colour_notes_by_layer;
+            }
+            Action::ClearRecent => self.settings.recent.clear(),
+            Action::ToggleSongPanel => self.settings.song_panel = !self.settings.song_panel,
+            Action::ToggleMetronome => self.settings.metronome = !self.settings.metronome,
+            Action::ToggleTicks => self.settings.note_ticks = !self.settings.note_ticks,
+            Action::ToggleTunedLanes => self.settings.tuned_lanes = !self.settings.tuned_lanes,
+            Action::SetGrid(grid) => self.settings.grid = grid,
+            Action::SetVolumes(volumes) => self.settings.volumes = volumes,
+            Action::ZoomBy(_)
+            | Action::Settings
+            | Action::Calibrate
+            | Action::ShowSync
+            | Action::ShowImport
+            | Action::AskResetTiming
+            | Action::ToggleSync
+            | Action::Help
+            | Action::About
+            | Action::Select(None, Selecting::Add | Selecting::Subtract) => {}
+
+            // File flows, dialogs and host requests.
             Action::OpenDemo => self.open_demo(),
-            Action::NewSong => self.files.new_song = true,
+            Action::NewSong => self.files.start_draft(),
             Action::CancelNewSong => {
-                self.files.new_song = false;
-                self.files.draft_audio = None;
-                self.pending_embedded = None;
+                self.files.cancel_draft();
+                self.artwork.embedded = None;
             }
             Action::CreateSong { ruleset, song } => self.create_song(&ruleset, &song),
             Action::AnswerSaveChanges(choice) => self.answer_save_changes(choice),
             Action::AnswerRestore(restore) => self.answer_restore(restore),
             Action::ReviewDraftTags { blank, differs } => self.review_draft_tags(blank, differs),
             Action::AcceptTags => self.accept_tags(),
-            Action::DismissTags => self.files.offer = None,
+            Action::DismissTags => self.files.dismiss_offer(),
             Action::ImportSong => self.ask_import(),
             Action::ExportSong => self.ask_export(),
             Action::ChooseFormat(choice) => self.choose_format(choice),
-            Action::CancelFormat => self.files.choosing = None,
+            Action::CancelFormat => self.files.cancel_format(),
             Action::Open => self.request(Request::Open),
             Action::OpenRecent(path) => self.request(Request::OpenPath { path }),
             Action::Save => {
                 if let Some(open) = self.open.as_mut() {
-                    open.saving = Some(SaveLocation::InPlace);
+                    open.save.stage(SaveLocation::InPlace);
                 }
             }
             Action::SaveAs => {
                 if let Some(open) = self.open.as_mut() {
-                    open.saving = Some(SaveLocation::Elsewhere);
+                    open.save.stage(SaveLocation::Elsewhere);
                 }
             }
             Action::ChooseTimingFile => self.request(Request::ChooseTimingFile),
-            Action::CancelTiming => {
-                self.search.cancel();
-                self.timing_ticket = None;
-            }
+            Action::CancelTiming => self.timing.cancel(),
             Action::ChooseAudio => self.request(Request::ChooseAudio),
             Action::ChooseArtwork => self.request(Request::ChooseArtwork),
             Action::ChooseSnapshotFolder => self.request(Request::ChooseSnapshotFolder),
@@ -297,8 +443,8 @@ impl Session {
                 clicks,
                 volumes: self.settings.volumes,
             }),
-            Action::Fail(why) => self.failure = Some(why),
-            Action::DismissFailure => self.failure = None,
+            Action::Message(text) => self.message = Some(text),
+            Action::DismissMessage => self.message = None,
             Action::SetTimingGrid(grid) => self.timing_grid = Some(grid),
             Action::EndFrame {
                 cursor_before,
@@ -311,161 +457,281 @@ impl Session {
             Action::AnswerWeights(accept) => self.answer_weights(accept),
             Action::AnswerCpu(accept) => self.answer_cpu(accept),
             Action::InstallFfmpeg => {
-                if self.ffmpeg_ticket.is_none() {
+                if self.ffmpeg.ticket().is_none() {
                     let ticket = self.mint_ticket();
-                    self.ffmpeg_ticket = Some(ticket);
+                    self.ffmpeg.start(ticket);
                     self.request(Request::InstallFfmpeg { ticket });
                 }
             }
             Action::ReplaceSettings(settings) => {
                 if self.settings.ffmpeg_path != settings.ffmpeg_path {
-                    self.ffmpeg_ticket = None;
+                    self.ffmpeg.cancel();
                 }
                 self.settings = *settings;
             }
             Action::CloseRequested => self.close_requested(),
-            Action::CloseSent => self.files.leaving = Leaving::Going,
+            Action::CloseSent => self.files.close_sent(),
             Action::CheckAudio => self.forget_stale_audio(),
             Action::Here(tick, action) => {
                 if let Some(was) = self.song().map(charter_editor::Song::cursor) {
-                    self.update(Action::JumpTo(tick));
+                    self.with_song(|song| song.jump_to(tick));
                     self.update(*action);
-                    self.update(Action::JumpTo(was));
+                    self.with_song(|song| song.jump_to(was));
                 }
             }
             Action::PasteHere(tick) => {
-                if let Some(open) = self.open.as_mut() {
-                    open.paste_at = Some(tick);
-                    return Outcome::PasteRequested;
+                if self.open.is_some() {
+                    let ticket = self.mint_ticket();
+                    if let Some(open) = self.open.as_mut() {
+                        open.paste = Some((tick, ticket));
+                    }
+                    self.request(Request::ReadClipboard { ticket });
                 }
             }
-            transport @ (Action::TogglePlay
-            | Action::Audition(_)
-            | Action::PlaySnippet(_)
-            | Action::Loop { .. }) => self.update_transport(&transport),
-            playback @ (Action::MuteMetronome(_)
-            | Action::NudgeRate(_)
-            | Action::SetRate(_)
-            | Action::ToggleRate) => {
-                if self.update_playback(playback).is_some() {
+
+            // Lane-key entry, undo/redo and direct placement.
+            Action::Move(step) => self.move_cursor(step, false),
+            Action::MoveMeasure(step) => self.move_cursor(step, true),
+            Action::FinerSnap => self.with_song(charter_editor::Song::finer_snap),
+            Action::CoarserSnap => self.with_song(charter_editor::Song::coarser_snap),
+            Action::Toggle(lane, note) => self.toggle_lane(lane, note),
+            Action::LaneUp(lane) => self.lane_up(lane),
+            Action::LanesReleased => self.lanes_released(),
+            Action::Undo => {
+                if let Some(open) = self.open.as_mut() {
+                    open.typing = Typing::default();
+                    self.message = open.editing.song.undo().err().map(refused);
+                }
+            }
+            Action::Redo => {
+                if let Some(open) = self.open.as_mut() {
+                    open.typing = Typing::default();
+                    self.message = open.editing.song.redo().err().map(refused);
+                }
+            }
+            Action::Place { tick, lane, note } => {
+                self.edit_song(|song| song.toggle(tick, lane, note.kind()).map(|_| ()));
+            }
+            Action::Stretch { lane, from, to } => {
+                self.edit_song(|song| song.stretch(lane, from, to));
+            }
+
+            // Transport and playback speed.
+            Action::TogglePlay => self.toggle_play(),
+            Action::Audition(from) => self.start(from, Mode::Audition),
+            Action::PlaySnippet(side) => self.play_snippet(side),
+            Action::Loop { from, to } => self.toggle_loop(from, to),
+            Action::MuteMetronome(muted) => {
+                self.playback.muted = muted;
+                if self.playback.is_playing() {
                     self.replay();
                 }
             }
-            clipboard @ (Action::DeleteSelection
-            | Action::Copy
-            | Action::Cut
-            | Action::Paste(_)
-            | Action::Duplicate
-            | Action::ShiftSelection { .. }
-            | Action::Mirror
-            | Action::Quantize
-            | Action::ChangeNotes(_)
-            | Action::Pattern { .. }
-            | Action::ResizeNotes(_)
-            | Action::MoveSelection { .. }) => self.update_clipboard(&clipboard),
-            layer_action @ (Action::AddLayer
-            | Action::SetActiveLayer(_)
-            | Action::StepLayer(_)
-            | Action::MoveSelectionToLayer(_)
-            | Action::SelectLayer(_)
-            | Action::SetLayerView(..)
-            | Action::SoloLayer(_)
-            | Action::SetLayerLocked(..)
-            | Action::RecolourLayer(..)
-            | Action::RenameLayer(..)
-            | Action::MoveLayer { .. }
-            | Action::MergeActiveLayer
-            | Action::MergeLayer(_)
-            | Action::DeleteLayer(..)
-            | Action::CopyLayerToChart { .. }
-            | Action::ToggleActiveLayerView
-            | Action::OpenChart(_)) => {
-                return match self.update_layer(layer_action) {
-                    Some(Action::RenameLayer(..)) => Outcome::LayerRenamed,
-                    Some(Action::OpenChart(_)) => Outcome::ChartOpened,
-                    _ => Outcome::None,
-                };
+            Action::NudgeRate(step) => self.set_playback_rate(self.playback.rate().by(step)),
+            Action::SetRate(factor) => self.set_playback_rate(Rate::of(factor)),
+            Action::ToggleRate => {
+                let rate = self
+                    .playback
+                    .toggle_rate(Rate::of(self.settings.rate_b.factor()));
+                self.set_playback_rate(rate);
             }
-            navigation @ (Action::JumpTo(_)
-            | Action::JumpEnd
-            | Action::JumpSection(_)
-            | Action::Select(..)
-            | Action::SelectBetween { .. }
-            | Action::ClearSelection
-            | Action::SelectAll
-            | Action::SelectLane(_)) => self.update_navigation(&navigation),
-            timing @ (Action::SetBpmAt(..)
-            | Action::MovePointTo(..)
-            | Action::SetMetadata(_)
-            | Action::SetSetting { .. }
-            | Action::SetMeterAt(..)
-            | Action::RemoveTimingAt(_)
-            | Action::SetOffset(_)
-            | Action::AddBpm
-            | Action::NudgeOffset(_)
-            | Action::ImportTiming(_)
-            | Action::ResetTiming
-            | Action::MoveTiming { .. }
-            | Action::Timing(_)
-            | Action::MoveMarker { .. }
-            | Action::ToggleBookmark
-            | Action::NudgeBpm(_)
-            | Action::SetSection(_)
-            | Action::RemoveMarker(_)
-            | Action::FindTiming(_)) => {
-                return if matches!(self.update_timing(timing), Some(Action::Timing(_))) {
-                    let refusal = self.timing_refusal.take();
-                    if refusal.is_none()
-                        && matches!(
-                            self.playback.playing,
-                            Some(charter_editor::playback::Mode::Loop(..))
-                        )
-                    {
+
+            // Clipboard and selected-note edits.
+            Action::Copy => self.copy(),
+            Action::Cut => self.cut(),
+            Action::Paste(text) => {
+                if let Some(open) = self.open.as_mut() {
+                    open.paste = None;
+                }
+                self.paste(text.as_deref(), None);
+            }
+            Action::Duplicate => self.duplicate(),
+            Action::ShiftSelection { snaps, lanes } => self.shift_selection(snaps, lanes),
+            Action::DeleteSelection => self.edit_song(charter_editor::Song::delete_selection),
+            Action::Mirror => self.edit_song(charter_editor::Song::mirror_selection),
+            Action::Quantize => self.edit_song(charter_editor::Song::quantize_selection),
+            Action::ChangeNotes(change) => self.edit_song(|song| song.change_selection(change)),
+            Action::Pattern {
+                steps,
+                per_beat,
+                lane,
+            } => {
+                if let Some(song) = self.song_mut() {
+                    self.message = pattern(song, steps, per_beat, lane);
+                }
+            }
+            Action::ResizeNotes(step) => self.edit_song(|song| song.resize_notes(step)),
+            Action::MoveSelection { ticks, lanes } => {
+                self.edit_song(|song| song.move_selection(ticks, lanes));
+            }
+
+            // Layers and chart switching.
+            Action::AddLayer => self.edit_song(charter_editor::Song::add_layer),
+            Action::SetActiveLayer(index) => self.with_song(|song| song.set_active_layer(index)),
+            Action::StepLayer(step) => self.with_song(|song| {
+                let active = song.active_layer();
+                song.set_active_layer(LayerIndex::new(match step {
+                    Step::Earlier => active.get().saturating_sub(1),
+                    Step::Later => active.get().saturating_add(1),
+                }));
+            }),
+            Action::MoveSelectionToLayer(index) => {
+                self.edit_song(|song| song.move_selection_to_layer(index));
+            }
+            Action::SelectLayer(index) => self.with_song(|song| song.select_layer(index)),
+            Action::SetLayerView(index, view) => {
+                self.edit_song(|song| song.set_layer_view(index, view));
+            }
+            Action::SoloLayer(index) => self.edit_song(|song| song.solo_layer(index)),
+            Action::SetLayerLocked(index, locked) => {
+                self.edit_song(|song| song.set_layer_locked(index, locked));
+            }
+            Action::RecolourLayer(index, colour) => {
+                self.edit_song(|song| song.recolour_layer(index, colour));
+            }
+            Action::RenameLayer(index, name) => {
+                if let Some(song) = self.song_mut() {
+                    self.message = song.rename_layer(index, &name).err().map(refused);
+                    return Some(Outcome::LayerRenamed);
+                }
+            }
+            Action::MoveLayer { from, to } => self.edit_song(|song| song.move_layer(from, to)),
+            Action::MergeActiveLayer => self.edit_song(|song| {
+                let active = song.active_layer();
+                song.merge_layer_down(active)
+            }),
+            Action::MergeLayer(index) => self.edit_song(|song| song.merge_layer_down(index)),
+            Action::DeleteLayer(index, notes) => {
+                self.edit_song(|song| song.delete_layer(index, notes));
+            }
+            Action::CopyLayerToChart { layer, chart } => {
+                if let Some(song) = self.song_mut() {
+                    self.message = match song.copy_layer_to_chart(layer, chart) {
+                        Ok(0) => None,
+                        Ok(skipped) => Some(format!("{skipped} overlapping notes skipped")),
+                        Err(why) => Some(refused(why)),
+                    };
+                }
+            }
+            Action::ToggleActiveLayerView => self.toggle_active_layer_view(),
+            Action::OpenChart(index) => {
+                if let Some(open) = self.open.as_mut() {
+                    open.editing.song.open_chart(index);
+                    open.typing = Typing::default();
+                    self.message = None;
+                    return Some(Outcome::ChartOpened);
+                }
+            }
+
+            // Cursor jumps and selection.
+            Action::JumpTo(tick) => self.with_song(|song| song.jump_to(tick)),
+            Action::JumpEnd => self.with_song(|song| song.jump_to(song.end())),
+            Action::JumpSection(step) => self.with_song(|song| {
+                if let Some(tick) = song.section_from(step) {
+                    song.jump_to(tick);
+                }
+            }),
+            Action::Select(Some(note), how) => self.with_song(|song| song.select([note], how)),
+            Action::Select(None, Selecting::Replace) | Action::ClearSelection => {
+                self.with_song(charter_editor::Song::clear_selection);
+            }
+            Action::SelectBetween {
+                from_tick,
+                to_tick,
+                from_lane,
+                to_lane,
+                how,
+            } => self.with_song(|song| {
+                song.select_between(from_tick..=to_tick, from_lane..=to_lane, how);
+            }),
+            Action::SelectAll => self.with_song(charter_editor::Song::select_all),
+            Action::SelectLane(lane) => self.with_song(|song| {
+                song.select_between(
+                    Tick::new(i32::MIN)..=Tick::new(i32::MAX),
+                    lane..=lane,
+                    Selecting::Replace,
+                );
+            }),
+
+            // Timing, metadata, settings and markers.
+            Action::FindTiming(tracker) => self.find_timing(tracker),
+            Action::Timing(edit) => {
+                if let Some(song) = self.song_mut() {
+                    let refusal = edit.apply(song).err();
+                    if refusal.is_none() && matches!(self.playback.mode(), Some(Mode::Loop(..))) {
                         self.replay();
                     }
-                    Outcome::TimingEdited(refusal)
-                } else {
-                    Outcome::None
-                };
+                    return Some(Outcome::TimingEdited(refusal));
+                }
             }
-            _ => {}
+            Action::SetBpmAt(tick, bpm) => self.edit_song(|song| song.set_bpm_at(tick, bpm)),
+            Action::MovePointTo(tick, seconds) => {
+                self.edit_song(|song| song.move_point_to(tick, seconds));
+            }
+            Action::SetMetadata(metadata) => self.edit_song(|song| song.set_metadata(*metadata)),
+            Action::SetSetting { scope, key, value } => {
+                self.edit_song(|song| song.set_setting(scope, &key, value));
+            }
+            Action::SetMeterAt(tick, meter) => {
+                self.edit_song(|song| song.set_meter_at(tick, meter));
+            }
+            Action::RemoveTimingAt(tick) => self.edit_song(|song| song.remove_timing_at(tick)),
+            Action::SetOffset(offset) => self.edit_song(|song| song.set_offset(offset)),
+            Action::AddBpm => self.edit_song(charter_editor::Song::add_bpm_change),
+            Action::ImportTiming(timing) => self.edit_song(|song| song.replace_timing(*timing)),
+            Action::ResetTiming => self.edit_song(|song| song.replace_timing(fresh_timing())),
+            Action::NudgeOffset(by) => self.nudge_offset(by),
+            Action::MoveTiming { from, to } => {
+                self.edit_song(|song| song.move_timing_at(from, to));
+            }
+            Action::MoveMarker { key, to } => self.edit_song(|song| song.move_marker(&key, to)),
+            Action::ToggleBookmark => self.edit_song(charter_editor::Song::toggle_bookmark),
+            Action::NudgeBpm(by) => {
+                if let Some(song) = self.song_mut() {
+                    self.message = nudge_bpm(song, by);
+                }
+            }
+            Action::SetSection(text) => self.edit_song(|song| song.set_section(&text)),
+            Action::RemoveMarker(key) => self.edit_song(|song| song.remove_marker(&key)),
         }
-        Outcome::None
+        None
     }
 
-    /// Apply a host answer, returning only view work it caused.
+    /// Apply a host answer, returning view-only work it caused if any.
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm per host answer keeps the protocol exhaustive in one place"
+        reason = "exhaustive host-answer dispatch keeps each activity's routing visible"
     )]
-    pub fn answer(&mut self, answer: Answer) -> Outcome {
+    pub fn answer(&mut self, answer: Answer) -> Option<Outcome> {
         match answer {
-            Answer::Timing { ticket, result } => {
-                if self.timing_ticket != Some(ticket) {
-                    return Outcome::None;
+            Answer::ClipboardRead { ticket, text } => {
+                if let Some((at, _)) = self
+                    .open
+                    .as_mut()
+                    .and_then(|open| open.paste.take_if(|(_, expected)| *expected == ticket))
+                {
+                    self.close_chord();
+                    self.paste(text.as_deref().filter(|text| !text.is_empty()), Some(at));
                 }
-                if matches!(result, TimingJob::Found(..)) {
-                    self.timing_ticket = None;
-                }
-                return self.answer_timing(result);
             }
+            Answer::Timing { ticket, result } => self.answer_timing(ticket, result),
             Answer::Audio { ticket, result } => {
-                if self.audio_ticket != Some(ticket) {
-                    return Outcome::None;
+                if !self.audio.accepts(ticket) {
+                    return None;
                 }
                 return self.answer_audio(result);
             }
             Answer::Ffmpeg { ticket, result } => {
-                if self.ffmpeg_ticket != Some(ticket) {
-                    return Outcome::None;
-                }
-                if matches!(
-                    result,
-                    FfmpegJob::Failed { .. } | FfmpegJob::Installed { .. }
+                if !self.ffmpeg.accept(
+                    ticket,
+                    matches!(
+                        result,
+                        FfmpegJob::Failed { .. } | FfmpegJob::Installed { .. }
+                    ),
                 ) {
-                    self.ffmpeg_ticket = None;
+                    return None;
                 }
-                return self.answer_ffmpeg(result);
+                return Some(self.answer_ffmpeg(result));
             }
             Answer::Opened { path, bytes } => self.open_bytes(&path, &bytes),
             Answer::OpenedDemo => self.open_demo(),
@@ -494,25 +760,25 @@ impl Session {
                 revision,
             } => self.recovery_written(generation, revision, true),
             Answer::PlaybackFailed { file, why } => {
-                self.failure = Some(format!("{} cannot play: {why}", file.display()));
+                self.message = Some(format!("{} cannot play: {why}", file.display()));
                 self.playback.audio = Some(AudioStatus {
                     file,
                     loaded: Loaded::Failed,
                 });
             }
             Answer::AudioNotCopied { why } => {
-                self.failure = Some(format!("Audio not copied: {why}"));
+                self.message = Some(format!("Audio not copied: {why}"));
             }
-            Answer::PlaybackEnded => self.playback.playing = None,
+            Answer::PlaybackEnded => {
+                self.playback.stop();
+            }
             Answer::UsedFfmpegPath { path } => self.use_ffmpeg_path(&path),
             Answer::Saved(result) => self.saved(&result),
-            playhead @ Answer::Playhead(_) => {
-                self.answer_playhead(playhead);
-            }
+            Answer::Playhead(seconds) => self.answer_playhead(seconds),
             Answer::TimingFileFailed { why } => {
-                self.failure = Some(format!("Could not read the timing: {why}"));
+                self.message = Some(format!("Could not read the timing: {why}"));
             }
-            Answer::Failed { why } => self.failure = Some(why),
+            Answer::Failed { why } => self.message = Some(why),
             Answer::Refused {
                 path,
                 why,
@@ -534,56 +800,47 @@ impl Session {
             }
             Answer::ArtworkRead { file, picture } => self.artwork_read(&file, picture),
             Answer::ArtworkRestored { picture } => self.artwork_restored(picture),
-            Answer::TimingFileRead { text } => return Outcome::TimingFileRead(text),
+            Answer::TimingFileRead { text } => return Some(Outcome::TimingFileRead(text)),
             Answer::FfmpegFound { binary } => {
                 let offer = binary.is_none() && self.offer_ffmpeg_if_new();
-                return Outcome::FfmpegFound { binary, offer };
+                return Some(Outcome::FfmpegFound { binary, offer });
             }
         }
-        Outcome::None
+        None
     }
 
     /// Apply a current timing worker's progress or result.
-    fn answer_timing(&mut self, result: TimingJob) -> Outcome {
-        match result {
-            TimingJob::Found(found) => {
-                let open = self.open.as_ref().and_then(|open| {
-                    open.editing
-                        .audio_file()
-                        .map(|file| (file, open.editing.song.document().document().ticks_per_beat))
-                });
-                match self.search.finish(
-                    found,
-                    open.as_ref()
-                        .map(|(file, resolution)| (file.as_path(), *resolution)),
-                    self.open.is_some(),
-                ) {
-                    SearchResult::Ignored => {}
-                    SearchResult::Mismatch => {
-                        self.failure = Some(
-                            "The timing found no longer fits the open song, so it was not used"
-                                .into(),
-                        );
-                    }
-                    SearchResult::Review => self.failure = None,
-                    SearchResult::Failed(why) => {
-                        self.failure = Some(format!("No timing found: {why}"));
-                    }
-                }
+    fn answer_timing(&mut self, ticket: Ticket, result: TimingJob) {
+        let open = self.open.as_ref().and_then(|open| {
+            open.editing
+                .audio_file()
+                .map(|file| (file, open.editing.song.document().document().ticks_per_beat))
+        });
+        match self.timing.report(
+            ticket,
+            result,
+            open.as_ref()
+                .map(|(file, resolution)| (file.as_path(), *resolution)),
+            self.open.is_some(),
+        ) {
+            Some(TimingReport::Found(SearchResult::Mismatch)) => {
+                self.message = Some(
+                    "The timing found no longer fits the open song, so it was not used".into(),
+                );
             }
-            TimingJob::Refused { why } => {
-                self.failure = Some(format!("Finding the timing was refused: {why}"));
+            Some(TimingReport::Found(SearchResult::Review)) => self.message = None,
+            Some(TimingReport::Found(SearchResult::Failed(why))) => {
+                self.message = Some(format!("No timing found: {why}"));
             }
-            TimingJob::FindingProgress(share) => self.search.progress(share),
-            TimingJob::WeightsNeeded => self.search.weights_needed(),
-            TimingJob::WeightsProgress(share) => self.search.weights_progress(share),
-            TimingJob::GpuMissing => self.search.gpu_missing(),
+            Some(TimingReport::Refused(why)) => {
+                self.message = Some(format!("Finding the timing was refused: {why}"));
+            }
+            Some(TimingReport::Found(SearchResult::Ignored)) | None => {}
         }
-        Outcome::None
     }
 
     /// Apply a current decoder's audio and analysis.
-    fn answer_audio(&mut self, result: AudioJob) -> Outcome {
+    fn answer_audio(&mut self, result: AudioJob) -> Option<Outcome> {
         match result {
             AudioJob::Ready { file, seconds } => {
                 self.playback.audio = Some(AudioStatus {
@@ -592,7 +849,7 @@ impl Session {
                 });
             }
             AudioJob::Failed { file, why } => {
-                self.failure = Some(format!("{} cannot play: {why}", file.display()));
+                self.message = Some(format!("{} cannot play: {why}", file.display()));
                 self.playback.audio = Some(AudioStatus {
                     file,
                     loaded: Loaded::Failed,
@@ -602,7 +859,7 @@ impl Session {
                 self.analysis.waveform = Some(OfFile { file, value: peaks });
             }
             AudioJob::SpectrumReady { file, spectrum } => {
-                return Outcome::SpectrumReady { file, spectrum };
+                return Some(Outcome::SpectrumReady { file, spectrum });
             }
             AudioJob::OnsetsReady { file, onsets } => {
                 self.analysis.onsets = Some(OfFile {
@@ -611,14 +868,14 @@ impl Session {
                 });
             }
         }
-        Outcome::None
+        None
     }
 
     /// Apply progress or a result from the current `FFmpeg` installation.
     fn answer_ffmpeg(&mut self, result: FfmpegJob) -> Outcome {
         match result {
             FfmpegJob::Failed { why } => {
-                self.failure = Some(format!("ffmpeg did not install: {why}"));
+                self.message = Some(format!("ffmpeg did not install: {why}"));
                 Outcome::FfmpegFailed
             }
             FfmpegJob::Installed { path } => {
@@ -652,6 +909,12 @@ impl Session {
         self.open.as_ref().map(|open| &open.editing.song)
     }
 
+    /// Audio selected by the song, resolved relative to its project file.
+    #[must_use]
+    pub fn audio_file(&self) -> Option<std::path::PathBuf> {
+        self.opened()?.editing.audio_file()
+    }
+
     /// The active song to edit, if any.
     pub(crate) fn song_mut(&mut self) -> Option<&mut charter_editor::Song> {
         self.open.as_mut().map(|open| &mut open.editing.song)
@@ -665,7 +928,7 @@ impl Session {
     /// The song and save intervals needed for recovery, without mutable access to the song.
     #[must_use]
     pub fn recovery(&self) -> Option<(&OpenSong, &Settings)> {
-        if self.files.leaving != Leaving::Staying || self.files.restoring.is_some() {
+        if self.files.leaving() != Leaving::Staying || self.files.restoring().is_some() {
             return None;
         }
         Some((&self.open.as_ref()?.editing, &self.settings))
@@ -673,7 +936,7 @@ impl Session {
 
     /// Plan the next recovery write without giving the host mutable access to the song.
     pub fn recovery_plan(&mut self, now: f64) -> Option<RecoveryPlan<'_>> {
-        if self.files.leaving != Leaving::Staying || self.files.restoring.is_some() {
+        if self.files.leaving() != Leaving::Staying || self.files.restoring().is_some() {
             return None;
         }
         let open = &mut self.open.as_mut()?.editing;
@@ -726,18 +989,21 @@ impl Session {
 
     /// Replace the song and invalidate its old view state.
     pub(crate) fn install(&mut self, editing: OpenSong) {
-        self.export_ticket = None;
-        self.timing_ticket = None;
-        self.audio_ticket = None;
-        self.wanted_audio = None;
+        self.files.cancel_export();
+        self.timing.song_replaced();
+        self.audio = activity::AudioActivity::default();
         self.open = Some(Opened {
             editing,
-            saving: None,
+            save: SaveActivity::default(),
             typing: Typing::default(),
-            paste_at: None,
+            paste: None,
         });
         self.generation = self.generation.wrapping_add(1);
-        self.artwork = artwork::ArtworkState::default();
+        let embedded = self.artwork.embedded.take();
+        self.artwork = artwork::ArtworkState {
+            embedded,
+            ..artwork::ArtworkState::default()
+        };
     }
 
     /// Reserve a distinct identity even when a new song uses the same audio path.
@@ -749,25 +1015,37 @@ impl Session {
     /// The search the host may still report.
     #[must_use]
     pub const fn timing_ticket(&self) -> Option<Ticket> {
-        self.timing_ticket
+        self.timing.ticket()
     }
 
     /// The audio load the host may still report.
     #[must_use]
     pub const fn audio_ticket(&self) -> Option<Ticket> {
-        self.audio_ticket
+        self.audio.ticket()
+    }
+
+    /// The proactive clipboard read still allowed to complete a targeted paste.
+    #[must_use]
+    pub const fn clipboard_ticket(&self) -> Option<Ticket> {
+        match &self.open {
+            Some(Opened {
+                paste: Some((_, ticket)),
+                ..
+            }) => Some(*ticket),
+            Some(Opened { paste: None, .. }) | None => None,
+        }
     }
 
     /// The installation the host may still report.
     #[must_use]
     pub const fn ffmpeg_ticket(&self) -> Option<Ticket> {
-        self.ffmpeg_ticket
+        self.ffmpeg.ticket()
     }
 
     /// The export the host may still report.
     #[must_use]
     pub const fn export_ticket(&self) -> Option<Ticket> {
-        self.export_ticket
+        self.files.export_ticket()
     }
 
     /// This session for a window where dropped files never arrive, as under Wayland, which
@@ -814,7 +1092,7 @@ impl Session {
 
     /// Remember the host's selected or newly installed `FFmpeg` binary.
     pub(crate) fn use_ffmpeg_path(&mut self, path: &std::path::Path) {
-        self.ffmpeg_ticket = None;
+        self.ffmpeg.cancel();
         self.settings.ffmpeg_path = path.to_string_lossy().into_owned();
     }
 
@@ -845,8 +1123,8 @@ impl Session {
     }
 
     /// Take tags waiting to fill the new-song draft.
-    pub const fn take_prefill(&mut self) -> Option<crate::Offer> {
-        self.files.prefill.take()
+    pub fn take_prefill(&mut self) -> Option<crate::Offer> {
+        self.files.take_prefill()
     }
 
     /// Pending file choices and prompts.
@@ -870,7 +1148,7 @@ impl Session {
     /// Automatic timing search state.
     #[must_use]
     pub const fn search(&self) -> &TimingSearch {
-        &self.search
+        self.timing.search()
     }
 
     /// Copied notes and outgoing clipboard text.
@@ -881,8 +1159,8 @@ impl Session {
 
     /// The current user-facing message.
     #[must_use]
-    pub fn failure(&self) -> Option<&str> {
-        self.failure.as_deref()
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
     }
 
     /// The persisted editor choices.
@@ -900,7 +1178,7 @@ impl Session {
     /// Use the host's data folder for open-song file flows.
     #[must_use]
     pub fn with_data_folder(mut self, folder: Option<std::path::PathBuf>) -> Self {
-        self.files.data_folder = folder;
+        self.files.set_data_folder(folder);
         self
     }
 }
@@ -913,6 +1191,22 @@ mod tests {
     use charter_editor::timing_search::{Finding, Tracker};
     use charter_stepmania::demo;
     use std::path::PathBuf;
+
+    #[test]
+    fn queued_saves_accept_each_answer_and_retain_the_next_destination() {
+        let mut save = SaveActivity::default();
+        save.stage(SaveLocation::InPlace);
+        assert_eq!(save.take_staged(), Some(SaveLocation::InPlace));
+        save.dispatched();
+        save.stage(SaveLocation::Elsewhere);
+        assert_eq!(save.take_staged(), Some(SaveLocation::Elsewhere));
+        save.dispatched();
+        save.stage(SaveLocation::InPlace);
+        assert!(save.answered());
+        assert!(save.answered());
+        assert!(!save.answered());
+        assert_eq!(save.take_staged(), Some(SaveLocation::InPlace));
+    }
 
     #[test]
     fn preview_plays_at_the_users_volumes() {
@@ -933,19 +1227,19 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_shows_until_dismissed() {
+    fn a_message_shows_until_dismissed() {
         let mut session = Session::default();
-        assert!(session.update(Action::Fail("no".into())).is_none());
-        assert_eq!(session.failure(), Some("no"));
-        assert!(session.update(Action::DismissFailure).is_none());
-        assert_eq!(session.failure(), None);
+        assert!(session.update(Action::Message("no".into())).is_none());
+        assert_eq!(session.message(), Some("no"));
+        assert!(session.update(Action::DismissMessage).is_none());
+        assert_eq!(session.message(), None);
     }
 
     #[test]
     fn audio_answers_update_load_state_and_report_failure() {
         let mut session = Session::default();
         let ticket = session.mint_ticket();
-        session.audio_ticket = Some(ticket);
+        session.audio.select(Some(PathBuf::from("a.ogg")), ticket);
         let file = PathBuf::from("song.ogg");
         assert!(
             session
@@ -976,15 +1270,23 @@ mod tests {
             session.playback.audio.as_ref().unwrap().loaded,
             Loaded::Failed
         ));
-        assert_eq!(session.failure(), Some("song.ogg cannot play: bad audio"));
+        assert_eq!(session.message(), Some("song.ogg cannot play: bad audio"));
     }
 
     #[test]
     fn playback_end_answer_stops_playback_without_host_request() {
         let mut session = Session::default();
-        session.playback.playing = Some(charter_editor::playback::Mode::Cursor);
+        session.playback.start(
+            Mode::Cursor,
+            charter_audio::playback::PlayedAudio {
+                volumes: session.settings.volumes,
+                mixed_clicks: false,
+            },
+            false,
+            crate::Sounds::of(&session.settings),
+        );
         assert!(session.answer(Answer::PlaybackEnded).is_none());
-        assert!(session.playback.playing.is_none());
+        assert!(!session.playback.is_playing());
         assert!(session.take_requests().is_empty());
     }
 
@@ -1011,8 +1313,8 @@ mod tests {
                 })
                 .is_none()
         );
-        assert_eq!(session.failure(), None);
-        assert_eq!(session.search.phase(), Finding::Idle);
+        assert_eq!(session.message(), None);
+        assert_eq!(session.search().phase(), Finding::Idle);
         session.update(Action::FindTiming(Tracker::BeatThis));
         let second = session.take_requests();
         let [
@@ -1031,7 +1333,7 @@ mod tests {
                 })
                 .is_none()
         );
-        assert_eq!(session.failure(), Some("No timing found: no beats"));
+        assert_eq!(session.message(), Some("No timing found: no beats"));
     }
 
     #[test]
@@ -1064,13 +1366,13 @@ mod tests {
             ticket: *old,
             result: TimingJob::Found(Err("late".into())),
         });
-        assert_eq!(session.search.phase(), Finding::Running(None));
-        assert_eq!(session.failure(), None);
+        assert_eq!(session.search().phase(), Finding::Running(None));
+        assert_eq!(session.message(), None);
         session.answer(Answer::Timing {
             ticket: *current,
             result: TimingJob::Found(Err("current".into())),
         });
-        assert_eq!(session.failure(), Some("No timing found: current"));
+        assert_eq!(session.message(), Some("No timing found: current"));
     }
 
     #[test]
@@ -1121,8 +1423,8 @@ mod tests {
         session.install(OpenSong::new(Song::new(demo::song(), &[]), None, None));
         assert!(session.update(Action::SaveAs).is_none());
         assert!(matches!(
-            session.opened().unwrap().saving,
-            Some(SaveLocation::Elsewhere)
+            session.take_requests().as_slice(),
+            [Request::SaveAs { .. }]
         ));
     }
 
@@ -1141,18 +1443,18 @@ mod tests {
         let mut session = Session::default();
         assert!(matches!(
             session.answer(Answer::FfmpegFound { binary: None }),
-            Outcome::FfmpegFound {
+            Some(Outcome::FfmpegFound {
                 binary: None,
                 offer: true
-            }
+            })
         ));
         assert!(session.settings().ffmpeg_offered);
         assert!(matches!(
             session.answer(Answer::FfmpegFound { binary: None }),
-            Outcome::FfmpegFound {
+            Some(Outcome::FfmpegFound {
                 binary: None,
                 offer: false
-            }
+            })
         ));
         assert!(session.settings().ffmpeg_offered);
     }
@@ -1179,6 +1481,34 @@ mod tests {
     }
 
     #[test]
+    fn installing_another_song_drops_timing_review_from_its_predecessor() {
+        let mut session = Session::default();
+        let file = PathBuf::from("first.ogg");
+        session.install(OpenSong::new(
+            Song::new(demo::song(), &[]),
+            None,
+            Some(file.clone()),
+        ));
+        let resolution = charter_core::TicksPerBeat::default();
+        let ticket = session.mint_ticket();
+        assert!(
+            session
+                .timing
+                .begin(ticket, file.clone(), resolution, Tracker::BeatThis)
+        );
+        let found = demo::song().document().timing.clone();
+        session.timing.report(
+            ticket,
+            TimingJob::Found(Ok(found)),
+            Some((&file, resolution)),
+            true,
+        );
+        assert_eq!(session.search().phase(), Finding::Review);
+        session.install(OpenSong::new(Song::new(demo::song(), &[]), None, None));
+        assert_eq!(session.search().phase(), Finding::Idle);
+    }
+
+    #[test]
     fn taking_requests_drains_in_order_and_accepts_more() {
         let mut session = Session::default();
         session.request(Request::Open);
@@ -1190,20 +1520,63 @@ mod tests {
     }
 
     #[test]
+    fn queued_questions_keep_file_and_timing_decisions_in_priority_order() {
+        let mut session = Session::default();
+        session.files.start_draft();
+        let ticket = session.mint_ticket();
+        session.timing.begin(
+            ticket,
+            PathBuf::from("song.ogg"),
+            charter_core::TicksPerBeat::default(),
+            Tracker::BeatThis,
+        );
+        session
+            .timing
+            .report(ticket, TimingJob::WeightsNeeded, None, false);
+        assert!(matches!(session.question(), Some(Question::NewSong)));
+        session.files.before_replace(true, crate::Discard::Close);
+        assert!(matches!(session.question(), Some(Question::SaveChanges)));
+        session
+            .files
+            .answer_save_changes(charter_editor::file_flow::SaveDecision::Cancel);
+        session.files.cancel_draft();
+        assert!(matches!(
+            session.question(),
+            Some(Question::DownloadWeights)
+        ));
+    }
+
+    #[test]
+    fn cancelling_draft_discards_its_tags_without_losing_a_queued_save_question() {
+        let mut session = Session::default();
+        session.update(Action::NewSong);
+        session.files.offer_tags(crate::Offer {
+            target: crate::TagTarget::Draft,
+            title: Some("Other title".to_owned()),
+            artist: None,
+        });
+        session.files.before_replace(true, crate::Discard::Close);
+        session.update(Action::CancelNewSong);
+        assert!(matches!(session.question(), Some(Question::SaveChanges)));
+        assert_eq!(session.questions().count(), 1);
+    }
+
+    #[test]
     fn recovery_pauses_while_leaving_or_restoring_a_song() {
         let mut session = Session::default();
         session.install(OpenSong::new(Song::new(demo::song(), &[]), None, None));
         assert!(session.recovery().is_some());
-        session.files.leaving = Leaving::Going;
+        session.files.close_sent();
         assert!(session.recovery().is_none());
-        session.files.leaving = Leaving::Staying;
-        session.files.restoring = Some(crate::Restoring {
+        let mut restoring_session = Session::default();
+        restoring_session.install(OpenSong::new(Song::new(demo::song(), &[]), None, None));
+        restoring_session.files.offer_restore(crate::Restoring {
             path: Some(PathBuf::from("song.json")),
             audio: None,
             song: Box::new(Song::new(demo::song(), &[])),
             artwork: None,
         });
-        assert!(session.recovery().is_none());
+        assert!(restoring_session.recovery().is_none());
     }
 
     #[test]
@@ -1211,7 +1584,7 @@ mod tests {
         let mut session = Session::new(&[]);
         session.answer(Answer::OpenedDemo);
         assert!(session.song().is_none());
-        assert!(session.failure().is_some());
+        assert!(session.message().is_some());
     }
 
     #[test]

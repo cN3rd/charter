@@ -239,9 +239,8 @@ pub(crate) fn keyboard(
             )
         })
     });
-    if window.muting && let_go {
-        window.muting = false;
-        commands.push(Command::MuteMetronome(false));
+    if let_go {
+        window.muting.release(commands);
     }
     let dragging = !matches!(window.gesture, Gesture::Idle);
     for (key, modifiers) in pressed {
@@ -286,7 +285,7 @@ pub(crate) fn act(
     match intent {
         Intent::Play => commands.push(Command::TogglePlay),
         Intent::Enter => {
-            if let Some((fitted, _)) = window.preview.take() {
+            if let Some(fitted) = window.preview.take() {
                 commands.push(Command::Edit(Edit::Repin {
                     pins: fitted.pins,
                     tail: fitted.tail,
@@ -304,11 +303,11 @@ pub(crate) fn act(
             if !matches!(window.gesture, Gesture::Idle) {
                 window.gesture = Gesture::Idle;
             } else if window.preview.is_some() {
-                window.preview = None;
+                window.preview.discard();
             } else if window.help {
                 window.help = false;
             } else {
-                window.selection.clear();
+                window.select([]);
                 window.focus = None;
             }
         }
@@ -392,7 +391,7 @@ pub(crate) fn act(
             let targets = window.targets();
             if !targets.is_empty() {
                 commands.push(Command::Edit(Edit::Unsync(targets)));
-                window.selection.clear();
+                window.select([]);
             }
         }
         Intent::SelectAll => {
@@ -417,10 +416,7 @@ pub(crate) fn act(
         Intent::ToggleRate => commands.push(Command::ToggleRate),
         Intent::ToggleMetronome => commands.push(Command::ToggleMetronome),
         Intent::Mute => {
-            if !window.muting {
-                window.muting = true;
-                commands.push(Command::MuteMetronome(true));
-            }
+            window.muting.hold(commands);
         }
     }
 }
@@ -701,7 +697,7 @@ mod tests {
         assert_eq!(harness.state().commands, []);
         harness.key_press(Key::Escape);
         harness.step();
-        assert!(harness.state().window.preview.is_none());
+        assert!(!harness.state().window.preview.is_some());
         assert_eq!(harness.state().commands, []);
         harness.key_press(Key::F);
         harness.step();
@@ -711,7 +707,82 @@ mod tests {
             harness.state().commands.as_slice(),
             [Command::Edit(Edit::Repin { .. })]
         ));
-        assert!(harness.state().window.preview.is_none());
+        assert!(!harness.state().window.preview.is_some());
+    }
+
+    #[test]
+    fn changing_selection_discards_a_fit_for_the_previous_anchors() {
+        let mut harness = timing_harness();
+        harness.state_mut().onsets = [0.0, 0.5, 1.0, 1.5, 2.0]
+            .map(|seconds| Onset {
+                seconds,
+                strength: 1.0,
+            })
+            .to_vec();
+        harness.run();
+        let first = row_point(&harness, 960);
+        click(&mut harness, first, Modifiers::NONE);
+        harness.key_press(Key::F);
+        harness.step();
+        assert!(harness.state().window.preview.is_some());
+        let next = row_point(&harness, 1920);
+        click(&mut harness, next, Modifiers::NONE);
+        assert!(!harness.state().window.preview.is_some());
+        harness.key_press(Key::Enter);
+        harness.step();
+        assert!(
+            !harness
+                .state()
+                .commands
+                .iter()
+                .any(|command| matches!(command, Command::Edit(Edit::Repin { .. })))
+        );
+    }
+
+    #[test]
+    fn replacing_onsets_discards_a_fit_computed_from_old_audio() {
+        let mut harness = timing_harness();
+        harness.state_mut().onsets = [0.0, 0.5, 1.0, 1.5, 2.0]
+            .map(|seconds| Onset {
+                seconds,
+                strength: 1.0,
+            })
+            .to_vec();
+        harness.run();
+        let at = row_point(&harness, 960);
+        click(&mut harness, at, Modifiers::NONE);
+        harness.key_press(Key::F);
+        harness.step();
+        assert!(harness.state().window.preview.is_some());
+        harness.state_mut().onsets[1].seconds = 0.6;
+        harness.run();
+        assert!(!harness.state().window.preview.is_some());
+    }
+
+    #[test]
+    fn reopening_same_timing_discards_the_prior_songs_fit() {
+        let mut harness = timing_harness();
+        harness.state_mut().onsets = [0.0, 0.5, 1.0, 1.5, 2.0]
+            .map(|seconds| Onset {
+                seconds,
+                strength: 1.0,
+            })
+            .to_vec();
+        harness.run();
+        let at = row_point(&harness, 960);
+        click(&mut harness, at, Modifiers::NONE);
+        harness.key_press(Key::F);
+        harness.step();
+        assert!(harness.state().window.preview.is_some());
+        harness.state_mut().window.follow = true;
+        let reopened = harness.state().song.document().clone();
+        harness.state_mut().song = Song::new(reopened, &[]);
+        harness.state_mut().generation += 1;
+        harness.run();
+        assert!(!harness.state().window.preview.is_some());
+        assert!(harness.state().window.selection.is_empty());
+        assert!(harness.state().window.focus.is_none());
+        assert!(harness.state().window.follow);
     }
 
     #[test]

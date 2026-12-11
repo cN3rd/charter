@@ -2,6 +2,8 @@
 
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
 use charter_session::{Answer, FfmpegHelp, FfmpegJob, FfmpegOffer, Session, Ticket};
@@ -10,19 +12,63 @@ use ureq::ResponseExt;
 
 use crate::report::chain;
 
-/// The binary the host last checked for the window's current `FFmpeg` setting.
+/// Probe and installation activities serving the host's `FFmpeg` setting.
 #[derive(Debug, Default)]
 pub(crate) struct Ffmpeg {
-    /// Setting last checked, or none before the first frame.
-    checked: Option<String>,
-    /// Probe currently checking the selected setting without blocking the frame.
-    checking: Option<(String, Receiver<Option<PathBuf>>)>,
-    /// Executable whose version check succeeded.
-    pub(crate) binary: Option<PathBuf>,
+    /// Resolution of the current configured executable.
+    probe: Probe,
     /// Charter's data folder, or none when the host has no place for a release.
     folder: Option<PathBuf>,
     /// Download worker, while one is running.
-    download: Option<(Ticket, Receiver<Progress>)>,
+    install: Install,
+}
+
+/// Resolution of one configured executable, independently of any installation.
+#[derive(Debug, Default)]
+enum Probe {
+    /// No configured path has been resolved yet.
+    #[default]
+    Unchecked,
+    /// Probe of the current selection on a worker.
+    Checking {
+        /// Setting being checked.
+        configured: String,
+        /// Worker's resolved path.
+        work: Receiver<Option<PathBuf>>,
+    },
+    /// The selection has been probed.
+    Checked {
+        /// Setting that was resolved.
+        configured: String,
+        /// Executable that passed the probe, when one was found.
+        binary: Option<PathBuf>,
+    },
+}
+
+/// Installation activity, independent of the configured-path probe.
+#[derive(Debug, Default)]
+enum Install {
+    /// No installation owns the release folder.
+    #[default]
+    Idle,
+    /// Archive download, verification, extraction and activation.
+    Running {
+        /// Request identity.
+        ticket: Ticket,
+        /// Worker's progress and result.
+        work: Receiver<Progress>,
+        /// Cooperative cancellation checked between reads and activation.
+        cancelled: Arc<AtomicBool>,
+    },
+    /// Cancelled worker retained until it stops touching staged files.
+    Stopping {
+        /// Request identity still owned by the worker.
+        ticket: Ticket,
+        /// Worker channel retained to prevent overlapping installs.
+        work: Receiver<Progress>,
+        /// The cancelled worker's own flag.
+        cancelled: Arc<AtomicBool>,
+    },
 }
 
 /// A download worker's progress or outcome.
@@ -34,6 +80,170 @@ enum Progress {
     Finished(Result<PathBuf, String>),
 }
 
+/// One probe poll, including a stopped worker distinct from no binary being found.
+enum ProbeUpdate {
+    /// No probe is active.
+    Idle,
+    /// Probe worker has not finished.
+    Checking,
+    /// Current selection resolved to an optional validated binary.
+    Resolved(Option<PathBuf>),
+    /// Probe worker exited without a result.
+    Stopped,
+}
+
+impl Probe {
+    /// Begin a probe only when the configured setting has changed, including A→B→A.
+    fn start(
+        &mut self,
+        selected: &str,
+        find: impl FnOnce(&str) -> Option<PathBuf> + Send + 'static,
+    ) -> bool {
+        let current = match self {
+            Self::Unchecked => None,
+            Self::Checking { configured, .. } | Self::Checked { configured, .. } => {
+                Some(configured.as_str())
+            }
+        };
+        if current == Some(selected) {
+            return false;
+        }
+        let configured = selected.to_owned();
+        let chosen = configured.clone();
+        let (send, work) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(send.send(find(&chosen)));
+        });
+        *self = Self::Checking { configured, work };
+        true
+    }
+
+    /// Validated executable for exports, or none while probing and when unavailable.
+    fn binary(&self) -> Option<&Path> {
+        match self {
+            Self::Checked { binary, .. } => binary.as_deref(),
+            Self::Unchecked | Self::Checking { .. } => None,
+        }
+    }
+
+    /// Resolve a probe once, disregarding any superseded worker's result.
+    fn poll(&mut self) -> ProbeUpdate {
+        let Self::Checking { configured, work } = self else {
+            return ProbeUpdate::Idle;
+        };
+        let (result, binary) = match work.try_recv() {
+            Ok(binary) => (ProbeUpdate::Resolved(binary.clone()), binary),
+            Err(TryRecvError::Empty) => return ProbeUpdate::Checking,
+            Err(TryRecvError::Disconnected) => (ProbeUpdate::Stopped, None),
+        };
+        *self = Self::Checked {
+            configured: configured.clone(),
+            binary,
+        };
+        result
+    }
+}
+
+/// One installer poll; only a terminal result releases its active worker.
+enum InstallUpdate {
+    /// No installation owns the release folder.
+    Idle,
+    /// Active worker has no new result yet.
+    Running,
+    /// Download progress from a request.
+    Progress(Ticket, f32),
+    /// Worker completed with a binary or failure.
+    Finished(Ticket, Result<PathBuf, String>),
+}
+
+impl Install {
+    /// The request whose worker still owns the release folder.
+    const fn ticket(&self) -> Option<Ticket> {
+        match self {
+            Self::Idle => None,
+            Self::Running { ticket, .. } | Self::Stopping { ticket, .. } => Some(*ticket),
+        }
+    }
+
+    /// Start a validated source and folder; the host checks conflicts first.
+    fn start(&mut self, ticket: Ticket, source: Source, folder: PathBuf) -> Result<(), String> {
+        if !matches!(self, Self::Idle) {
+            return Err("an ffmpeg installation is already running".into());
+        }
+        let (send, work) = std::sync::mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = Arc::clone(&cancelled);
+        std::thread::spawn(move || {
+            if worker_cancelled.load(Ordering::Relaxed)
+                || send.send(Progress::Downloaded(0.0)).is_err()
+            {
+                return;
+            }
+            let result = fetch_and_install(&folder, source, &send, &worker_cancelled);
+            if !worker_cancelled.load(Ordering::Relaxed) {
+                drop(send.send(Progress::Finished(result)));
+            }
+        });
+        *self = Self::Running {
+            ticket,
+            work,
+            cancelled,
+        };
+        Ok(())
+    }
+
+    /// Ask the worker to stop and retain it until disconnect to prevent overlapping writes.
+    fn cancel(&mut self) {
+        if let Self::Stopping { cancelled, .. } = self {
+            cancelled.store(true, Ordering::Relaxed);
+        }
+        if matches!(self, Self::Running { .. })
+            && let Self::Running {
+                ticket,
+                work,
+                cancelled,
+            } = std::mem::take(self)
+        {
+            cancelled.store(true, Ordering::Relaxed);
+            *self = Self::Stopping {
+                ticket,
+                work,
+                cancelled,
+            };
+        }
+    }
+
+    /// Consume one worker message; a stopping worker never emits a stale answer.
+    fn poll(&mut self) -> InstallUpdate {
+        let (ticket, work) = match self {
+            Self::Idle => return InstallUpdate::Idle,
+            Self::Running { ticket, work, .. } => (*ticket, work),
+            Self::Stopping { work, .. } => loop {
+                match work.try_recv() {
+                    Ok(_) => {}
+                    Err(TryRecvError::Empty) => return InstallUpdate::Running,
+                    Err(TryRecvError::Disconnected) => {
+                        *self = Self::Idle;
+                        return InstallUpdate::Idle;
+                    }
+                }
+            },
+        };
+        match work.try_recv() {
+            Ok(Progress::Downloaded(share)) => InstallUpdate::Progress(ticket, share),
+            Ok(Progress::Finished(result)) => {
+                *self = Self::Idle;
+                InstallUpdate::Finished(ticket, result)
+            }
+            Err(TryRecvError::Empty) => InstallUpdate::Running,
+            Err(TryRecvError::Disconnected) => {
+                *self = Self::Idle;
+                InstallUpdate::Finished(ticket, Err("the download stopped".to_owned()))
+            }
+        }
+    }
+}
+
 impl Ffmpeg {
     /// Probe a changed setting on a worker; polling `update` delivers its answer.
     pub(crate) fn refresh_async(
@@ -41,33 +251,22 @@ impl Ffmpeg {
         session: &Session,
         find: impl FnOnce(&str) -> Option<PathBuf> + Send + 'static,
     ) -> bool {
-        let configured = &session.settings().ffmpeg_path;
-        let current = self
-            .checking
-            .as_ref()
-            .map_or(self.checked.as_ref(), |(path, _)| Some(path));
-        if current == Some(configured) {
-            return false;
-        }
-        let configured = configured.clone();
-        let (send, receive) = std::sync::mpsc::channel();
-        let chosen = configured.clone();
-        std::thread::spawn(move || {
-            drop(send.send(find(&chosen)));
-        });
-        self.binary = None;
-        self.checking = Some((configured, receive));
-        true
+        self.probe.start(&session.settings().ffmpeg_path, find)
     }
 
     /// Identity of the installation whose receiver is still active.
-    pub(crate) fn ticket(&self) -> Option<Ticket> {
-        self.download.as_ref().map(|(ticket, _)| *ticket)
+    pub(crate) const fn ticket(&self) -> Option<Ticket> {
+        self.install.ticket()
     }
 
-    /// Stop receiving a superseded installation.
+    /// Validated executable for exports, or none while probing and when unavailable.
+    pub(crate) fn binary(&self) -> Option<&Path> {
+        self.probe.binary()
+    }
+
+    /// Cancel an installation while retaining its worker until exit.
     pub(crate) fn cancel(&mut self) {
-        self.download = None;
+        self.install.cancel();
     }
 
     /// A host keeping optional release builds in `folder`.
@@ -80,7 +279,22 @@ impl Ffmpeg {
 
     /// Install the release for `platform` on a worker after the user agreed.
     pub(crate) fn start(&mut self, ticket: Ticket, platform: Platform, answers: &mut Vec<Answer>) {
-        if self.download.is_some() || self.binary.is_some() {
+        if self.install.ticket().is_some() {
+            answers.push(Answer::Ffmpeg {
+                ticket,
+                result: FfmpegJob::Failed {
+                    why: "an ffmpeg installation is already running".to_owned(),
+                },
+            });
+            return;
+        }
+        if self.binary().is_some() {
+            answers.push(Answer::Ffmpeg {
+                ticket,
+                result: FfmpegJob::Failed {
+                    why: "ffmpeg is already available".to_owned(),
+                },
+            });
             return;
         }
         let Some(source) = source_for(platform, std::env::consts::ARCH) else {
@@ -101,15 +315,13 @@ impl Ffmpeg {
             });
             return;
         };
-        let (send, receive) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            if send.send(Progress::Downloaded(0.0)).is_err() {
-                return;
-            }
-            let result = fetch_and_install(&folder, source, &send);
-            drop(send.send(Progress::Finished(result)));
-        });
-        self.download = Some((ticket, receive));
+        if let Err(why) = self.install.start(ticket, source, folder) {
+            answers.push(Answer::Ffmpeg {
+                ticket,
+                result: FfmpegJob::Failed { why },
+            });
+            return;
+        }
         answers.push(Answer::Ffmpeg {
             ticket,
             result: FfmpegJob::Progress(0.0),
@@ -118,61 +330,43 @@ impl Ffmpeg {
 
     /// Relay worker progress and results; true while the worker is still active.
     pub(crate) fn update(&mut self, answers: &mut Vec<Answer>) -> bool {
-        let checking = self.update_check(answers);
-        self.update_download(answers) | checking
-    }
-
-    /// Poll the current probe and report the resolved path or a worker failure.
-    fn update_check(&mut self, answers: &mut Vec<Answer>) -> bool {
-        let Some((configured, receive)) = &self.checking else {
-            return false;
-        };
-        let configured = configured.clone();
-        let binary = match receive.try_recv() {
-            Ok(binary) => binary,
-            Err(TryRecvError::Empty) => return true,
-            Err(TryRecvError::Disconnected) => {
-                self.checking = None;
-                self.checked = Some(configured);
-                self.binary = None;
+        let checking = match self.probe.poll() {
+            ProbeUpdate::Idle => false,
+            ProbeUpdate::Checking => true,
+            ProbeUpdate::Resolved(binary) => {
+                if binary.is_some() {
+                    self.install.cancel();
+                }
+                answers.push(Answer::FfmpegFound { binary });
+                false
+            }
+            ProbeUpdate::Stopped => {
                 answers.push(Answer::FfmpegFound { binary: None });
                 answers.push(Answer::Failed {
                     why: "the ffmpeg probe stopped before reporting its result".to_owned(),
                 });
-                return false;
+                false
             }
         };
-        self.checking = None;
-        self.checked = Some(configured);
-        self.binary.clone_from(&binary);
-        if binary.is_some() {
-            self.cancel();
-        }
-        answers.push(Answer::FfmpegFound { binary });
-        false
+        self.update_download(answers) | checking
     }
 
     /// Poll installation progress separately from the executable probe.
     fn update_download(&mut self, answers: &mut Vec<Answer>) -> bool {
-        let Some((requested, work)) = &self.download else {
-            return false;
-        };
-        let ticket = *requested;
         loop {
-            match work.try_recv() {
-                Ok(Progress::Downloaded(share)) => {
-                    if self.binary.is_none() {
+            match self.install.poll() {
+                InstallUpdate::Progress(ticket, share) => {
+                    if self.binary().is_none() {
                         answers.push(Answer::Ffmpeg {
                             ticket,
                             result: FfmpegJob::Progress(share),
                         });
                     }
                 }
-                Ok(Progress::Finished(Ok(path))) => {
-                    self.download = None;
-                    if let Some(binary) = &self.binary {
+                InstallUpdate::Finished(ticket, Ok(path)) => {
+                    if let Some(binary) = self.binary() {
                         answers.push(Answer::FfmpegFound {
-                            binary: Some(binary.clone()),
+                            binary: Some(binary.to_path_buf()),
                         });
                     } else {
                         answers.push(Answer::Ffmpeg {
@@ -182,25 +376,15 @@ impl Ffmpeg {
                     }
                     return false;
                 }
-                Ok(Progress::Finished(Err(why))) => {
-                    self.download = None;
+                InstallUpdate::Finished(ticket, Err(why)) => {
                     answers.push(Answer::Ffmpeg {
                         ticket,
                         result: FfmpegJob::Failed { why },
                     });
                     return false;
                 }
-                Err(TryRecvError::Empty) => return true,
-                Err(TryRecvError::Disconnected) => {
-                    self.download = None;
-                    answers.push(Answer::Ffmpeg {
-                        ticket,
-                        result: FfmpegJob::Failed {
-                            why: "the download stopped".to_owned(),
-                        },
-                    });
-                    return false;
-                }
+                InstallUpdate::Running => return true,
+                InstallUpdate::Idle => return false,
             }
         }
     }
@@ -432,12 +616,16 @@ fn copy_verified(
     expected_sha256: &str,
     length: Option<u64>,
     max_bytes: u64,
+    mut check: impl FnMut() -> bool,
     mut progress: impl FnMut(f32) -> bool,
 ) -> Result<(), String> {
     let mut buffer = vec![0_u8; 1 << 16];
     let mut hash = Sha256::new();
     let (mut read, mut told) = (0_u64, 0_u64);
     loop {
+        if !check() {
+            return Err("ffmpeg download cancelled".into());
+        }
         let count = reader
             .read(&mut buffer)
             .map_err(|why| format!("reading the ffmpeg download: {why}"))?;
@@ -536,11 +724,69 @@ fn cleanup_partials<T>(
     result
 }
 
+/// Validate before asking the platform to replace any installed executable.
+fn activate_staged(
+    partial: &Path,
+    installed: &Path,
+    validate: impl FnOnce(&Path) -> bool,
+    publish: impl FnOnce(&Path, &Path) -> Result<(), String>,
+) -> Result<(), String> {
+    if !validate(partial) {
+        return Err("the downloaded ffmpeg could not run on this computer".into());
+    }
+    publish(partial, installed)
+}
+
+/// Publish validated bytes, restoring the previous Windows executable if activation fails.
+fn publish_binary(
+    partial: &Path,
+    installed: &Path,
+    #[cfg_attr(
+        not(target_os = "windows"),
+        expect(unused_variables, reason = "only Windows needs a backup directory")
+    )]
+    directory: &Path,
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let backup = directory.join("ffmpeg.previous");
+        let had_old = installed.exists();
+        if had_old {
+            if backup.exists() {
+                return Err(format!(
+                    "{} already exists; keeping the installed ffmpeg untouched",
+                    backup.display()
+                ));
+            }
+            std::fs::rename(installed, &backup)
+                .map_err(|why| format!("{}: {why}", installed.display()))?;
+        }
+        if let Err(why) = std::fs::rename(partial, installed) {
+            if had_old {
+                std::fs::rename(&backup, installed).map_err(|restore| {
+                    format!(
+                        "{}: activation failed: {why}; restoring the previous binary failed: {restore}",
+                        installed.display()
+                    )
+                })?;
+            }
+            return Err(format!("{}: {why}", installed.display()));
+        }
+        if had_old {
+            drop(std::fs::remove_file(&backup));
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    std::fs::rename(partial, installed).map_err(|why| format!("{}: {why}", installed.display()))?;
+    Ok(())
+}
+
 /// Download, verify and extract only the executable into charter's data folder.
 fn fetch_and_install(
     folder: &Path,
     source: Source,
     progress: &Sender<Progress>,
+    cancelled: &AtomicBool,
 ) -> Result<PathBuf, String> {
     const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -551,6 +797,9 @@ fn fetch_and_install(
     let binary_partial = crate::disk::partial_path(&binary);
 
     let result = (|| {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err("ffmpeg download cancelled".into());
+        }
         let mut response = ureq::get(source.url())
             .call()
             .map_err(|why| format!("getting the ffmpeg archive: {}", chain(&why)))?;
@@ -583,12 +832,19 @@ fn fetch_and_install(
             &checksum,
             length,
             MAX_ARCHIVE_BYTES,
-            |share| progress.send(Progress::Downloaded(share)).is_ok(),
+            || !cancelled.load(Ordering::Relaxed),
+            |share| {
+                !cancelled.load(Ordering::Relaxed)
+                    && progress.send(Progress::Downloaded(share)).is_ok()
+            },
         )?;
         file.sync_all()
             .map_err(|why| format!("{}: {why}", archive.display()))?;
         drop(file);
 
+        if cancelled.load(Ordering::Relaxed) {
+            return Err("ffmpeg download cancelled".into());
+        }
         let zip =
             std::fs::File::open(&archive).map_err(|why| format!("{}: {why}", archive.display()))?;
         let mut executable = std::fs::File::create(&binary_partial)
@@ -610,16 +866,15 @@ fn fetch_and_install(
             std::fs::set_permissions(&binary_partial, permissions)
                 .map_err(|why| format!("{}: {why}", binary_partial.display()))?;
         }
-        #[cfg(target_os = "windows")]
-        if binary.exists() {
-            std::fs::remove_file(&binary).map_err(|why| format!("{}: {why}", binary.display()))?;
+        if cancelled.load(Ordering::Relaxed) {
+            return Err("ffmpeg download cancelled".into());
         }
-        std::fs::rename(&binary_partial, &binary)
-            .map_err(|why| format!("{}: {why}", binary.display()))?;
-        if !runs(&binary) {
-            drop(std::fs::remove_file(&binary));
-            return Err("the downloaded ffmpeg could not run on this computer".into());
-        }
+        activate_staged(&binary_partial, &binary, runs, |partial, installed| {
+            if cancelled.load(Ordering::Relaxed) {
+                return Err("ffmpeg download cancelled".into());
+            }
+            publish_binary(partial, installed, &directory)
+        })?;
         Ok(binary)
     })();
     cleanup_partials(result, &archive, &binary_partial, |path| {
@@ -628,11 +883,31 @@ fn fetch_and_install(
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use super::{Ffmpeg, PathBuf, Probe};
+
+    pub(crate) fn set_binary(ffmpeg: &mut Ffmpeg, binary: PathBuf) {
+        ffmpeg.probe = Probe::Checked {
+            configured: String::new(),
+            binary: Some(binary),
+        };
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::io::Cursor;
 
     use super::*;
     use crate::disk::{Disk, memory::Memory};
+
+    fn running(receive: Receiver<Progress>) -> Install {
+        Install::Running {
+            ticket: crate::test_support::ticket(),
+            work: receive,
+            cancelled: Arc::default(),
+        }
+    }
 
     fn archive(entries: &[(&str, &[u8])]) -> Cursor<Vec<u8>> {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -713,7 +988,7 @@ mod tests {
         while ffmpeg.update(&mut answers) {
             std::thread::yield_now();
         }
-        assert_eq!(ffmpeg.binary, Some(PathBuf::from("/usr/bin/ffmpeg")));
+        assert_eq!(ffmpeg.binary(), Some(Path::new("/usr/bin/ffmpeg")));
         assert!(
             matches!(answers.pop(), Some(Answer::FfmpegFound { binary: Some(path) }) if path == Path::new("/usr/bin/ffmpeg"))
         );
@@ -733,7 +1008,7 @@ mod tests {
         while ffmpeg.update(&mut answers) {
             std::thread::yield_now();
         }
-        assert_eq!(ffmpeg.binary, Some(PathBuf::from("/tools/ffmpeg")));
+        assert_eq!(ffmpeg.binary(), Some(Path::new("/tools/ffmpeg")));
         assert!(
             matches!(answers.pop(), Some(Answer::FfmpegFound { binary: Some(path) }) if path == Path::new("/tools/ffmpeg"))
         );
@@ -756,7 +1031,7 @@ mod tests {
         while ffmpeg.update(&mut answers) {
             std::thread::yield_now();
         }
-        assert_eq!(ffmpeg.binary, Some(PathBuf::from("/tools/a")));
+        assert_eq!(ffmpeg.binary(), Some(Path::new("/tools/a")));
         answers.clear();
 
         session.answer(Answer::UsedFfmpegPath {
@@ -789,7 +1064,7 @@ mod tests {
         while ffmpeg.update(&mut answers) {
             std::thread::yield_now();
         }
-        assert_eq!(ffmpeg.binary, Some(PathBuf::from("/tools/a")));
+        assert_eq!(ffmpeg.binary(), Some(Path::new("/tools/a")));
         assert!(
             matches!(answers.as_slice(), [Answer::FfmpegFound { binary: Some(path) }]
                 if path == Path::new("/tools/a"))
@@ -812,11 +1087,14 @@ mod tests {
     fn a_new_setting_stops_exports_from_using_the_old_binary_during_the_probe() {
         let session = Session::default();
         let mut ffmpeg = Ffmpeg {
-            binary: Some(PathBuf::from("/old/ffmpeg")),
+            probe: Probe::Checked {
+                configured: "/old/ffmpeg".into(),
+                binary: Some(PathBuf::from("/old/ffmpeg")),
+            },
             ..Ffmpeg::default()
         };
         assert!(ffmpeg.refresh_async(&session, |_| None));
-        assert_eq!(ffmpeg.binary, None);
+        assert_eq!(ffmpeg.binary(), None);
     }
 
     #[test]
@@ -824,7 +1102,10 @@ mod tests {
         let (send, receive) = std::sync::mpsc::channel();
         drop(send);
         let mut ffmpeg = Ffmpeg {
-            checking: Some((String::new(), receive)),
+            probe: Probe::Checking {
+                configured: String::new(),
+                work: receive,
+            },
             ..Ffmpeg::default()
         };
         let mut answers = Vec::new();
@@ -965,6 +1246,7 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             Some(3),
             512 * 1024 * 1024,
+            || true,
             |share| {
                 progress.push(share);
                 true
@@ -986,11 +1268,34 @@ mod tests {
             "",
             Some(u64::try_from(body.len()).unwrap()),
             u64::try_from(body.len()).unwrap(),
+            || true,
             |_| false,
         )
         .unwrap_err();
         assert!(error.contains("cancelled"), "{error}");
         assert!(reader.position() < u64::try_from(body.len()).unwrap());
+    }
+
+    #[test]
+    fn unknown_length_download_checks_cancellation_before_another_read() {
+        let body = vec![b'a'; 128 * 1024];
+        let mut reader = Cursor::new(body.as_slice());
+        let mut checkpoints = 0;
+        let error = copy_verified(
+            &mut reader,
+            &mut io::sink(),
+            "",
+            None,
+            512 * 1024 * 1024,
+            || {
+                checkpoints += 1;
+                checkpoints == 1
+            },
+            |_| true,
+        )
+        .unwrap_err();
+        assert!(error.contains("cancelled"), "{error}");
+        assert_eq!(reader.position(), 1 << 16);
     }
 
     #[test]
@@ -1003,6 +1308,7 @@ mod tests {
             expected,
             Some(3),
             512 * 1024 * 1024,
+            || true,
             |_| true,
         )
         .unwrap_err();
@@ -1014,6 +1320,7 @@ mod tests {
             expected,
             Some(4),
             512 * 1024 * 1024,
+            || true,
             |_| true,
         )
         .unwrap_err();
@@ -1028,6 +1335,7 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             Some(3),
             2,
+            || true,
             |_| true,
         )
         .unwrap_err();
@@ -1089,10 +1397,32 @@ mod tests {
     }
 
     #[test]
+    fn invalid_staged_binary_does_not_replace_the_installed_binary() {
+        let disk = Memory::with(&[
+            ("/data/ffmpeg/ffmpeg", b"earlier executable"),
+            ("/data/ffmpeg/ffmpeg.partial", b"invalid executable"),
+        ]);
+        let result = activate_staged(
+            Path::new("/data/ffmpeg/ffmpeg.partial"),
+            Path::new("/data/ffmpeg/ffmpeg"),
+            |_| false,
+            |from, to| {
+                disk.rename(crate::disk::Transfer { from, to })
+                    .map_err(|why| why.to_string())
+            },
+        );
+        assert!(result.unwrap_err().contains("could not run"));
+        assert_eq!(
+            disk.get("/data/ffmpeg/ffmpeg").as_deref(),
+            Some(&b"earlier executable"[..])
+        );
+    }
+
+    #[test]
     fn a_download_worker_reports_failure_and_stops_without_network_access() {
         let (send, receive) = std::sync::mpsc::channel();
         let mut ffmpeg = Ffmpeg {
-            download: Some((crate::test_support::ticket(), receive)),
+            install: running(receive),
             ..Ffmpeg::default()
         };
         let mut session = Session::default();
@@ -1103,31 +1433,73 @@ mod tests {
         send.send(Progress::Finished(Err("checksum mismatch".into())))
             .unwrap();
         assert!(!ffmpeg.update(&mut answers));
-        assert!(ffmpeg.download.is_none());
+        assert!(matches!(ffmpeg.install, Install::Idle));
         for answer in answers {
             session.answer(answer);
         }
 
-        assert!(session.failure().unwrap().contains("checksum mismatch"));
+        assert!(session.message().unwrap().contains("checksum mismatch"));
     }
 
     #[test]
-    fn superseded_ffmpeg_download_drops_its_receiver() {
+    fn superseded_ffmpeg_download_retains_its_worker_until_exit() {
         let (send, receive) = std::sync::mpsc::channel();
         let mut ffmpeg = Ffmpeg {
-            download: Some((crate::test_support::ticket(), receive)),
+            install: running(receive),
             ..Ffmpeg::default()
         };
         ffmpeg.cancel();
-        assert!(send.send(Progress::Downloaded(0.5)).is_err());
-        assert!(ffmpeg.download.is_none());
+        assert!(ffmpeg.ticket().is_some());
+        ffmpeg.cancel();
+        let mut start_answers = Vec::new();
+        ffmpeg.start(
+            crate::test_support::ticket(),
+            Platform::Windows,
+            &mut start_answers,
+        );
+        assert!(
+            matches!(start_answers.as_slice(), [Answer::Ffmpeg { result: FfmpegJob::Failed { why }, .. }] if why.contains("already"))
+        );
+        send.send(Progress::Downloaded(0.5)).unwrap();
+        let mut answers = Vec::new();
+        assert!(ffmpeg.update(&mut answers));
+        assert!(answers.is_empty());
+        drop(send);
+        assert!(!ffmpeg.update(&mut answers));
+    }
+
+    #[test]
+    fn successful_probe_cancels_the_concurrent_installer_without_delivering_its_result() {
+        let (probe_send, probe_receive) = std::sync::mpsc::channel();
+        let (install_send, install_receive) = std::sync::mpsc::channel();
+        let mut ffmpeg = Ffmpeg {
+            probe: Probe::Checking {
+                configured: "/tools/ffmpeg".into(),
+                work: probe_receive,
+            },
+            install: running(install_receive),
+            ..Ffmpeg::default()
+        };
+        probe_send.send(Some("/tools/ffmpeg".into())).unwrap();
+        let mut answers = Vec::new();
+        assert!(ffmpeg.update(&mut answers));
+        assert!(
+            matches!(answers.as_slice(), [Answer::FfmpegFound { binary: Some(path) }] if path == Path::new("/tools/ffmpeg"))
+        );
+        assert!(matches!(ffmpeg.install, Install::Stopping { .. }));
+        install_send
+            .send(Progress::Finished(Ok("/data/ffmpeg/ffmpeg".into())))
+            .unwrap();
+        drop(install_send);
+        assert!(!ffmpeg.update(&mut answers));
+        assert_eq!(answers.len(), 1);
     }
 
     #[test]
     fn worker_answers_preserve_progress_before_failure() {
         let (send, receive) = std::sync::mpsc::channel();
         let mut ffmpeg = Ffmpeg {
-            download: Some((crate::test_support::ticket(), receive)),
+            install: running(receive),
             ..Ffmpeg::default()
         };
         let mut answers = Vec::new();
@@ -1148,7 +1520,7 @@ mod tests {
     fn a_download_worker_keeps_the_installed_binary_as_the_setting() {
         let (send, receive) = std::sync::mpsc::channel();
         let mut ffmpeg = Ffmpeg {
-            download: Some((crate::test_support::ticket(), receive)),
+            install: running(receive),
             ..Ffmpeg::default()
         };
         let mut session = Session::default();
@@ -1161,15 +1533,18 @@ mod tests {
             session.answer(answer);
         }
         assert_eq!(session.settings().ffmpeg_path, "/data/ffmpeg/ffmpeg.exe");
-        assert!(ffmpeg.download.is_none());
+        assert!(matches!(ffmpeg.install, Install::Idle));
     }
 
     #[test]
     fn finishing_a_download_does_not_replace_a_valid_binary_chosen_in_the_meantime() {
         let (send, receive) = std::sync::mpsc::channel();
         let mut ffmpeg = Ffmpeg {
-            binary: Some("/tools/ffmpeg".into()),
-            download: Some((crate::test_support::ticket(), receive)),
+            probe: Probe::Checked {
+                configured: "/tools/ffmpeg".into(),
+                binary: Some("/tools/ffmpeg".into()),
+            },
+            install: running(receive),
             ..Ffmpeg::default()
         };
         let mut session = Session::default();
@@ -1184,7 +1559,7 @@ mod tests {
             session.answer(answer);
         }
         assert_eq!(session.settings().ffmpeg_path, "/tools/ffmpeg");
-        assert!(ffmpeg.download.is_none());
+        assert!(matches!(ffmpeg.install, Install::Idle));
     }
 
     #[test]
@@ -1201,7 +1576,7 @@ mod tests {
         for answer in answers {
             session.answer(answer);
         }
-        assert!(session.failure().unwrap().contains("no data folder"));
-        assert!(ffmpeg.download.is_none());
+        assert!(session.message().unwrap().contains("no data folder"));
+        assert!(matches!(ffmpeg.install, Install::Idle));
     }
 }

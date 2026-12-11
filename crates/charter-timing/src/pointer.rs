@@ -187,7 +187,7 @@ pub(crate) fn row_input(
     frame: &Frame<'_>,
     window: &mut TimingWindow,
     commands: &mut Vec<Command>,
-) {
+) -> bool {
     let modifiers = response.ctx.input(|input| input.modifiers);
     let (shift, ctrl) = (modifiers.shift, modifiers.command || modifiers.ctrl);
     let pointer = response
@@ -229,7 +229,7 @@ pub(crate) fn row_input(
             && !window.selection.contains(&tick)
         {
             window.focus = Some(tick);
-            window.selection = vec![tick];
+            window.select([tick]);
         }
     }
     if response.dragged()
@@ -240,7 +240,7 @@ pub(crate) fn row_input(
     if response.double_clicked() {
         if let Some(tick) = anchor {
             window.focus = Some(tick);
-            window.selection = vec![tick];
+            window.select([tick]);
             window.drafts.focus_seconds = true;
         }
     } else if response.clicked()
@@ -254,7 +254,7 @@ pub(crate) fn row_input(
             }
             Some(tick) => {
                 window.focus = Some(tick);
-                window.selection = vec![tick];
+                window.select([tick]);
             }
             None => {
                 let seconds = row.seconds_at(&frame.bars, frame.timing, pos.x);
@@ -277,12 +277,10 @@ pub(crate) fn row_input(
     if response.secondary_clicked()
         && let Some(pos) = pointer
     {
-        window.menu_target = Some((anchor, pos));
+        window.menu.begin(anchor, pos);
     }
-    response.context_menu(|ui| {
-        let (anchor, pointer) = window
-            .menu_target
-            .map_or((anchor, pointer), |(tick, pos)| (tick, Some(pos)));
+    let menu_open = response.context_menu(|ui| {
+        let (anchor, pointer) = window.menu.target_or(anchor, pointer);
         menu(ui, window, frame, row, anchor, pointer, commands);
     });
     if response.hovered()
@@ -292,12 +290,13 @@ pub(crate) fn row_input(
         if let Some(tick) = target {
             window.focus = Some(tick);
             if window.selection.is_empty() {
-                window.selection = vec![tick];
+                window.select([tick]);
             }
             let by = if fine { 0.0001 } else { 0.001 };
             window.nudge(by * f64::from(notches), frame.now, commands);
         }
     }
+    menu_open.is_some()
 }
 
 /// Moves the drag under way to `pos`, over `row`: a beat snaps to the grid, a moment to an onset,
@@ -438,7 +437,7 @@ pub(crate) fn release(
                 .into_iter()
                 .filter_map(|tick| Some((tick, tick.checked_offset(delta)?)))
                 .collect();
-            window.selection = moved.iter().map(|(_, destination)| *destination).collect();
+            window.select(moved.iter().map(|(_, destination)| *destination));
             window.focus = Some(to);
             commands.push(Command::Edit(Edit::MoveAnchors(moved)));
         }
@@ -476,7 +475,7 @@ pub(crate) fn menu(
     if let Some(tick) = anchor {
         if window.focus != Some(tick) && !window.selection.contains(&tick) {
             window.focus = Some(tick);
-            window.selection = vec![tick];
+            window.select([tick]);
         }
         if ui.button("Play from a beat before").clicked()
             && let Some(pin) = frame.pins.iter().find(|pin| pin.tick == tick)
@@ -484,10 +483,12 @@ pub(crate) fn menu(
             if let Some(from) = audition_from(frame, pin.seconds, tick) {
                 commands.push(Command::Audition(from));
             }
+            window.menu.end();
             ui.close();
         }
         if ui.button("Fit tempo").clicked() {
             window.fit(frame, Rounding::Unrounded);
+            window.menu.end();
             ui.close();
         }
         if ui.button("Double tempo").clicked() {
@@ -495,6 +496,7 @@ pub(crate) fn menu(
                 ticks: window.targets(),
                 scale: Scale::Double,
             }));
+            window.menu.end();
             ui.close();
         }
         if ui.button("Halve tempo").clicked() {
@@ -502,33 +504,39 @@ pub(crate) fn menu(
                 ticks: window.targets(),
                 scale: Scale::Halve,
             }));
+            window.menu.end();
             ui.close();
         }
         if ui.button("Select to the start").clicked() {
             if let Some(first) = frame.pins.first() {
                 window.select_between(frame, first.tick, tick);
             }
+            window.menu.end();
             ui.close();
         }
         if ui.button("Select to the end").clicked() {
             if let Some(last) = frame.pins.last() {
                 window.select_between(frame, tick, last.tick);
             }
+            window.menu.end();
             ui.close();
         }
         ui.separator();
         if ui.button("Remove").clicked() {
             commands.push(Command::Edit(Edit::Unsync(window.targets())));
+            window.menu.end();
             ui.close();
         }
     } else if let Some(pos) = pointer {
         if ui.button("Play from here").clicked() {
             commands.push(Command::PlayFrom(row.tick_at(&frame.bars, pos.x)));
+            window.menu.end();
             ui.close();
         }
         if ui.button("Add an anchor here").clicked() {
             let seconds = row.seconds_at(&frame.bars, frame.timing, pos.x);
             window.add(frame, seconds, false, commands);
+            window.menu.end();
             ui.close();
         }
     }
@@ -830,6 +838,8 @@ mod tests {
                 scale: Scale::Double
             })]
         );
+        harness.run();
+        assert!(harness.state().window.menu.target.is_none());
     }
 
     #[test]

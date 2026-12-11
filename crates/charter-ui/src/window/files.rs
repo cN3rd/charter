@@ -1,24 +1,25 @@
 //! Opening, saving, restore prompts and recent files.
 
 use super::{
-    Action, Arc, OfFile, Path, Song, Spectrum, Window, file_name, notefield, panels, shown_strip,
+    Action, Arc, OfFile, Path, PathBuf, Song, Spectrum, Window, file_name, notefield, panels,
+    shown_strip,
 };
 use charter_editor::file_flow::{self, SaveDecision};
 
 impl Window {
     /// Mirror only draft fields from the session's chosen audio file.
     pub(super) fn sync_draft_audio(&mut self, session: &super::Session) {
-        if session.files().new_song {
-            let draft = self.dialogs.new_song.get_or_insert_default();
-            if draft.audio() != session.files().draft_audio.as_deref() {
-                draft.set_audio(session.files().draft_audio.clone());
+        if session.files().new_song() {
+            let draft = self.activities.begin_new_song();
+            if draft.audio() != session.files().draft_audio().map(PathBuf::as_path) {
+                draft.set_audio(session.files().draft_audio().cloned());
             }
         }
     }
     /// Compare draft text with newly read tags and render any accepted prefill.
     pub(super) fn sync_draft_tags(&mut self, session: &mut super::Session) {
         if let (Some(draft), Some((file, tags))) =
-            (&self.dialogs.new_song, &session.files().draft_tags)
+            (self.activities.new_song(), session.files().draft_tags())
             && draft.audio() == Some(file.as_path())
         {
             session.update(Action::ReviewDraftTags {
@@ -27,7 +28,7 @@ impl Window {
             });
         }
         if let Some(tags) = session.take_prefill()
-            && let Some(draft) = &mut self.dialogs.new_song
+            && let Some(draft) = self.activities.new_song_mut()
         {
             draft.fill(tags.title.as_deref(), tags.artist.as_deref());
         }
@@ -109,21 +110,21 @@ mod tests {
         });
         app.apply(Action::FindTiming(Tracker::BeatThis));
         app.answer_timing(TimingJob::Found(Ok(fresh_timing())));
-        assert!(app.session.files().offer.is_some());
+        assert!(app.session.files().offer().is_some());
         assert!(app.session.search().review().is_some());
-        app.dialogs.resetting = true;
+        app.activities.set_open(LocalActivity::ResetTiming, true);
 
         app.apply(Action::OpenDemo);
-        if app.session.files().pending.is_asking() {
+        if app.session.files().pending().is_asking() {
             app.apply(Action::AnswerSaveChanges(
                 charter_editor::file_flow::SaveDecision::DontSave,
             ));
         }
 
-        assert!(app.session.files().offer.is_none());
+        assert!(app.session.files().offer().is_none());
         assert!(app.session.search().review().is_none());
         assert_eq!(app.session.search().phase(), Finding::Idle);
-        assert!(!app.dialogs.resetting);
+        assert!(!app.activities.is_open(LocalActivity::ResetTiming));
     }
 
     #[test]
@@ -367,6 +368,8 @@ mod tests {
         harness.key_press(egui::Key::Num4);
         harness.run();
         assert_eq!(harness.state().title(), "*four.json - charter");
+        harness.state_mut().apply(Action::Save);
+        assert!(matches!(request(&mut harness), Request::Write { .. }));
         harness
             .state_mut()
             .answer(Answer::Saved(Saved::To(PathBuf::from("four.json"))));
@@ -376,6 +379,8 @@ mod tests {
     #[test]
     fn a_song_saved_elsewhere_is_saved_there_from_then_on() {
         let mut harness = editable_demo();
+        harness.state_mut().apply(Action::SaveAs);
+        assert!(matches!(request(&mut harness), Request::SaveAs { .. }));
         harness
             .state_mut()
             .answer(Answer::Saved(Saved::To(PathBuf::from("mine.json"))));
@@ -393,6 +398,8 @@ mod tests {
         let mut harness = editable_four_taps();
         harness.key_press(egui::Key::Num4);
         harness.run();
+        harness.state_mut().apply(Action::Save);
+        assert!(matches!(request(&mut harness), Request::Write { .. }));
         harness
             .state_mut()
             .answer(Answer::Saved(Saved::Failed("the disk is full".to_owned())));
@@ -560,7 +567,7 @@ mod tests {
             .metadata
             .title
             .clone();
-        app.dialogs.new_song = Some(new_song::Draft::default());
+        app.activities.begin_new_song();
         app.apply(Action::NewSong);
         app.answer(Answer::UsedAudio {
             file: PathBuf::from("draft.ogg"),
@@ -571,9 +578,8 @@ mod tests {
             artist: None,
         });
         assert!(
-            !app.dialogs
-                .new_song
-                .as_ref()
+            !app.activities
+                .new_song()
                 .unwrap()
                 .differs(Some("Draft title"), None)
         );
@@ -866,6 +872,14 @@ mod tests {
             bytes: four_taps(),
         });
         harness.run();
+        harness.state_mut().apply(Action::SaveAs);
+        assert!(
+            harness
+                .state_mut()
+                .take_requests()
+                .iter()
+                .any(|request| matches!(request, Request::SaveAs { .. }))
+        );
         harness
             .state_mut()
             .answer(Answer::Saved(Saved::To(PathBuf::from("/songs/c.json"))));
@@ -882,12 +896,9 @@ mod tests {
         harness.run();
         assert_eq!(
             harness.state_mut().take_requests(),
-            [
-                Request::DropAutosave,
-                Request::OpenPath {
-                    path: PathBuf::from("/songs/b.json")
-                }
-            ]
+            [Request::OpenPath {
+                path: PathBuf::from("/songs/b.json")
+            }]
         );
         harness.state_mut().answer(Answer::Refused {
             path: PathBuf::from("/songs/a.json"),
@@ -1327,7 +1338,7 @@ mod tests {
     fn audio_dropped_with_no_song_open_starts_a_new_song_with_it() {
         let mut harness = window(Editor::new(GAMES));
         drop_keeping_requests(&mut harness, "/music/track.ogg");
-        let draft = harness.state().dialogs.new_song.as_ref();
+        let draft = harness.state().activities.new_song();
         assert_eq!(
             draft.and_then(|draft| draft.audio()),
             Some(Path::new("/music/track.ogg"))

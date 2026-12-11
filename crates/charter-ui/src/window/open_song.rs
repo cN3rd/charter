@@ -1,6 +1,6 @@
 //! State that starts and ends with a single open song.
 
-use super::{ArtworkPreviews, PendingPaste, Typing, Zoom, notefield, panels, timing_panel};
+use super::{ArtworkPreviews, Typing, Zoom, notefield, panels, timing_panel};
 
 /// Per-song drawing state, discarded when the session installs another song.
 #[derive(Debug)]
@@ -11,8 +11,6 @@ pub(super) struct SongView {
     pub(super) artwork: ArtworkPreviews,
     /// Held lane keys and their in-progress chord.
     pub(super) typing: Typing,
-    /// Paste waiting for the system clipboard.
-    pub(super) pasting: Option<PendingPaste>,
     /// Current notefield zoom.
     pub(super) zoom: Zoom,
     /// Notefield gesture, scrolling, and paint order.
@@ -32,7 +30,6 @@ impl SongView {
             generation,
             artwork: ArtworkPreviews::default(),
             typing: Typing::default(),
-            pasting: None,
             zoom,
             notefield: notefield::State::default(),
             timing_drafts: timing_panel::Drafts::default(),
@@ -50,16 +47,10 @@ mod tests {
     fn opening_a_second_song_forgets_the_first_songs_pending_state() {
         let mut app = Editor::new(PLUGINS);
         app.apply(Action::OpenDemo);
-        let first = app.window.open.as_mut().unwrap();
-        first.pasting = Some(PendingPaste { wait: 2 });
         app.apply(Action::SaveAs);
         app.apply(Action::Toggle(LaneIndex::new(0), Note::Tap));
-        assert!(app.session.opened().unwrap().typing.chord_since.is_some());
-        assert!(!app.session.opened().unwrap().typing.holding.is_empty());
-        assert_eq!(
-            app.session.opened().unwrap().saving,
-            Some(Saving::Elsewhere)
-        );
+        assert!(app.session.opened().unwrap().typing.has_chord());
+        assert!(app.session.opened().unwrap().typing.is_holding());
         let first_plan = app.session.recovery_plan(0.0).unwrap();
         assert_eq!(
             first_plan.autosave,
@@ -92,11 +83,8 @@ mod tests {
             charter_editor::file_flow::SaveDecision::DontSave,
         ));
 
-        let second = app.window.open.as_mut().unwrap();
-        assert_eq!(app.session.opened().unwrap().typing.chord_since, None);
-        assert!(app.session.opened().unwrap().typing.holding.is_empty());
-        assert_eq!(second.pasting, None);
-        assert_eq!(app.session.opened().unwrap().saving, None);
+        assert!(!app.session.opened().unwrap().typing.has_chord());
+        assert!(!app.session.opened().unwrap().typing.is_holding());
         let second_plan = app.session.recovery_plan(1.0).unwrap();
         assert_eq!(second_plan.autosave, charter_editor::DeadlineAction::Idle);
         assert!(second_plan.open.artwork.parked.is_empty());

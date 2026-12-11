@@ -4,11 +4,12 @@ use std::path::{Path, PathBuf};
 
 use charter_session::{Action, Answer, Preview, Request, Session};
 
+use crate::audio_preparation::AudioPreparation;
 use crate::disk::Disk;
 use crate::disk::memory::Memory;
 use crate::ffmpeg::Ffmpeg;
 use crate::finder::Finder;
-use crate::host::Service;
+use crate::host::{ClipboardActivity, ExportActivity, Service};
 use crate::player::Player;
 use crate::recovery::Recovery;
 
@@ -26,14 +27,6 @@ pub(crate) fn ticket() -> charter_session::Ticket {
         panic!("expected install request");
     };
     *ticket
-}
-
-pub(crate) fn start_audio(player: &mut Player, session: &mut Session, answers: &mut Vec<Answer>) {
-    let requests = session.take_requests();
-    let [Request::LoadAudio { ticket, file }] = requests.as_slice() else {
-        panic!("expected an audio-load request");
-    };
-    player.replace_audio(*ticket, file.clone(), session, answers);
 }
 
 pub(crate) fn open_song(session: &mut Session, path: &str, bytes: &[u8]) {
@@ -136,9 +129,11 @@ pub(crate) fn host(disk: Memory) -> TestHost {
         service: Service {
             recovery: Recovery::new(Some(PathBuf::from("/data"))),
             player: Player::default(),
+            audio: AudioPreparation::default(),
+            clipboard: ClipboardActivity::default(),
             finder: Finder::default(),
             ffmpeg: Ffmpeg::default(),
-            export: None,
+            export: ExportActivity::default(),
             disk,
         },
         answers: Vec::new(),

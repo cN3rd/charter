@@ -1679,6 +1679,7 @@ dependencies = [
  "charter-ui",
  "color-eyre",
  "eframe",
+ "egui-winit",
  "image",
  "kira",
  "rfd",

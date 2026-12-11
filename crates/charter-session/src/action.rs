@@ -256,10 +256,10 @@ pub enum Action {
     ChooseFfmpeg,
     /// Plays these tones, timed from now in seconds, at the user's volumes.
     Preview(Vec<(f64, charter_audio::Tone)>),
-    /// Shows the user why something they typed was refused.
-    Fail(String),
+    /// Shows the user a status or refusal message.
+    Message(String),
     /// Hides the message shown to the user.
-    DismissFailure,
+    DismissMessage,
     /// Finishes a batch of view input: seeks if the cursor moved while playing, follows sound
     /// changes unless the pointer is still `down`, and updates the artwork preview.
     /// Saves flush when requests are drained; headless callers do not need this action to save.

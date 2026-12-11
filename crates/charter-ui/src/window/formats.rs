@@ -2,6 +2,7 @@
 
 use super::{Action, Window};
 use crate::panels;
+use charter_session::Ticket;
 
 impl Window {
     /// Whether the session's plugins read songs from another program.
@@ -19,21 +20,26 @@ impl Window {
         &mut self,
         session: &mut super::Session,
         ui: &egui::Ui,
-        names: &[String],
+        id: Ticket,
         importing: bool,
     ) {
         let verb = if importing { "Import" } else { "Export" };
-        let Some(answer) = panels::choose_format(ui, verb, names, &mut self.dialogs.format_choice)
+        let Some(choice) = session.files().choosing() else {
+            return;
+        };
+        let names = choice.formats.iter().map(|(_, _, name)| name.as_str());
+        let Some(answer) =
+            panels::choose_format(ui, verb, names, self.activities.format_choice(id))
         else {
             return;
         };
         let action = match answer {
-            panels::ChooseFormat::Choose => {
-                Action::ChooseFormat(charter_session::FormatId(self.dialogs.format_choice))
-            }
+            panels::ChooseFormat::Choose => Action::ChooseFormat(charter_session::FormatId(
+                *self.activities.format_choice(id),
+            )),
             panels::ChooseFormat::Cancel => Action::CancelFormat,
         };
-        self.dialogs.format_choice = 0;
+        self.activities.finish_format();
         self.apply(session, action);
     }
 }
@@ -189,12 +195,36 @@ mod tests {
         harness.run();
         harness.get_by_label("Cancel").click();
         harness.run();
-        assert!(harness.state().session.files().choosing.is_none());
+        assert!(harness.state().session.files().choosing().is_none());
         assert_eq!(
             harness.state().path().map(Path::to_path_buf),
             Some(PathBuf::from("/songs/sudo.json"))
         );
         assert_eq!(harness.state().message(), None);
+    }
+
+    #[test]
+    fn another_file_with_the_same_formats_starts_at_the_first_game() {
+        let mut harness = window(opened(&ttr_song()));
+        for path in ["/a/first.mid", "/b/second.mid"] {
+            harness.state_mut().answer(Answer::ImportedSong {
+                path: PathBuf::from(path),
+                bytes: b"MThd".to_vec(),
+                companions: BTreeMap::new(),
+            });
+            harness.run();
+            if path == "/a/first.mid" {
+                harness.get_by_label("Tap Tap Reloaded MIDI").click();
+                harness.run();
+            }
+        }
+        assert_eq!(
+            harness
+                .get_by_role_and_label(Role::RadioButton, "Editor on Fire MIDI")
+                .accesskit_node()
+                .toggled(),
+            Some(egui::accesskit::Toggled::True)
+        );
     }
 
     #[test]

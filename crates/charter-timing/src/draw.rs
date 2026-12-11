@@ -59,6 +59,7 @@ pub(crate) fn rows(
         .collect();
     let mut laid: Vec<Row> = Vec::new();
     let mut hovering = false;
+    let mut menu_open = false;
     let mut released: Option<Pos2> = None;
     let latest = ui.input(|input| input.pointer.latest_pos());
     let shift = ui.input(|input| input.modifiers.shift);
@@ -127,7 +128,7 @@ pub(crate) fn rows(
                 .and_then(|pos| anchor_near(frame, &row, pos.x));
             hovering |= over.is_some();
             if frame.editable {
-                row_input(&response, &row, frame, window, commands);
+                menu_open |= row_input(&response, &row, frame, window, commands);
                 if response.drag_stopped() {
                     released = ui.input(|input| input.pointer.latest_pos());
                 }
@@ -139,6 +140,9 @@ pub(crate) fn rows(
             laid.push(row);
         }
     });
+    if !menu_open {
+        window.menu.end();
+    }
     if let Gesture::Band { origin, from, .. } = window.gesture
         && let Some(to) = latest
     {

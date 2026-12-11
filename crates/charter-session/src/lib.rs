@@ -1,3 +1,7 @@
+#![expect(
+    clippy::pub_use,
+    reason = "the crate re-exports its modules as a flat session API"
+)]
 //! Plain data shared by the editor's model, view and native host.
 
 mod action;
@@ -12,62 +16,17 @@ pub mod settings;
 #[cfg(test)]
 mod test_support;
 
-#[expect(
-    clippy::pub_use,
-    clippy::useless_attribute,
-    reason = "messages form the session's public vocabulary"
-)]
 pub use action::{Action, Note};
-#[expect(
-    clippy::pub_use,
-    clippy::useless_attribute,
-    reason = "the editor owns playback regions and tracker selection"
-)]
 pub use charter_editor::{playback::LoopRegion, timing_search::Tracker};
-#[expect(
-    clippy::pub_use,
-    clippy::useless_attribute,
-    reason = "orientation is part of persisted settings"
-)]
 pub use direction::Direction;
-#[expect(
-    clippy::pub_use,
-    clippy::useless_attribute,
-    reason = "timing edits are shared by the view and update"
-)]
 pub use edit::Edit;
-#[expect(
-    clippy::pub_use,
-    clippy::useless_attribute,
-    reason = "file decisions form the session's public vocabulary"
-)]
 pub use files::{
     Discard, Files, FormatId, Leaving, Offer, Prompt, Restoring, TagTarget, UNKNOWN_ARTIST,
     UNTITLED,
 };
-#[expect(
-    clippy::pub_use,
-    clippy::useless_attribute,
-    reason = "the host protocol is a single public surface"
-)]
 pub use host::{Answer, AudioJob, FfmpegJob, Request, Ticket, TimingJob};
-#[expect(
-    clippy::pub_use,
-    clippy::useless_attribute,
-    reason = "playback and artwork state are part of the session's public model"
-)]
 pub use playback::{EmbeddedArtwork, Playback, Sounds};
-#[expect(
-    clippy::pub_use,
-    clippy::useless_attribute,
-    reason = "the live session is the public owner of host requests and settings"
-)]
-pub use session::{Clipboard, Clipped, Opened, Outcome, RecoveryPlan, Session};
-#[expect(
-    clippy::pub_use,
-    clippy::useless_attribute,
-    reason = "settings values form one public surface"
-)]
+pub use session::{Clipboard, Clipped, Opened, Outcome, Question, RecoveryPlan, Session};
 pub use settings::{
     AlternateRate, AutosaveSeconds, BoundedU32, InterfaceScale, LatencyMs, Settings,
     SnapshotMinutes, SnapshotsKept, SnippetMs, Sound, ZoomPercent,

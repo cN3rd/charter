@@ -107,9 +107,9 @@ pub struct TimingWindow {
     /// Why the last edit did not happen.
     status: Option<String>,
     /// A fit waiting on Enter or Esc, and what it does in words.
-    preview: Option<(Fitted, String)>,
+    preview: FitPreview,
     /// The anchors last nudged, and when, so a run of nudges joins one step.
-    last_nudge: Option<LastNudge>,
+    nudge_run: NudgeRun,
     /// The issue last gone to.
     issue: Option<usize>,
     /// Whether the window has the keyboard: after a click in it, until a click elsewhere.
@@ -117,15 +117,17 @@ pub struct TimingWindow {
     /// Whether the keys are listed.
     help: bool,
     /// Whether the metronome is muted while Shift+C is held.
-    muting: bool,
+    muting: MuteHold,
     /// Inspector values being typed but not yet committed.
     drafts: panel::Drafts,
     /// Where the open context menu started, while the pointer moves over its buttons.
-    menu_target: Option<(Option<Tick>, Pos2)>,
+    menu: ContextMenu,
     /// A tick whose row to scroll to, as the second row.
     scroll_to: Option<Tick>,
     /// Measurements reused while timing, grid and onsets stay unchanged.
     cache: Option<Cache>,
+    /// Generation of the song whose transient interactions are held here.
+    generation: Option<u64>,
 }
 
 impl Default for TimingWindow {
@@ -146,16 +148,17 @@ impl Default for TimingWindow {
             gesture: Gesture::Idle,
             pulse: None,
             status: None,
-            preview: None,
-            last_nudge: None,
+            preview: FitPreview::default(),
+            nudge_run: NudgeRun::default(),
             issue: None,
             keys: true,
             help: false,
-            muting: false,
+            muting: MuteHold::Released,
             drafts: panel::Drafts::default(),
-            menu_target: None,
+            menu: ContextMenu::default(),
             scroll_to: None,
             cache: None,
+            generation: None,
         }
     }
 }
@@ -176,6 +179,210 @@ struct LastNudge {
     what: Adjusted,
     /// Frame timestamp when the nudge happened.
     at: f64,
+}
+
+/// A fit is only applicable to the timing and anchors from which it was calculated.
+#[derive(Debug)]
+struct ProposedFit {
+    /// Proposed map after fitting.
+    fitted: Fitted,
+    /// Explanation shown beside the preview.
+    about: String,
+    /// Inputs from which this proposal was calculated.
+    source: FitSource,
+}
+
+/// Inputs that must still match before a proposed fit can be accepted.
+#[derive(Debug)]
+struct FitSource {
+    /// Timing and onset measurements used for the fit.
+    key: CacheKey,
+    /// Focus or selection fitted.
+    targets: Vec<Tick>,
+}
+
+impl FitSource {
+    /// Snapshot the inputs used to calculate a fit.
+    fn new(
+        timing: &Timing,
+        targets: Vec<Tick>,
+        onsets: &[Onset],
+        grid: Grid,
+        sensitivity: f32,
+    ) -> Self {
+        Self {
+            key: CacheKey {
+                timing: timing.clone(),
+                grid,
+                sensitivity,
+                onsets: onsets.into(),
+            },
+            targets,
+        }
+    }
+}
+
+/// Proposed fit waiting on acceptance or dismissal.
+#[derive(Debug, Default)]
+struct FitPreview(
+    /// Proposed fit, if one is active.
+    Option<ProposedFit>,
+);
+
+impl FitPreview {
+    /// Replace the previous proposal.
+    fn offer(&mut self, fitted: Fitted, about: String, source: FitSource) {
+        self.0 = Some(ProposedFit {
+            fitted,
+            about,
+            source,
+        });
+    }
+
+    /// Proposal visible to the inspector.
+    const fn current(&self) -> Option<&ProposedFit> {
+        self.0.as_ref()
+    }
+
+    /// Whether a proposal is pending.
+    const fn is_some(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Accept the proposal and end its activity.
+    fn take(&mut self) -> Option<Fitted> {
+        self.0.take().map(|preview| preview.fitted)
+    }
+
+    /// Dismiss the proposal without editing.
+    fn discard(&mut self) {
+        self.0 = None;
+    }
+
+    /// Discard a fit if its timing, onset, settings or targets changed.
+    fn retain_for(&mut self, key: &CacheKey, targets: &[Tick]) {
+        if self
+            .0
+            .as_ref()
+            .is_some_and(|preview| preview.source.key != *key || preview.source.targets != targets)
+        {
+            self.discard();
+        }
+    }
+
+    /// Discard when the selection changes during this frame.
+    fn retain_for_selection(&mut self, targets: &[Tick]) {
+        if self
+            .0
+            .as_ref()
+            .is_some_and(|preview| preview.source.targets != targets)
+        {
+            self.discard();
+        }
+    }
+}
+
+/// One run of compatible timing nudges, ended by refusal or a different selection.
+#[derive(Debug, Default)]
+struct NudgeRun {
+    /// Last adjustment and its merge time.
+    last: Option<LastNudge>,
+    /// Most recently observed song revision.
+    revision: Option<u64>,
+    /// Number of adjustments issued since observing that revision.
+    emitted: u64,
+}
+
+impl NudgeRun {
+    /// Decide whether a new adjustment continues this run.
+    fn adjust(&mut self, what: Adjusted, now: f64) -> bool {
+        let merges = self
+            .last
+            .as_ref()
+            .is_some_and(|last| last.what == what && now - last.at < NUDGE_MERGE);
+        self.last = Some(LastNudge { what, at: now });
+        self.emitted = self.emitted.saturating_add(1);
+        merges
+    }
+
+    /// End the run after a refusal, selection change or close.
+    fn end(&mut self) {
+        self.last = None;
+        self.emitted = 0;
+    }
+
+    /// End a run after an external edit or undo, but permit the one edit just emitted.
+    fn observe_revision(&mut self, revision: u64) {
+        if self.revision.is_some_and(|previous| {
+            revision < previous || revision > previous.saturating_add(self.emitted)
+        }) {
+            self.end();
+        }
+        self.revision = Some(revision);
+        self.emitted = 0;
+    }
+}
+
+/// Momentary metronome mute: the held key must release the host even when the window closes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum MuteHold {
+    /// The key is up and the host is not momentarily muted.
+    #[default]
+    Released,
+    /// The key is down and the host is momentarily muted.
+    Held,
+}
+
+impl MuteHold {
+    /// Mute exactly once when the key is pressed.
+    fn hold(&mut self, commands: &mut Vec<Command>) {
+        if *self == Self::Released {
+            *self = Self::Held;
+            commands.push(Command::MuteMetronome(true));
+        }
+    }
+
+    /// Unmute exactly once on key release, window close or missing song.
+    fn release(&mut self, commands: &mut Vec<Command>) {
+        if *self == Self::Held {
+            *self = Self::Released;
+            commands.push(Command::MuteMetronome(false));
+        }
+    }
+}
+
+/// Press location and anchor retained while a context menu floats away from its row.
+#[derive(Debug, Default)]
+struct ContextMenu {
+    /// Anchor and press position held while the pointer moves over the menu.
+    target: Option<(Option<Tick>, Pos2)>,
+}
+
+impl ContextMenu {
+    /// Remember the row and anchor that opened the menu.
+    const fn begin(&mut self, anchor: Option<Tick>, at: Pos2) {
+        self.target = Some((anchor, at));
+    }
+
+    /// Use the remembered press while the menu remains open.
+    fn target_or(&self, anchor: Option<Tick>, at: Option<Pos2>) -> (Option<Tick>, Option<Pos2>) {
+        self.target
+            .map_or((anchor, at), |(tick, pos)| (tick, Some(pos)))
+    }
+
+    /// End the menu when the window closes or its anchor disappears.
+    const fn end(&mut self) {
+        self.target = None;
+    }
+
+    /// An anchor removed by undo or another edit cannot remain a menu target.
+    fn retain_for(&mut self, pins: &[Pin]) {
+        if self.target.is_some_and(|(tick, _)| {
+            tick.is_some_and(|tick| !pins.iter().any(|pin| pin.tick == tick))
+        }) {
+            self.end();
+        }
+    }
 }
 
 /// Inputs that make cached timing measurements stale when any of them changes.
@@ -241,6 +448,8 @@ impl Frame<'_> {
 pub struct Inputs<'a> {
     /// Song open in the editor, if any.
     pub song: Option<&'a Song>,
+    /// Identity of the currently open song, changed on install or reopen.
+    pub generation: u64,
     /// Audio envelope, when decoding has completed.
     pub peaks: Option<&'a Peaks>,
     /// Detected audio transients, sorted by time.
@@ -252,6 +461,29 @@ pub struct Inputs<'a> {
 }
 
 impl TimingWindow {
+    /// Forget interactions targeting an old song, without changing window preferences.
+    fn observe_generation(&mut self, generation: u64, commands: &mut Vec<Command>) {
+        if self
+            .generation
+            .is_some_and(|previous| previous != generation)
+        {
+            self.gesture = Gesture::Idle;
+            self.preview.discard();
+            self.nudge_run.end();
+            self.muting.release(commands);
+            self.menu.end();
+            self.drafts.discard();
+            self.focus = None;
+            self.selection.clear();
+            self.pulse = None;
+            self.status = None;
+            self.issue = None;
+            self.scroll_to = None;
+            self.cache = None;
+        }
+        self.generation = Some(generation);
+    }
+
     /// Whether the timing window is visible.
     #[must_use]
     pub const fn is_open(&self) -> bool {
@@ -259,7 +491,14 @@ impl TimingWindow {
     }
 
     /// Shows or hides the timing window.
-    pub const fn set_open(&mut self, open: bool) {
+    pub fn set_open(&mut self, open: bool) {
+        if !open {
+            self.gesture = Gesture::Idle;
+            self.preview.discard();
+            self.nudge_run.end();
+            self.menu.end();
+            self.drafts.discard();
+        }
         self.open = open;
     }
 
@@ -322,7 +561,7 @@ impl TimingWindow {
         // change deliberately does not: the tail run carries on, since the refusal changed
         // nothing and `can_merge_timing` still decides whether the merge is allowed.
         if matches!(edit, Edit::Nudge { .. }) {
-            self.last_nudge = None;
+            self.nudge_run.end();
         }
         self.status = Some(reason);
     }
@@ -352,7 +591,14 @@ impl TimingWindow {
                 } else {
                     format!("{count} anchors fitted")
                 };
-                self.preview = Some((fitted, about));
+                let source = FitSource::new(
+                    &frame.timing,
+                    self.targets(),
+                    frame.onsets,
+                    self.grid,
+                    self.sensitivity,
+                );
+                self.preview.offer(fitted, about, source);
                 self.status = None;
             }
             None => self.status = Some("No onsets to fit to there".to_owned()),
@@ -420,9 +666,17 @@ impl TimingWindow {
     /// [`Self::range`], [`Self::selected_span`] and `pointer::moving_bounds` all take the first
     /// and last selected anchors as the ends of the run, so nothing may leave one out of order.
     fn select(&mut self, ticks: impl IntoIterator<Item = Tick>) {
+        let previous = self.targets();
         self.selection = ticks.into_iter().collect();
         self.selection.sort_unstable();
         self.selection.dedup();
+        if previous != self.targets() {
+            self.nudge_run.end();
+        }
+        if self.preview.is_some() {
+            let targets = self.targets();
+            self.preview.retain_for_selection(&targets);
+        }
     }
 
     /// Selects every anchor between `a` and `b`, inclusive.
@@ -454,12 +708,7 @@ impl TimingWindow {
     /// Whether an adjustment of `what` at `now` continues the last one, so the two become one
     /// undo step. Takes this adjustment as the latest either way.
     fn adjusting(&mut self, what: Adjusted, now: f64) -> bool {
-        let merges = self
-            .last_nudge
-            .as_ref()
-            .is_some_and(|last| last.what == what && now - last.at < NUDGE_MERGE);
-        self.last_nudge = Some(LastNudge { what, at: now });
-        merges
+        self.nudge_run.adjust(what, now)
     }
 
     /// An anchor at `seconds`, snapped to an onset and its beat to the grid as the toolbar says,
@@ -520,8 +769,10 @@ pub fn show(
     window: &mut TimingWindow,
     commands: &mut Vec<Command>,
 ) {
+    window.observe_generation(inputs.generation, commands);
     if !window.open {
-        window.gesture = Gesture::Idle;
+        window.set_open(false);
+        window.muting.release(commands);
         return;
     }
     let now = ctx.input(|input| input.time);
@@ -540,11 +791,20 @@ pub fn show(
         .collapsible(false)
         .show(ctx, |ui| {
             let Some(song) = inputs.song else {
+                window.muting.release(commands);
+                window.gesture = Gesture::Idle;
+                window.preview.discard();
+                window.nudge_run.end();
+                window.menu.end();
+                window.drafts.discard();
+                window.selection.clear();
+                window.focus = None;
                 ui.weak("Open a song to map its timing.");
                 return;
             };
             let cache = refreshed(window.cache.take(), song, inputs.onsets, window);
-            settle(window, &cache.pins);
+            window.nudge_run.observe_revision(song.revision());
+            settle(window, &cache.pins, &cache.key);
             let frame = frame(song, inputs.onsets, (&cache, window.layout), now);
             egui::Panel::top("timing toolbar")
                 .show(ui, |ui| panel::toolbar(ui, window, &frame, commands));
@@ -574,7 +834,10 @@ pub fn show(
             }
             window.cache = Some(cache);
         });
-    window.open = open;
+    window.set_open(open);
+    if !open {
+        window.muting.release(commands);
+    }
     if let Some(shown) = shown {
         let rect = shown.response.rect;
         let pressed = ctx.input(|input| {
@@ -619,7 +882,8 @@ fn refreshed(cache: Option<Cache>, song: &Song, onsets: &[Onset], window: &Timin
 }
 
 /// Keeps the focus and selection on anchors that are there, after edits moved or removed some.
-fn settle(window: &mut TimingWindow, pins: &[Pin]) {
+fn settle(window: &mut TimingWindow, pins: &[Pin], key: &CacheKey) {
+    window.menu.retain_for(pins);
     window
         .selection
         .retain(|tick| pins.iter().any(|pin| pin.tick == *tick));
@@ -629,6 +893,8 @@ fn settle(window: &mut TimingWindow, pins: &[Pin]) {
     {
         window.focus = window.selection.first().copied();
     }
+    let targets = window.targets();
+    window.preview.retain_for(key, &targets);
 }
 
 /// The frame's context: the timing as it stands, its anchors, and what it is measured against.
@@ -703,6 +969,7 @@ pub(crate) mod test_support {
 
     pub(crate) struct WindowTest {
         pub(super) song: Song,
+        pub(super) generation: u64,
         pub(super) window: TimingWindow,
         pub(super) commands: Vec<Command>,
         pub(super) onsets: Vec<Onset>,
@@ -714,6 +981,7 @@ pub(crate) mod test_support {
                 ui.ctx(),
                 Inputs {
                     song: Some(&self.song),
+                    generation: self.generation,
                     peaks: None,
                     onsets: &self.onsets,
                     playing: false,
@@ -743,6 +1011,7 @@ pub(crate) mod test_support {
         let document = ValidDocument::from_json(&serde_json::to_vec(&value).unwrap()).unwrap();
         let state = WindowTest {
             song: Song::new(document, &[&TestRuleset]),
+            generation: 0,
             window: TimingWindow {
                 open: true,
                 layout: Layout::Bars,
@@ -872,7 +1141,7 @@ mod tests {
         };
         let state = harness.state_mut();
         let timing = state.song.timing();
-        let now = state.window.last_nudge.as_ref().unwrap().at;
+        let now = state.window.nudge_run.last.as_ref().unwrap().at;
         state
             .window
             .refused(&edit, &Refusal::Crosses(Tick::new(1920)), timing, now);
@@ -892,6 +1161,134 @@ mod tests {
                 .query_by_label_contains("Would cross the anchor")
                 .is_some()
         );
+    }
+
+    #[test]
+    fn closing_a_window_discards_its_fit_and_nudge_but_keeps_preferences() {
+        let mut window = TimingWindow {
+            open: true,
+            snap_grid: false,
+            ..TimingWindow::default()
+        };
+        window.preview.offer(
+            Fitted {
+                pins: Vec::new(),
+                tail: Bpm::try_from(120.0).unwrap(),
+                before_ms: 0.0,
+                after_ms: 0.0,
+            },
+            "fit".to_owned(),
+            FitSource::new(
+                &Timing {
+                    anchors: Vec::new(),
+                    tempo: Bpm::try_from(120.0).unwrap(),
+                    events: Vec::new(),
+                },
+                vec![Tick::new(960)],
+                &[],
+                window.grid,
+                window.sensitivity,
+            ),
+        );
+        let mut commands = Vec::new();
+        window.focus = Some(Tick::new(960));
+        window.nudge(0.001, 1.0, &mut commands);
+        window.set_open(false);
+        window.set_open(true);
+        assert!(!window.preview.is_some());
+        window.nudge(0.001, 1.1, &mut commands);
+        assert!(matches!(
+            commands.last(),
+            Some(Command::Edit(Edit::Nudge { merge: false, .. }))
+        ));
+        assert!(!window.snap_grid);
+    }
+
+    #[test]
+    fn closing_while_muting_unmutes_the_host() {
+        let mut window = TimingWindow {
+            open: true,
+            muting: MuteHold::Held,
+            ..TimingWindow::default()
+        };
+        let mut commands = Vec::new();
+        window.set_open(false);
+        show(
+            &egui::Context::default(),
+            Inputs {
+                song: None,
+                generation: 0,
+                peaks: None,
+                onsets: &[],
+                playing: false,
+                latency_ms: 0.0,
+            },
+            &mut window,
+            &mut commands,
+        );
+        assert_eq!(commands, [Command::MuteMetronome(false)]);
+        assert_eq!(window.muting, MuteHold::Released);
+    }
+
+    #[test]
+    fn undo_ends_an_earlier_nudge_run_even_when_the_anchors_return() {
+        let mut harness = timing_harness();
+        let state = harness.state_mut();
+        state.window.focus = Some(Tick::new(960));
+        state.window.nudge(0.001, 1.0, &mut state.commands);
+        let mut changed = (*state.song.timing()).clone();
+        changed.anchors[1].seconds = charter_core::Origin::try_from(0.501).unwrap();
+        state.song.replace_timing(changed).unwrap();
+        state.song.undo().unwrap();
+        harness.run();
+        let resumed = harness.state_mut();
+        resumed.window.nudge(0.001, 1.1, &mut resumed.commands);
+        assert!(matches!(
+            resumed.commands.last(),
+            Some(Command::Edit(Edit::Nudge { merge: false, .. }))
+        ));
+    }
+
+    #[test]
+    fn two_nudges_in_one_frame_can_both_be_recorded_before_the_next_frame() {
+        let mut harness = timing_harness();
+        let state = harness.state_mut();
+        state.window.focus = Some(Tick::new(960));
+        state.window.nudge(0.001, 1.0, &mut state.commands);
+        state.window.nudge(0.001, 1.01, &mut state.commands);
+        for seconds in [0.501, 0.502] {
+            let mut changed = (*state.song.timing()).clone();
+            changed.anchors[1].seconds = charter_core::Origin::try_from(seconds).unwrap();
+            state.song.replace_timing(changed).unwrap();
+        }
+        harness.run();
+        let resumed = harness.state_mut();
+        resumed.window.nudge(0.001, 1.1, &mut resumed.commands);
+        assert!(matches!(
+            resumed.commands.last(),
+            Some(Command::Edit(Edit::Nudge { merge: true, .. }))
+        ));
+    }
+
+    #[test]
+    fn a_menu_for_an_anchor_removed_by_undo_does_not_target_the_old_anchor() {
+        let harness = timing_harness();
+        let state = harness.state();
+        let cache = state.window.cache.as_ref().unwrap();
+        let mut window = TimingWindow {
+            menu: ContextMenu {
+                target: Some((Some(Tick::new(960)), Pos2::ZERO)),
+            },
+            ..TimingWindow::default()
+        };
+        let remaining: Vec<Pin> = cache
+            .pins
+            .iter()
+            .copied()
+            .filter(|pin| pin.tick != Tick::new(960))
+            .collect();
+        settle(&mut window, &remaining, &cache.key);
+        assert!(window.menu.target.is_none());
     }
 
     #[test]

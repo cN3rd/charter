@@ -2,44 +2,24 @@
 
 use super::Session;
 use super::edit::refused;
-use crate::{Action, Request};
+use crate::{Request, Tracker};
 use charter_core::{Origin, Tick};
-use charter_editor::KeepNotes;
-use charter_editor::editing::{fresh_timing, nudge_bpm};
-use charter_editor::timing_search::Finding;
 
 impl Session {
     /// Continue or decline the offered weights download.
     pub(super) fn answer_weights(&mut self, accept: bool) {
-        if self.search.phase() != Finding::Asking {
-            return;
-        }
-        if accept {
-            self.search.download();
-            if let Some(ticket) = self.timing_ticket {
-                self.request(Request::DownloadWeights { ticket });
-            }
-        } else {
-            self.search.decline();
-            self.timing_ticket = None;
+        if let Some(ticket) = self.timing.weights(accept) {
+            self.request(Request::DownloadWeights { ticket });
         }
     }
 
     /// Continue or decline the offered CPU timing search.
     pub(super) fn answer_cpu(&mut self, accept: bool) {
-        if self.search.phase() != Finding::NoGpu {
-            return;
-        }
-        if accept {
-            self.search.on_cpu();
-            if let Some(ticket) = self.timing_ticket {
-                self.request(Request::FindTimingOnCpu { ticket });
-            }
-        } else {
-            self.search.decline();
-            self.timing_ticket = None;
+        if let Some(ticket) = self.timing.cpu(accept) {
+            self.request(Request::FindTimingOnCpu { ticket });
         }
     }
+
     /// Apply or discard a timing search result against the song it belongs to.
     pub(super) fn review_found_timing(&mut self, use_it: bool) {
         let open = self.opened().and_then(|open| {
@@ -47,19 +27,19 @@ impl Session {
                 .audio_file()
                 .map(|file| (file, open.editing.song.document().document().ticks_per_beat))
         });
-        match self.search.decide(
+        match self.timing.decide(
             use_it,
             open.as_ref()
                 .map(|(file, resolution)| (file.as_path(), *resolution)),
         ) {
             Some(Err(())) => {
-                self.failure = Some(
+                self.message = Some(
                     "The timing found no longer fits the open song, so it was not used".into(),
                 );
             }
             Some(Ok(accepted)) => {
                 if let Some(song) = self.song_mut() {
-                    self.failure = Some(match song.replace_timing(accepted) {
+                    self.message = Some(match song.replace_timing(accepted) {
                         Ok(()) => found_message(song),
                         Err(refusal) => format!("The timing found was refused: {refusal}"),
                     });
@@ -68,87 +48,44 @@ impl Session {
             None => {}
         }
     }
-    /// Apply timing and marker edits and queue an automatic timing search.
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "this handler receives only timing and marker actions"
-    )]
-    pub(super) fn update_timing(&mut self, action: Action) -> Option<Action> {
-        if let Action::FindTiming(tracker) = action {
-            if self.search.phase() != Finding::Idle {
-                return None;
-            }
-            let Some((file, ticks_per_beat)) = self.opened().and_then(|open| {
-                open.editing
-                    .audio_file()
-                    .map(|file| (file, open.editing.song.document().document().ticks_per_beat))
-            }) else {
-                self.failure = Some("Finding the timing needs the song's audio".to_owned());
-                return None;
-            };
-            if self.search.start(file.clone(), ticks_per_beat, tracker) {
-                let ticket = self.mint_ticket();
-                self.timing_ticket = Some(ticket);
-                self.request(Request::FindTiming {
-                    ticket,
-                    file,
-                    ticks_per_beat,
-                    tracker,
-                });
-            }
-            return None;
+
+    /// Queue an automatic timing search for the open song's audio.
+    pub(super) fn find_timing(&mut self, tracker: Tracker) {
+        if self.timing.search().phase() != charter_editor::timing_search::Finding::Idle {
+            return;
         }
-        let keep_time = self.settings.notes_keep_time;
-        let song = self.song_mut()?;
-        song.keep_notes(if keep_time {
-            KeepNotes::InTime
-        } else {
-            KeepNotes::OnBeats
-        });
-        if let Action::Timing(edit) = &action {
-            let refusal = edit.apply(song).err();
-            self.timing_refusal = refusal;
-            return Some(action);
-        }
-        let failure = match &action {
-            Action::SetBpmAt(tick, bpm) => song.set_bpm_at(*tick, *bpm).err().map(refused),
-            Action::MovePointTo(tick, seconds) => {
-                song.move_point_to(*tick, *seconds).err().map(refused)
-            }
-            Action::SetMetadata(metadata) => song
-                .set_metadata(metadata.as_ref().clone())
-                .err()
-                .map(refused),
-            Action::SetSetting { scope, key, value } => song
-                .set_setting(*scope, key, value.clone())
-                .err()
-                .map(refused),
-            Action::SetMeterAt(tick, meter) => song.set_meter_at(*tick, *meter).err().map(refused),
-            Action::RemoveTimingAt(tick) => song.remove_timing_at(*tick).err().map(refused),
-            Action::SetOffset(offset) => song.set_offset(*offset).err().map(refused),
-            Action::AddBpm => song.add_bpm_change().err().map(refused),
-            Action::ImportTiming(timing) => song
-                .replace_timing(timing.as_ref().clone())
-                .err()
-                .map(refused),
-            Action::ResetTiming => song.replace_timing(fresh_timing()).err().map(refused),
-            Action::NudgeOffset(by) => {
-                let moved = song.timing().time_at(Tick::new(0)).seconds() + by;
-                match Origin::nearest(moved) {
-                    Ok(offset) => song.set_offset(offset).err().map(refused),
-                    Err(_) => Some(format!("{moved} s is not an offset")),
-                }
-            }
-            Action::MoveTiming { from, to } => song.move_timing_at(*from, *to).err().map(refused),
-            Action::MoveMarker { key, to } => song.move_marker(key, *to).err().map(refused),
-            Action::ToggleBookmark => song.toggle_bookmark().err().map(refused),
-            Action::NudgeBpm(by) => nudge_bpm(song, *by),
-            Action::SetSection(text) => song.set_section(text).err().map(refused),
-            Action::RemoveMarker(key) => song.remove_marker(key).err().map(refused),
-            _ => return Some(action),
+        let Some((file, ticks_per_beat)) = self.opened().and_then(|open| {
+            open.editing
+                .audio_file()
+                .map(|file| (file, open.editing.song.document().document().ticks_per_beat))
+        }) else {
+            self.message = Some("Finding the timing needs the song's audio".to_owned());
+            return;
         };
-        self.failure = failure;
-        None
+        let ticket = self.mint_ticket();
+        if self
+            .timing
+            .begin(ticket, file.clone(), ticks_per_beat, tracker)
+        {
+            self.request(Request::FindTiming {
+                ticket,
+                file,
+                ticks_per_beat,
+                tracker,
+            });
+        }
+    }
+
+    /// Shift the open timing's offset by `by` seconds.
+    pub(super) fn nudge_offset(&mut self, by: f64) {
+        let Some(song) = self.song_mut() else {
+            return;
+        };
+        let moved = song.timing().time_at(Tick::new(0)).seconds() + by;
+        self.message = match Origin::nearest(moved) {
+            Ok(offset) => song.set_offset(offset).err().map(refused),
+            Err(_) => Some(format!("{moved} s is not an offset")),
+        };
     }
 }
 
@@ -178,10 +115,34 @@ fn found_message(song: &charter_editor::Song) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Answer;
     use crate::test_support::PLUGINS;
+    use crate::{Action, Answer, Outcome};
+    use charter_editor::timing_search::Finding;
     use charter_editor::{OpenSong, Song};
     use charter_stepmania::demo;
+
+    #[test]
+    fn timing_handler_returns_the_edit_result_without_a_later_answer() {
+        let mut session = Session::new(PLUGINS);
+        session.install(OpenSong::new(Song::new(demo::song(), PLUGINS), None, None));
+        let bpm = charter_core::Bpm::try_from(137.0).unwrap();
+        assert!(matches!(
+            session.update(Action::Timing(crate::Edit::TailBpm { bpm, merge: false })),
+            Some(Outcome::TimingEdited(None))
+        ));
+        assert_eq!(
+            session.song().unwrap().document().document().timing.tempo,
+            bpm
+        );
+        assert!(matches!(
+            session.update(Action::Timing(crate::Edit::Sync {
+                tick: Tick::new(0),
+                seconds: charter_core::ResolvedTime::from_seconds(1000.0).unwrap(),
+            })),
+            Some(Outcome::TimingEdited(Some(_)))
+        ));
+        assert!(session.take_requests().is_empty());
+    }
 
     #[test]
     fn a_read_only_song_refuses_edits_from_actions_without_changing_its_document() {
@@ -205,7 +166,7 @@ mod tests {
             session.update(action);
             assert!(
                 session
-                    .failure()
+                    .message()
                     .is_some_and(|message| message.starts_with("Refused:"))
             );
             assert_eq!(
@@ -256,23 +217,35 @@ mod tests {
         let resolution = session.song().unwrap().document().document().ticks_per_beat;
         let mut found = original.clone();
         found.tempo = charter_core::Bpm::try_from(120.0).unwrap();
-        session
-            .search
-            .start(file.clone(), resolution, crate::Tracker::default());
-        session
-            .search
-            .finish(Ok(found.clone()), Some((&file, resolution)), true);
+        let next_ticket = session.mint_ticket();
+        assert!(
+            session
+                .timing
+                .begin(next_ticket, file.clone(), resolution, Tracker::default())
+        );
+        session.timing.report(
+            next_ticket,
+            crate::TimingJob::Found(Ok(found.clone())),
+            Some((&file, resolution)),
+            true,
+        );
         session.update(Action::ReviewFoundTiming(false));
         assert_eq!(
             session.song().unwrap().document().document().timing,
             original
         );
-        session
-            .search
-            .start(file.clone(), resolution, crate::Tracker::default());
-        session
-            .search
-            .finish(Ok(found.clone()), Some((&file, resolution)), true);
+        let ticket = session.mint_ticket();
+        assert!(
+            session
+                .timing
+                .begin(ticket, file.clone(), resolution, Tracker::default())
+        );
+        session.timing.report(
+            ticket,
+            crate::TimingJob::Found(Ok(found.clone())),
+            Some((&file, resolution)),
+            true,
+        );
         session.update(Action::ReviewFoundTiming(true));
         assert_eq!(session.song().unwrap().document().document().timing, found);
     }
@@ -287,38 +260,94 @@ mod tests {
         };
         assert!(matches!(
             session.update(Action::Timing(edit)),
-            super::super::Outcome::TimingEdited(Some(_))
+            Some(Outcome::TimingEdited(Some(_)))
         ));
     }
 
     #[test]
     fn timing_questions_issue_host_work_only_on_acceptance() {
         let mut session = Session::default();
-        session.search.weights_needed();
-        session.update(Action::AnswerWeights(false));
-        assert_eq!(session.search.phase(), Finding::Idle);
-        assert!(session.take_requests().is_empty());
-        session.search.weights_needed();
-        let ticket = session.mint_ticket();
-        session.timing_ticket = Some(ticket);
-        session.update(Action::AnswerWeights(true));
-        assert_eq!(session.search.phase(), Finding::Downloading(0.0));
-        assert_eq!(
-            session.take_requests(),
-            [Request::DownloadWeights { ticket }]
+        let start = |state: &mut Session| {
+            let ticket = state.mint_ticket();
+            assert!(state.timing.begin(
+                ticket,
+                std::path::PathBuf::from("a.ogg"),
+                charter_core::TicksPerBeat::default(),
+                Tracker::default(),
+            ));
+            ticket
+        };
+        let declined_ticket = start(&mut session);
+        session.timing.report(
+            declined_ticket,
+            crate::TimingJob::WeightsNeeded,
+            None,
+            false,
         );
+        session.update(Action::AnswerWeights(false));
+        assert_eq!(session.search().phase(), Finding::Idle);
+        assert!(session.take_requests().is_empty());
+        let accepted_ticket = start(&mut session);
+        session.timing.report(
+            accepted_ticket,
+            crate::TimingJob::WeightsNeeded,
+            None,
+            false,
+        );
+        session.update(Action::AnswerWeights(true));
+        assert_eq!(session.search().phase(), Finding::Downloading(0.0));
+        assert!(matches!(
+            session.take_requests().as_slice(),
+            [Request::DownloadWeights { ticket }] if *ticket == accepted_ticket
+        ));
 
-        session.search.gpu_missing();
+        session
+            .timing
+            .report(accepted_ticket, crate::TimingJob::GpuMissing, None, false);
         session.update(Action::AnswerCpu(false));
-        assert_eq!(session.search.phase(), Finding::Idle);
-        session.search.gpu_missing();
-        let cpu_ticket = session.mint_ticket();
-        session.timing_ticket = Some(cpu_ticket);
+        assert_eq!(session.search().phase(), Finding::Idle);
+        let cpu_ticket = start(&mut session);
+        session
+            .timing
+            .report(cpu_ticket, crate::TimingJob::GpuMissing, None, false);
         session.update(Action::AnswerCpu(true));
-        assert_eq!(session.search.phase(), Finding::Running(None));
+        assert_eq!(session.search().phase(), Finding::Running(None));
         assert_eq!(
             session.take_requests(),
             [Request::FindTimingOnCpu { ticket: cpu_ticket }]
         );
+    }
+
+    #[test]
+    fn refused_retry_while_old_worker_stops_releases_the_attempted_search() {
+        let mut session = crate::test_support::opened(
+            std::path::Path::new("/songs/four.json"),
+            crate::test_support::four_taps(),
+        );
+        session.update(Action::FindTiming(Tracker::BeatThis));
+        let first = session.timing_ticket().unwrap();
+        session.update(Action::CancelTiming);
+        session.update(Action::FindTiming(Tracker::Mapperatorinator));
+        let refused = session.timing_ticket().unwrap();
+        assert_ne!(first, refused);
+        session.answer(Answer::Timing {
+            ticket: refused,
+            result: crate::TimingJob::Refused {
+                why: "another worker is stopping".to_owned(),
+            },
+        });
+        assert_eq!(session.search().phase(), Finding::Idle);
+        assert!(session.timing_ticket().is_none());
+        session.update(Action::FindTiming(Tracker::BeatThis));
+        let retry = session.timing_ticket().unwrap();
+        assert_ne!(retry, refused);
+        session.answer(Answer::Timing {
+            ticket: first,
+            result: crate::TimingJob::Refused {
+                why: "stale".to_owned(),
+            },
+        });
+        assert_eq!(session.timing_ticket(), Some(retry));
+        assert_eq!(session.search().phase(), Finding::Running(None));
     }
 }

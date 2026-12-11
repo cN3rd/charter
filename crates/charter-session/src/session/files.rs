@@ -1,9 +1,9 @@
 //! Host file answers and recovery offers.
 
 use super::Session;
+use super::edit::refused;
 use crate::{
-    Discard, EmbeddedArtwork, Leaving, Offer, Request, Restoring, Saved, TagTarget, UNKNOWN_ARTIST,
-    UNTITLED,
+    Discard, EmbeddedArtwork, Offer, Request, Restoring, Saved, TagTarget, UNKNOWN_ARTIST, UNTITLED,
 };
 use charter_editor::Song;
 use charter_editor::file_flow::{self, Next, SaveDecision};
@@ -12,25 +12,20 @@ use std::path::Path;
 impl Session {
     /// Begin closing the editor without bypassing unsaved work.
     pub(super) fn close_requested(&mut self) {
-        if self.files.leaving != Leaving::Staying {
-            return;
-        }
-        if self.modified() {
-            self.after_asking(Discard::Close);
-        } else {
-            self.files.leaving = Leaving::Going;
-        }
+        let modified = self.modified();
+        self.files.request_close(modified);
     }
+
     /// Send a staged save to the host at the next drain.
     pub(super) fn flush_save(&mut self) {
-        let Some(saving) = self.opened_mut().and_then(|open| open.saving.take()) else {
+        let Some(saving) = self.opened_mut().and_then(|open| open.save.take_staged()) else {
             return;
         };
         let Some(song) = self.song() else { return };
         let bytes = match song.document().to_json() {
             Ok(bytes) => bytes,
             Err(error) => {
-                self.failure = Some(format!("Could not save: {error}"));
+                self.message = Some(format!("Could not save: {error}"));
                 return;
             }
         };
@@ -46,6 +41,9 @@ impl Session {
             },
         };
         self.request(request);
+        if let Some(open) = self.opened_mut() {
+            open.save.dispatched();
+        }
     }
 
     /// Create the submitted song, retaining the draft when its plugin rejects it.
@@ -56,7 +54,7 @@ impl Session {
             .copied()
             .find(|plugin| plugin.id() == ruleset)
         else {
-            self.failure = Some("Could not start the song: its game is unavailable".to_owned());
+            self.message = Some("Could not start the song: its game is unavailable".to_owned());
             return;
         };
         match plugin.new_song(song) {
@@ -64,11 +62,11 @@ impl Session {
                 path: None,
                 song: Box::new(Song::new(document, self.plugins())),
                 restored: false,
-                audio: self.files.draft_audio.clone(),
+                audio: self.files.draft_audio().cloned(),
                 artwork: None,
                 note: None,
             }),
-            Err(error) => self.failure = Some(format!("Could not start the song: {error}")),
+            Err(error) => self.message = Some(format!("Could not start the song: {error}")),
         }
     }
 
@@ -77,17 +75,15 @@ impl Session {
         if title.is_none() && artist.is_none() {
             return;
         }
-        if self.files.new_song {
-            if self.files.draft_audio.as_deref() == Some(file) {
-                self.files.draft_tags = Some((
-                    file.to_path_buf(),
-                    Offer {
-                        target: TagTarget::Draft,
-                        title,
-                        artist,
-                    },
-                ));
-            }
+        if self.files.new_song() {
+            self.files.read_draft_tags(
+                file,
+                Offer {
+                    target: TagTarget::Draft,
+                    title,
+                    artist,
+                },
+            );
             return;
         }
         let Some(open) = self.opened() else { return };
@@ -103,9 +99,9 @@ impl Session {
             return;
         }
         if metadata.title == UNTITLED && metadata.artist == UNKNOWN_ARTIST {
-            self.take_tags(TagTarget::Song, title.as_deref(), artist.as_deref());
+            self.apply_song_tags(title.as_deref(), artist.as_deref());
         } else {
-            self.files.offer = Some(Offer {
+            self.files.offer_tags(Offer {
                 target: TagTarget::Song,
                 title,
                 artist,
@@ -115,65 +111,29 @@ impl Session {
 
     /// Resolve draft-tag differences using facts supplied by the view.
     pub(crate) fn review_draft_tags(&mut self, blank: bool, differs: bool) {
-        let Some((file, tags)) = self.files.draft_tags.take() else {
-            return;
-        };
-        if self.files.draft_audio.as_deref() != Some(file.as_path()) || !differs {
-            return;
-        }
-        if blank {
-            self.files.prefill = Some(tags);
-        } else {
-            self.files.offer = Some(tags);
-        }
+        self.files.compare_draft_tags(blank, differs);
     }
 
     /// Accept the tags previously offered for the song or editable draft.
     pub(crate) fn accept_tags(&mut self) {
-        if let Some(tags) = self.files.offer.take() {
-            match tags.target {
-                TagTarget::Draft => self.files.prefill = Some(tags),
-                TagTarget::Song => self.take_tags(
-                    TagTarget::Song,
-                    tags.title.as_deref(),
-                    tags.artist.as_deref(),
-                ),
-            }
+        if let Some(tags) = self.files.accept_offer() {
+            self.apply_song_tags(tags.title.as_deref(), tags.artist.as_deref());
         }
     }
 
-    /// Apply selected tags to the song. Draft text remains view-only.
-    pub(crate) fn take_tags(
-        &mut self,
-        target: TagTarget,
-        title: Option<&str>,
-        artist: Option<&str>,
-    ) {
-        if target == TagTarget::Draft {
-            self.files.prefill = Some(Offer {
-                target,
-                title: title.map(str::to_owned),
-                artist: artist.map(str::to_owned),
-            });
-            return;
-        }
+    /// Apply selected tags to the open song.
+    fn apply_song_tags(&mut self, title: Option<&str>, artist: Option<&str>) {
         let Some(song) = self.song_mut() else { return };
         let metadata = &song.document().document().metadata;
         let title = title.unwrap_or(&metadata.title).to_owned();
         let artist = artist.unwrap_or(&metadata.artist).to_owned();
-        self.failure = song
-            .set_song_facts(&title, &artist)
-            .err()
-            .map(|why| format!("Refused: {why}"));
+        self.message = song.set_song_facts(&title, &artist).err().map(refused);
     }
 
     /// Record an audio file chosen or dropped for the draft or open song.
     pub(crate) fn use_audio(&mut self, file: &Path) {
-        if self.files.new_song || self.opened().is_none() {
-            self.files.new_song = true;
-            self.files.draft_audio = Some(file.to_path_buf());
-            self.files.draft_tags = None;
-            self.files.prefill = None;
+        if self.files.new_song() || self.opened().is_none() {
+            self.files.select_draft_audio(file.to_path_buf());
             self.request(Request::ReadTags {
                 file: file.to_path_buf(),
             });
@@ -184,18 +144,15 @@ impl Session {
         let audio = match charter_core::ResourcePath::new(name.as_deref().unwrap_or_default()) {
             Ok(audio) => audio,
             Err(error) => {
-                self.failure = Some(format!(
+                self.message = Some(format!(
                     "{} cannot be a song's audio: {error}",
                     file.display()
                 ));
                 return;
             }
         };
-        self.failure = song
-            .set_audio(audio)
-            .err()
-            .map(|why| format!("Refused: {why}"));
-        if self.failure.is_none() {
+        self.message = song.set_audio(audio).err().map(refused);
+        if self.message.is_none() {
             if let Some(open) = self.opened_mut() {
                 open.editing.audio_file = Some(file.to_path_buf());
             }
@@ -207,10 +164,10 @@ impl Session {
 
     /// Continue an operation after the user's decision about unsaved work.
     pub(crate) fn answer_save_changes(&mut self, choice: SaveDecision) {
-        match self.files.pending.answer(choice) {
+        match self.files.answer_save_changes(choice) {
             Next::Save => {
                 if let Some(open) = self.open.as_mut() {
-                    open.saving = Some(file_flow::SaveLocation::InPlace);
+                    open.save.stage(file_flow::SaveLocation::InPlace);
                 }
             }
             Next::Continue(discard) => self.carry_on(discard),
@@ -232,7 +189,7 @@ impl Session {
     /// Open a built-in example after checking the current song for changes.
     pub(crate) fn open_demo(&mut self) {
         let Some(document) = self.plugins().iter().find_map(|plugin| plugin.demo_song()) else {
-            self.failure = Some("No game offers a demo song".to_owned());
+            self.message = Some("No game offers a demo song".to_owned());
             return;
         };
         self.after_asking(Discard::Open {
@@ -256,14 +213,14 @@ impl Session {
                 artwork: None,
                 note: None,
             }),
-            Err(error) => self.failure = Some(format!("{} did not open: {error}", path.display())),
+            Err(error) => self.message = Some(format!("{} did not open: {error}", path.display())),
         }
     }
 
     /// Hold replacement work until the user saves or discards dirty work.
     pub(crate) fn after_asking(&mut self, discard: Discard) {
         let modified = self.modified();
-        if let Some(discard) = self.files.pending.before_replace(modified, discard) {
+        if let Some(discard) = self.files.before_replace(modified, discard) {
             self.carry_on(discard);
         }
     }
@@ -273,7 +230,7 @@ impl Session {
         match discard {
             Discard::Close => {
                 self.drop_autosave();
-                self.files.leaving = Leaving::Now;
+                self.files.close_now();
             }
             Discard::Open {
                 path,
@@ -287,10 +244,8 @@ impl Session {
                     self.drop_autosave();
                 }
                 song.set_snap(self.settings().snap);
-                self.files.offer = None;
-                self.files.draft_audio = None;
-                self.files.new_song = false;
-                self.search.clear_review();
+                self.files.dismiss_offer();
+                self.files.cancel_draft();
                 if let Some(path) = &path {
                     file_flow::remember(&mut self.settings.recent, path);
                 }
@@ -302,8 +257,8 @@ impl Session {
                     next.artwork.on_disk = next.artwork_file();
                 }
                 self.install(next);
-                self.failure = note;
-                if self.playback.playing.take().is_some() {
+                self.message = note;
+                if self.playback.stop() {
                     self.request(Request::Pause);
                 }
                 if restored && let Some(bytes) = artwork {
@@ -313,7 +268,7 @@ impl Session {
                     file,
                     extension,
                     picture,
-                }) = self.pending_embedded.take()
+                }) = self.artwork.embedded.take()
                     && self
                         .opened()
                         .and_then(|open| open.editing.audio_file.as_ref())
@@ -340,7 +295,7 @@ impl Session {
             audio,
             mut song,
             artwork,
-        }) = self.files.restoring.take()
+        }) = self.files.take_restore()
         else {
             return;
         };
@@ -361,30 +316,33 @@ impl Session {
 
     /// Record a save result and preserve any operation waiting on it.
     pub(super) fn saved(&mut self, saved: &Saved) {
+        if !self.opened_mut().is_some_and(|open| open.save.answered()) {
+            return;
+        }
         match saved {
             Saved::To(path) => {
                 file_flow::remember(&mut self.settings.recent, path);
                 if let Some(open) = self.open.as_mut() {
                     open.editing.saved(path.clone());
                 }
-                self.failure = None;
-                if let Some(discard) = self.files.pending.saved(true) {
+                self.message = None;
+                if let Some(discard) = self.files.saved(true) {
                     self.carry_on(discard);
                 }
             }
             Saved::Cancelled => {
-                self.files.pending.saved(false);
+                self.files.saved(false);
             }
             Saved::Failed(why) => {
-                self.files.pending.saved(false);
-                self.failure = Some(format!("Could not save: {why}"));
+                self.files.saved(false);
+                self.message = Some(format!("Could not save: {why}"));
             }
         }
     }
 
     /// Record a file that could not be opened, forgetting it only if it is gone.
     pub(super) fn refuse(&mut self, path: &Path, why: &str, not_found: bool) {
-        self.failure = Some(format!("{} did not open: {why}", path.display()));
+        self.message = Some(format!("{} did not open: {why}", path.display()));
         if not_found {
             file_flow::forget(&mut self.settings.recent, path);
         }
@@ -392,7 +350,7 @@ impl Session {
 
     /// Offer the host's already parsed autosave to the user.
     pub(super) fn recover(&mut self, kept: charter_editor::recovery::Kept) {
-        self.files.restoring = Some(Restoring {
+        self.files.offer_restore(Restoring {
             path: kept.path,
             audio: kept.audio,
             song: Box::new(kept.song),
@@ -404,27 +362,50 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Answer, Saved};
+    use crate::{Answer, Leaving, Saved};
     use charter_editor::{OpenSong, Song};
     use charter_stepmania::demo;
     use std::path::PathBuf;
 
     #[test]
+    fn an_earlier_manual_save_cannot_discard_a_later_close_question() {
+        for result in [
+            Saved::Cancelled,
+            Saved::Failed("write failed".into()),
+            Saved::To(PathBuf::from("saved.json")),
+        ] {
+            let mut session = Session::new(crate::test_support::PLUGINS);
+            session.answer(Answer::OpenedDemo);
+            session.song_mut().unwrap().mark_unsaved();
+            session.update(crate::Action::SaveAs);
+            assert!(matches!(
+                session.take_requests().as_slice(),
+                [Request::SaveAs { .. }]
+            ));
+            session.update(crate::Action::CloseRequested);
+            session.answer(Answer::Saved(result));
+            assert!(session.files.pending().is_asking());
+            session.update(crate::Action::AnswerSaveChanges(SaveDecision::DontSave));
+            assert_eq!(session.files.leaving(), Leaving::Now);
+        }
+    }
+
+    #[test]
     fn close_requested_prompts_for_dirty_song_and_closes_after_discard() {
         let mut session = Session::default();
         session.update(crate::Action::CloseRequested);
-        assert_eq!(session.files.leaving, Leaving::Going);
+        assert_eq!(session.files.leaving(), Leaving::Going);
 
         session = Session::default();
         session.install(OpenSong::new(Song::new(demo::song(), &[]), None, None));
         session.song_mut().unwrap().mark_unsaved();
         session.update(crate::Action::CloseRequested);
-        assert_eq!(session.files.leaving, Leaving::Staying);
-        assert!(session.files.pending.is_asking());
+        assert_eq!(session.files.leaving(), Leaving::Staying);
+        assert!(session.files.pending().is_asking());
         session.update(crate::Action::AnswerSaveChanges(SaveDecision::DontSave));
-        assert_eq!(session.files.leaving, Leaving::Now);
+        assert_eq!(session.files.leaving(), Leaving::Now);
         session.update(crate::Action::CloseSent);
-        assert_eq!(session.files.leaving, Leaving::Going);
+        assert_eq!(session.files.leaving(), Leaving::Going);
     }
 
     #[test]
@@ -441,7 +422,7 @@ mod tests {
                 })
                 .is_none()
         );
-        assert_eq!(session.failure(), Some("missing.json did not open: gone"));
+        assert_eq!(session.message(), Some("missing.json did not open: gone"));
         assert_eq!(
             session.settings().recent,
             [PathBuf::from("still-here.json")]
@@ -519,9 +500,9 @@ mod tests {
             let before = session.song().unwrap().document().to_json().unwrap();
             session.update(action.clone());
             assert!(
-                session.failure().is_none(),
+                session.message().is_none(),
                 "{action:?}: {:?}",
-                session.failure()
+                session.message()
             );
             session.update(Action::Undo);
             assert_eq!(
@@ -571,7 +552,7 @@ mod tests {
         session.song_mut().unwrap().mark_unsaved();
         assert!(session.update(crate::Action::OpenDemo).is_none());
         assert_eq!(session.generation(), first);
-        assert!(session.files.pending.is_asking());
+        assert!(session.files.pending().is_asking());
         assert!(
             session
                 .update(crate::Action::AnswerSaveChanges(SaveDecision::DontSave))
@@ -584,7 +565,7 @@ mod tests {
     #[test]
     fn rejecting_recovery_through_an_action_drops_the_autosave() {
         let mut session = Session::new(crate::test_support::PLUGINS);
-        session.files.restoring = Some(Restoring {
+        session.files.offer_restore(Restoring {
             path: None,
             audio: None,
             song: Box::new(Song::new(demo::song(), session.plugins())),
@@ -595,7 +576,7 @@ mod tests {
                 .update(crate::Action::AnswerRestore(false))
                 .is_none()
         );
-        assert!(session.files.restoring.is_none());
+        assert!(session.files.restoring().is_none());
         assert!(session.opened().is_none());
         assert!(matches!(
             session.take_requests().as_slice(),
@@ -617,16 +598,16 @@ mod tests {
                 })
                 .is_none()
         );
-        assert_eq!(session.files.choosing.as_ref().unwrap().formats.len(), 2);
+        assert_eq!(session.files.choosing().unwrap().formats.len(), 2);
         assert!(
             session
                 .update(crate::Action::ChooseFormat(crate::FormatId(1)))
                 .is_none()
         );
-        assert!(session.files.pending.is_asking());
+        assert!(session.files.pending().is_asking());
         session.answer_save_changes(SaveDecision::DontSave);
         assert_eq!(
-            session.failure(),
+            session.message(),
             Some("Imported format 1 as a sm song, leaving out format 1 extra.")
         );
         assert_eq!(session.opened().unwrap().editing.path, None);
@@ -660,13 +641,13 @@ mod tests {
             ticket,
             path: PathBuf::from("/out/unrelated.fmt"),
         });
-        assert_eq!(session.failure(), Some("Exporting format 1\u{2026}"));
+        assert_eq!(session.message(), Some("Exporting format 1\u{2026}"));
         session.answer(Answer::ExportWritten {
             ticket,
             path: PathBuf::from("/out/choice.fmt"),
         });
         assert_eq!(
-            session.failure(),
+            session.message(),
             Some("Exported format 1 to /out/choice.fmt.")
         );
     }
@@ -687,7 +668,7 @@ mod tests {
                 })
                 .is_none()
         );
-        assert_eq!(session.files.draft_audio.as_ref(), Some(&audio));
+        assert_eq!(session.files.draft_audio(), Some(&audio));
     }
 
     #[test]
@@ -712,8 +693,7 @@ mod tests {
         assert_eq!(
             session
                 .files
-                .offer
-                .as_ref()
+                .offer()
                 .and_then(|offer| offer.title.as_deref()),
             None
         );
@@ -775,9 +755,9 @@ mod tests {
             session.take_requests().as_slice(),
             [Request::Write { .. }]
         ));
-        assert_eq!(session.files.leaving, Leaving::Staying);
+        assert_eq!(session.files.leaving(), Leaving::Staying);
         session.answer(Answer::Saved(Saved::Cancelled));
-        assert_eq!(session.files.leaving, Leaving::Staying);
+        assert_eq!(session.files.leaving(), Leaving::Staying);
         assert!(session.take_requests().is_empty());
     }
 
@@ -796,7 +776,7 @@ mod tests {
                 .is_none()
         );
         assert_eq!(
-            session.failure(),
+            session.message(),
             Some("bad.json did not open: invalid document")
         );
         assert_eq!(session.settings().recent, [path]);
@@ -821,6 +801,11 @@ mod tests {
     fn successful_save_updates_file_identity_and_recent_paths() {
         let mut session = Session::default();
         session.install(OpenSong::new(Song::new(demo::song(), &[]), None, None));
+        session.update(crate::Action::SaveAs);
+        assert!(matches!(
+            session.take_requests().as_slice(),
+            [Request::SaveAs { .. }]
+        ));
         let path = PathBuf::from("saved.json");
         assert!(
             session
@@ -829,7 +814,22 @@ mod tests {
         );
         assert_eq!(session.opened().unwrap().editing.path.as_ref(), Some(&path));
         assert_eq!(session.settings().recent, [path]);
-        assert_eq!(session.failure(), None);
+        assert_eq!(session.message(), None);
+    }
+
+    #[test]
+    fn a_save_answer_after_song_replacement_cannot_rename_the_new_song() {
+        let mut session = Session::default();
+        session.install(OpenSong::new(Song::new(demo::song(), &[]), None, None));
+        session.update(crate::Action::SaveAs);
+        assert!(matches!(
+            session.take_requests().as_slice(),
+            [Request::SaveAs { .. }]
+        ));
+        session.install(OpenSong::new(Song::new(demo::song(), &[]), None, None));
+        session.answer(Answer::Saved(Saved::To(PathBuf::from("old.json"))));
+        assert!(session.opened().unwrap().editing.path.is_none());
+        assert!(session.settings().recent.is_empty());
     }
 
     #[test]
@@ -853,7 +853,7 @@ mod tests {
                 })
                 .is_some()
         );
-        assert_eq!(session.failure(), Some("ffmpeg did not install: offline"));
+        assert_eq!(session.message(), Some("ffmpeg did not install: offline"));
     }
 
     #[test]
@@ -879,7 +879,7 @@ mod tests {
                 })
                 .is_none()
         );
-        assert_eq!(session.failure(), None);
+        assert_eq!(session.message(), None);
         assert_eq!(
             session
                 .artwork_write_for(Path::new("song.json"))

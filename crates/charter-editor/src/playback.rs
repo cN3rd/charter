@@ -297,58 +297,169 @@ impl Mode {
     }
 }
 
+/// A playing transport and the settings baked into its current host request.
+#[derive(Debug)]
+struct Playing<Mixed, Sounds> {
+    /// Why the transport is playing.
+    mode: Mode,
+    /// Settings of the playing mix.
+    mix: Mixed,
+    /// Whether pitch was preserved when playback started.
+    keep_pitch: bool,
+    /// Sounds used in the playing mix.
+    sounds: Sounds,
+}
+
+/// Speed in use, and the normal speed to restore while the alternate is active.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RateActivity {
+    /// The chosen normal speed.
+    Normal(Rate),
+    /// The alternate speed and the normal speed it temporarily replaced.
+    Alternate {
+        /// Speed to restore on the next toggle.
+        usual: Rate,
+        /// Current alternate speed, which may have been manually adjusted.
+        current: Rate,
+    },
+}
+
+impl Default for RateActivity {
+    fn default() -> Self {
+        Self::Normal(Rate::default())
+    }
+}
+
+impl RateActivity {
+    /// Speed heard by the host, whatever phase is active.
+    const fn current(self) -> Rate {
+        match self {
+            Self::Normal(rate) | Self::Alternate { current: rate, .. } => rate,
+        }
+    }
+
+    /// Change the current speed without replacing the speed saved for restoration.
+    const fn set(&mut self, rate: Rate) {
+        match self {
+            Self::Alternate { current, .. } | Self::Normal(current) => *current = rate,
+        }
+    }
+
+    /// Enter alternate speed or restore the normal speed from that activity.
+    const fn toggle(&mut self, alternate: Rate) -> Rate {
+        *self = match *self {
+            Self::Normal(usual) => Self::Alternate {
+                usual,
+                current: alternate,
+            },
+            Self::Alternate { usual, .. } => Self::Normal(usual),
+        };
+        self.current()
+    }
+}
+
 /// Playback state that does not depend on any audio backend or user interface.
 #[derive(Debug)]
+#[expect(
+    clippy::partial_pub_fields,
+    reason = "audio status and mute projection stay independent; active playback and alternate speed transition atomically"
+)]
 pub struct Playback<Audio, Mixed, Sounds> {
-    /// Normal rate while the alternate is playing.
-    pub usual_rate: Option<Rate>,
     /// Momentary metronome mute.
     pub muted: bool,
-    /// Settings baked into the playback.
-    pub played: Option<Mixed>,
     /// Host loading status.
     pub audio: Option<Audio>,
-    /// Purpose of current playback.
-    pub playing: Option<Mode>,
-    /// Current speed.
-    pub rate: Rate,
-    /// Whether the last play request preserved pitch.
-    pub played_pitch: bool,
-    /// Sounds baked into the play request.
-    pub played_sounds: Option<Sounds>,
+    /// Current playback, including the settings baked into it.
+    playing: Option<Playing<Mixed, Sounds>>,
+    /// Current normal or alternate speed and its restore payload.
+    rate: RateActivity,
 }
 
 impl<Audio, Mixed, Sounds> Default for Playback<Audio, Mixed, Sounds> {
     fn default() -> Self {
         Self {
-            usual_rate: None,
             muted: false,
-            played: None,
             audio: None,
             playing: None,
-            rate: Rate::default(),
-            played_pitch: false,
-            played_sounds: None,
+            rate: RateActivity::default(),
         }
     }
 }
 
 impl<Audio, Mixed, Sounds> Playback<Audio, Mixed, Sounds> {
-    /// Switch between the alternate speed and the previously selected normal speed.
-    pub fn toggle_rate(&mut self, alternate: Rate) -> Rate {
-        let next = self.usual_rate.take().unwrap_or_else(|| {
-            self.usual_rate = Some(self.rate);
-            alternate
+    /// Currently selected playback speed.
+    #[must_use]
+    pub const fn rate(&self) -> Rate {
+        self.rate.current()
+    }
+
+    /// Select a playback speed without changing the saved normal speed.
+    pub const fn set_rate(&mut self, rate: Rate) {
+        self.rate.set(rate);
+    }
+
+    /// Whether a transport is active.
+    #[must_use]
+    pub const fn is_playing(&self) -> bool {
+        self.playing.is_some()
+    }
+
+    /// Purpose of the current transport.
+    #[must_use]
+    pub fn mode(&self) -> Option<Mode> {
+        self.playing.as_ref().map(|playing| playing.mode)
+    }
+
+    /// Settings of the mix currently playing.
+    #[must_use]
+    pub fn mix(&self) -> Option<&Mixed> {
+        self.playing.as_ref().map(|playing| &playing.mix)
+    }
+
+    /// Sounds currently playing.
+    #[must_use]
+    pub fn sounds(&self) -> Option<&Sounds> {
+        self.playing.as_ref().map(|playing| &playing.sounds)
+    }
+
+    /// Whether the current transport was started with pitch preservation.
+    #[must_use]
+    pub fn keep_pitch(&self) -> Option<bool> {
+        self.playing.as_ref().map(|playing| playing.keep_pitch)
+    }
+
+    /// Reflect a live change to a mix which did not need restarting.
+    pub fn update_mix(&mut self, mix: Mixed) {
+        if let Some(playing) = self.playing.as_mut() {
+            playing.mix = mix;
+        }
+    }
+
+    /// Begin playing with the host-request settings that produced this mix.
+    pub fn start(&mut self, mode: Mode, mix: Mixed, keep_pitch: bool, sounds: Sounds) {
+        self.playing = Some(Playing {
+            mode,
+            mix,
+            keep_pitch,
+            sounds,
         });
-        self.rate = next;
-        next
+    }
+
+    /// Stop the transport and discard its associated mix settings.
+    pub fn stop(&mut self) -> bool {
+        self.playing.take().is_some()
+    }
+
+    /// Switch between the alternate speed and the previously selected normal speed.
+    pub const fn toggle_rate(&mut self, alternate: Rate) -> Rate {
+        self.rate.toggle(alternate)
     }
 
     /// Drop a host result and stop playing when it belongs to another file.
     pub fn forget_stale(&mut self, wanted: Option<&Path>, reported: Option<&Path>) -> bool {
         if reported.is_some() && reported != wanted {
             self.audio = None;
-            return self.playing.take().is_some();
+            return self.stop();
         }
         false
     }
@@ -361,25 +472,47 @@ mod tests {
 
     #[test]
     fn rate_toggles_back_to_the_current_speed_after_alternate() {
-        let mut playback = Playback::<(), (), ()> {
-            rate: Rate::of(0.7),
-            ..Playback::default()
-        };
+        let mut playback = Playback::<(), (), ()>::default();
+        playback.set_rate(Rate::of(0.7));
         assert_eq!(playback.toggle_rate(Rate::of(0.5)).factor(), 0.5);
         assert_eq!(playback.toggle_rate(Rate::of(0.6)).factor(), 0.7);
     }
 
     #[test]
+    fn manual_speed_during_alternate_playback_keeps_the_original_restore_speed() {
+        let mut playback = Playback::<(), (), ()>::default();
+        playback.set_rate(Rate::of(0.7));
+        assert_eq!(playback.rate().factor(), 0.7);
+        assert_eq!(playback.toggle_rate(Rate::of(0.5)).factor(), 0.5);
+        playback.set_rate(Rate::of(0.6));
+        assert_eq!(playback.rate().factor(), 0.6);
+        assert_eq!(playback.toggle_rate(Rate::of(0.9)).factor(), 0.7);
+        assert_eq!(playback.rate().factor(), 0.7);
+    }
+
+    #[test]
     fn stale_file_stops_playback_but_an_unreported_file_does_not() {
         let mut playback = Playback::<(), (), ()> {
-            playing: Some(Mode::Cursor),
             audio: Some(()),
             ..Playback::default()
         };
+        playback.start(Mode::Cursor, (), false, ());
         assert!(!playback.forget_stale(None, None));
         assert!(playback.forget_stale(Some(Path::new("new")), Some(Path::new("old"))));
-        assert!(playback.playing.is_none());
+        assert!(!playback.is_playing());
         assert!(playback.audio.is_none());
+    }
+
+    #[test]
+    fn stopping_stale_audio_discards_its_playback_snapshot_but_keeps_speed_preferences() {
+        let mut playback = Playback::<(), u8, ()>::default();
+        playback.set_rate(Rate::of(1.0));
+        playback.toggle_rate(Rate::of(0.75));
+        playback.start(Mode::Cursor, 1, true, ());
+        assert!(playback.forget_stale(Some(Path::new("new")), Some(Path::new("old"))));
+        assert!(!playback.is_playing());
+        assert_eq!(playback.rate().factor(), 0.75);
+        assert_eq!(playback.toggle_rate(Rate::of(0.5)).factor(), 1.0);
     }
 
     #[test]

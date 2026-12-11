@@ -5,6 +5,7 @@
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
 use charter_audio::{Onset, Track};
@@ -72,11 +73,29 @@ enum State {
         job: Job,
         /// Progress and result from the download worker.
         work: Receiver<Progress>,
+        /// Cancellation of this worker.
+        cancelled: Arc<AtomicBool>,
     },
     /// Waiting for permission to run on the CPU.
     NeedsCpu(Job),
     /// Finding the timing on a worker.
-    Finding((Ticket, Receiver<Progress>)),
+    Finding {
+        /// Identity of the active request.
+        ticket: Ticket,
+        /// Progress and result of the search.
+        work: Receiver<Progress>,
+        /// Cancellation flag checked between model kernels.
+        cancelled: Arc<AtomicBool>,
+    },
+    /// Cancelled work still owns the worker until it disconnects.
+    Stopping {
+        /// Identity retained until the cancelled worker exits.
+        ticket: Ticket,
+        /// Worker channel retained to prevent overlap.
+        work: Receiver<Progress>,
+        /// The cancelled worker's own flag.
+        cancelled: Arc<AtomicBool>,
+    },
 }
 
 /// What a thread of the finder has to say.
@@ -108,7 +127,10 @@ impl std::fmt::Debug for Finder {
             .field("folder", &self.folder)
             .field(
                 "busy",
-                &matches!(&self.state, State::Downloading { .. } | State::Finding(_)),
+                &matches!(
+                    &self.state,
+                    State::Downloading { .. } | State::Finding { .. } | State::Stopping { .. }
+                ),
             )
             .finish_non_exhaustive()
     }
@@ -122,13 +144,52 @@ impl Finder {
             State::NeedsWeights(job) | State::NeedsCpu(job) | State::Downloading { job, .. } => {
                 Some(job.ticket)
             }
-            State::Finding((ticket, _)) => Some(*ticket),
+            State::Finding { ticket, .. } | State::Stopping { ticket, .. } => Some(*ticket),
         }
     }
 
-    /// Stop waiting for the current search.
+    /// Ask the worker to stop and retain it until it exits; kernels already running must finish.
     pub(crate) fn cancel(&mut self) {
-        self.state = State::Idle;
+        match std::mem::take(&mut self.state) {
+            State::Finding {
+                ticket,
+                work,
+                cancelled,
+            }
+            | State::Downloading {
+                job: Job { ticket, .. },
+                work,
+                cancelled,
+            }
+            | State::Stopping {
+                ticket,
+                work,
+                cancelled,
+            } => {
+                cancelled.store(true, Ordering::Relaxed);
+                self.state = State::Stopping {
+                    ticket,
+                    work,
+                    cancelled,
+                };
+            }
+            State::Idle | State::NeedsWeights(_) | State::NeedsCpu(_) => {}
+        }
+    }
+
+    /// Drain an abandoned worker without delivering results from its old ticket.
+    fn reap_stopping(&mut self) {
+        if matches!(&self.state, State::Stopping { work, .. } if {
+            loop {
+                match work.try_recv() {
+                    Ok(_) => {}
+                    Err(TryRecvError::Disconnected) => break true,
+                    Err(TryRecvError::Empty) => break false,
+                }
+            }
+        }) {
+            self.state = State::Idle;
+        }
     }
 
     /// A finder keeping the weights in `folder`.
@@ -174,7 +235,14 @@ impl Finder {
         tracker: Tracker,
         answers: &mut Vec<Answer>,
     ) {
-        if matches!(&self.state, State::Downloading { .. } | State::Finding(_)) {
+        self.reap_stopping();
+        if self.ticket() == Some(ticket) {
+            return;
+        }
+        if matches!(
+            &self.state,
+            State::Downloading { .. } | State::Finding { .. } | State::Stopping { .. }
+        ) {
             answers.push(Answer::Timing {
                 ticket,
                 result: TimingJob::Refused {
@@ -199,6 +267,19 @@ impl Finder {
 
     /// Finds the timing waiting on the user's agreement to run on the CPU.
     pub(crate) fn find_on_cpu(&mut self, ticket: Ticket, answers: &mut Vec<Answer>) {
+        self.reap_stopping();
+        if self.ticket() == Some(ticket) && !matches!(self.state, State::NeedsCpu(_)) {
+            return;
+        }
+        if matches!(self.state, State::Stopping { .. }) {
+            answers.push(Answer::Timing {
+                ticket,
+                result: TimingJob::Refused {
+                    why: "a timing search is already running".to_owned(),
+                },
+            });
+            return;
+        }
         match std::mem::take(&mut self.state) {
             State::NeedsCpu(job) if job.ticket == ticket => self.start(job, true, answers),
             State::NeedsCpu(job) => {
@@ -213,7 +294,8 @@ impl Finder {
             state @ (State::Idle
             | State::NeedsWeights(_)
             | State::Downloading { .. }
-            | State::Finding(_)) => {
+            | State::Finding { .. }
+            | State::Stopping { .. }) => {
                 self.state = state;
                 answers.push(Answer::Timing {
                     ticket,
@@ -256,19 +338,29 @@ impl Finder {
             return;
         }
         let (send, receive) = std::sync::mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = Arc::clone(&cancelled);
         std::thread::spawn(move || {
             use charter_mapperatorinator_burn::Device;
 
-            if send.send(Progress::Finding(0.0)).is_err() {
+            if worker_cancelled.load(Ordering::Relaxed)
+                || send.send(Progress::Finding(0.0)).is_err()
+            {
                 return;
             }
-            // ponytail: the model's callback cannot interrupt inference; make it fallible if the
-            // model exposes a cancellation checkpoint.
-            let tell = |share| send.send(Progress::Finding(share)).is_ok();
+            let tell = |share| {
+                !worker_cancelled.load(Ordering::Relaxed)
+                    && send.send(Progress::Finding(share)).is_ok()
+            };
             let found = match tracker {
-                Tracker::BeatThis => {
-                    timing_of(&file, decoded.as_ref(), &weights, ticks_per_beat, onsets)
-                }
+                Tracker::BeatThis => timing_of(
+                    &file,
+                    decoded.as_ref(),
+                    &weights,
+                    ticks_per_beat,
+                    onsets,
+                    &worker_cancelled,
+                ),
                 Tracker::Mapperatorinator if on_cpu => mapperatorinator(
                     &file,
                     decoded.as_ref(),
@@ -276,6 +368,7 @@ impl Finder {
                     ticks_per_beat,
                     Device::Cpu,
                     tell,
+                    &worker_cancelled,
                 ),
                 Tracker::Mapperatorinator if gpu() => mapperatorinator(
                     &file,
@@ -284,27 +377,49 @@ impl Finder {
                     ticks_per_beat,
                     Device::Gpu,
                     tell,
+                    &worker_cancelled,
                 ),
                 Tracker::Mapperatorinator => {
-                    drop(send.send(Progress::NoGpu(Job {
-                        ticket,
-                        file,
-                        decoded,
-                        ticks_per_beat,
-                        onsets,
-                        tracker,
-                    })));
+                    if !worker_cancelled.load(Ordering::Relaxed) {
+                        drop(send.send(Progress::NoGpu(Job {
+                            ticket,
+                            file,
+                            decoded,
+                            ticks_per_beat,
+                            onsets,
+                            tracker,
+                        })));
+                    }
                     return;
                 }
             };
-            drop(send.send(Progress::Found(found)));
+            if !worker_cancelled.load(Ordering::Relaxed) {
+                drop(send.send(Progress::Found(found)));
+            }
         });
-        self.state = State::Finding((ticket, receive));
+        self.state = State::Finding {
+            ticket,
+            work: receive,
+            cancelled,
+        };
     }
 
     /// Downloads the waiting song's model's weights, the user having agreed, then finds its
     /// timing.
     pub(crate) fn download(&mut self, ticket: Ticket, answers: &mut Vec<Answer>) {
+        self.reap_stopping();
+        if self.ticket() == Some(ticket) && !matches!(self.state, State::NeedsWeights(_)) {
+            return;
+        }
+        if matches!(self.state, State::Stopping { .. }) {
+            answers.push(Answer::Timing {
+                ticket,
+                result: TimingJob::Refused {
+                    why: "a timing search is already running".to_owned(),
+                },
+            });
+            return;
+        }
         let job = match std::mem::take(&mut self.state) {
             State::NeedsWeights(job) if job.ticket == ticket => job,
             State::NeedsWeights(job) => {
@@ -320,8 +435,12 @@ impl Finder {
             state @ (State::Idle
             | State::Downloading { .. }
             | State::NeedsCpu(_)
-            | State::Finding(_)) => {
-                let why = if matches!(&state, State::Downloading { .. } | State::Finding(_)) {
+            | State::Finding { .. }
+            | State::Stopping { .. }) => {
+                let why = if matches!(
+                    &state,
+                    State::Downloading { .. } | State::Finding { .. } | State::Stopping { .. }
+                ) {
                     "a timing search is already running"
                 } else {
                     "no download is waiting"
@@ -342,23 +461,39 @@ impl Finder {
             return;
         };
         let (send, receive) = std::sync::mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = Arc::clone(&cancelled);
         std::thread::spawn(move || {
-            if send.send(Progress::Downloaded(0.0)).is_err() {
+            if worker_cancelled.load(Ordering::Relaxed)
+                || send.send(Progress::Downloaded(0.0)).is_err()
+            {
                 return;
             }
-            let done = fetch(&source(tracker), &weights, &send);
-            drop(send.send(Progress::Weights(done)));
+            let done = fetch(&source(tracker), &weights, &send, &worker_cancelled);
+            if !worker_cancelled.load(Ordering::Relaxed) {
+                drop(send.send(Progress::Weights(done)));
+            }
         });
-        self.state = State::Downloading { job, work: receive };
+        self.state = State::Downloading {
+            job,
+            work: receive,
+            cancelled,
+        };
     }
 
     /// Passes on what the finder's thread has to say. Says whether it is still at work, so the
     /// window keeps drawing its progress.
     pub(crate) fn update(&mut self, answers: &mut Vec<Answer>) -> bool {
+        self.reap_stopping();
+        if matches!(self.state, State::Stopping { .. }) {
+            return true;
+        }
         let (ticket, work) = match &self.state {
-            State::Downloading { job, work } => (job.ticket, work),
-            State::Finding((ticket, work)) => (*ticket, work),
-            State::Idle | State::NeedsWeights(_) | State::NeedsCpu(_) => return false,
+            State::Downloading { job, work, .. } => (job.ticket, work),
+            State::Finding { ticket, work, .. } => (*ticket, work),
+            State::Idle | State::NeedsWeights(_) | State::NeedsCpu(_) | State::Stopping { .. } => {
+                return false;
+            }
         };
         loop {
             match work.try_recv() {
@@ -440,16 +575,26 @@ fn timing_of(
     weights: &Path,
     ticks_per_beat: TicksPerBeat,
     onsets: Option<Vec<Onset>>,
+    cancelled: &AtomicBool,
 ) -> Result<Timing, String> {
     // ponytail: the tracker reads its weights by path and a song's audio is read once here, so
     // the finder goes to the file system directly rather than through the host's Disk.
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("timing search cancelled".into());
+    }
     let track = track_for(file, decoded.cloned(), |path| std::fs::read(path))?;
     let mono = track.to_mono();
     let tracker = charter_beatthis_burn::Tracker::from_checkpoint(weights)
         .map_err(|why| format!("{}: {}", weights.display(), chain(&why)))?;
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("timing search cancelled".into());
+    }
     let beats = tracker
         .track(&mono)
         .map_err(|why| chain(&why).to_string())?;
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("timing search cancelled".into());
+    }
     let marked: Vec<_> = beats
         .beats
         .iter()
@@ -484,19 +629,31 @@ fn mapperatorinator(
     ticks_per_beat: TicksPerBeat,
     device: charter_mapperatorinator_burn::Device,
     mut progress: impl FnMut(f32) -> bool,
+    cancelled: &AtomicBool,
 ) -> Result<Timing, String> {
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("timing search cancelled".into());
+    }
     let track = track_for(file, decoded.cloned(), |path| std::fs::read(path))?;
     let mono = track.to_mono();
     let model =
         std::fs::read(weights).map_err(|why| format!("{}: {}", weights.display(), chain(&why)))?;
     let timer = charter_mapperatorinator_burn::Timer::load(&model, device)
         .map_err(|why| format!("{}: {why:#}", weights.display()))?;
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("timing search cancelled".into());
+    }
     let count = |windows: usize| u64::try_from(windows).unwrap_or(u64::MAX);
     let points = timer
         .run(&mono, |done, all| {
-            let _delivered = progress(download_share(count(done), count(all)));
+            if !cancelled.load(Ordering::Relaxed) {
+                let _: bool = progress(download_share(count(done), count(all)));
+            }
         })
         .map_err(|why| format!("{why:#}"))?;
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("timing search cancelled".into());
+    }
     let sections = sections(&points)?;
     charter_core::sectioned(&sections, ticks_per_beat)
         .map(|made| made.timing)
@@ -534,7 +691,15 @@ fn sections(points: &[charter_mapperatorinator_burn::TimingPoint]) -> Result<Vec
 
 /// Downloads `source`'s weights to `weights` through a partial file beside it, checking the
 /// published SHA-256 before renaming and telling `progress` how far it has got.
-fn fetch(source: &Source, weights: &Path, progress: &Sender<Progress>) -> Result<(), String> {
+fn fetch(
+    source: &Source,
+    weights: &Path,
+    progress: &Sender<Progress>,
+    cancelled: &AtomicBool,
+) -> Result<(), String> {
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("beat tracker download cancelled".into());
+    }
     let partial = crate::disk::partial_path(weights);
     if let Some(folder) = weights.parent() {
         std::fs::create_dir_all(folder)
@@ -549,10 +714,20 @@ fn fetch(source: &Source, weights: &Path, progress: &Sender<Progress>) -> Result
         let mut reader = body.as_reader();
         let mut file = std::fs::File::create(&partial)
             .map_err(|why| format!("{}: {}", partial.display(), chain(&why)))?;
-        copy_weights(&mut reader, &mut file, length, source.sha256, progress)
-            .map_err(|why| format!("{}: {why}", partial.display()))?;
+        copy_weights_until(
+            &mut reader,
+            &mut file,
+            length,
+            source.sha256,
+            progress,
+            cancelled,
+        )
+        .map_err(|why| format!("{}: {why}", partial.display()))?;
         file.sync_all()
             .map_err(|why| format!("{}: {}", partial.display(), chain(&why)))?;
+        if cancelled.load(Ordering::Relaxed) {
+            return Err("beat tracker download cancelled".into());
+        }
         std::fs::rename(&partial, weights).map_err(|why| {
             format!(
                 "{} to {}: {}",
@@ -578,6 +753,7 @@ fn cleanup_partial_on_error<T>(
 }
 
 /// Copies a response body, checking its SHA-256 and reporting the share received when known.
+#[cfg(test)]
 fn copy_weights(
     reader: &mut impl Read,
     file: &mut impl Write,
@@ -585,10 +761,32 @@ fn copy_weights(
     expected_sha256: &str,
     progress: &Sender<Progress>,
 ) -> Result<(), String> {
+    copy_weights_until(
+        reader,
+        file,
+        length,
+        expected_sha256,
+        progress,
+        &AtomicBool::new(false),
+    )
+}
+
+/// Copy a download until the finder cancels it, checking every read even without a length.
+fn copy_weights_until(
+    reader: &mut impl Read,
+    file: &mut impl Write,
+    length: Option<u64>,
+    expected_sha256: &str,
+    progress: &Sender<Progress>,
+    cancelled: &AtomicBool,
+) -> Result<(), String> {
     let mut buffer = vec![0; 1 << 16];
     let (mut read, mut told) = (0_u64, 0_u64);
     let mut hash = Sha256::new();
     loop {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err("beat tracker download cancelled".into());
+        }
         let count = reader
             .read(&mut buffer)
             .map_err(|why| format!("reading the beat tracker: {}", chain(&why)))?;
@@ -661,6 +859,22 @@ mod tests {
         }
     }
 
+    fn another_ticket() -> Ticket {
+        let mut session = charter_session::Session::default();
+        session.update(charter_session::Action::InstallFfmpeg);
+        let first = session.ffmpeg_ticket().unwrap();
+        session.answer(Answer::Ffmpeg {
+            ticket: first,
+            result: charter_session::FfmpegJob::Failed {
+                why: "test request completed".into(),
+            },
+        });
+        session.update(charter_session::Action::InstallFfmpeg);
+        let next = session.ffmpeg_ticket().unwrap();
+        assert_ne!(first, next);
+        next
+    }
+
     #[test]
     fn finder_uses_the_players_original_rate_without_reading_audio_again() {
         let source = Arc::new(Track::from_frames(22_050, vec![[0.25, -0.5]; 80]));
@@ -704,7 +918,11 @@ mod tests {
     fn worker_progress_and_failure_are_emitted_in_order() {
         let (send, receive) = std::sync::mpsc::channel();
         let mut finder = Finder {
-            state: State::Finding((crate::test_support::ticket(), receive)),
+            state: State::Finding {
+                ticket: crate::test_support::ticket(),
+                work: receive,
+                cancelled: Arc::default(),
+            },
             ..Finder::default()
         };
         send.send(Progress::Finding(0.5)).unwrap();
@@ -729,6 +947,7 @@ mod tests {
             state: State::Downloading {
                 job: job(Tracker::BeatThis),
                 work: receive,
+                cancelled: Arc::default(),
             },
             ..Finder::default()
         };
@@ -740,24 +959,76 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_a_finder_drops_both_kinds_of_worker_receiver() {
+    fn cancelled_worker_is_drained_before_a_replacement_can_start() {
         let (search_send, search_receive) = std::sync::mpsc::channel();
         let mut finder = Finder {
-            state: State::Finding((crate::test_support::ticket(), search_receive)),
+            state: State::Finding {
+                ticket: crate::test_support::ticket(),
+                work: search_receive,
+                cancelled: Arc::default(),
+            },
             ..Finder::default()
         };
         finder.cancel();
-        assert!(search_send.send(Progress::Finding(0.5)).is_err());
+        assert!(
+            matches!(&finder.state, State::Stopping { cancelled, .. } if cancelled.load(Ordering::Relaxed))
+        );
+        search_send.send(Progress::Finding(0.5)).unwrap();
+        search_send
+            .send(Progress::Found(Err("stale result".into())))
+            .unwrap();
+        assert!(matches!(finder.state, State::Stopping { .. }));
+        let mut answers = Vec::new();
+        finder.find(
+            another_ticket(),
+            PathBuf::from("/songs/b.ogg"),
+            None,
+            TicksPerBeat::default(),
+            None,
+            Tracker::BeatThis,
+            &mut answers,
+        );
+        assert!(failure(&answers).unwrap().contains("already running"));
+        answers.clear();
+        drop(search_send);
+        assert!(!finder.update(&mut answers));
         assert!(matches!(finder.state, State::Idle));
+        assert!(answers.is_empty());
 
         let (download_send, download_receive) = std::sync::mpsc::channel();
         finder.state = State::Downloading {
             job: job(Tracker::BeatThis),
             work: download_receive,
+            cancelled: Arc::default(),
         };
         finder.cancel();
-        assert!(download_send.send(Progress::Downloaded(0.5)).is_err());
+        download_send.send(Progress::Downloaded(0.5)).unwrap();
+        drop(download_send);
+        assert!(!finder.update(&mut answers));
         assert!(matches!(finder.state, State::Idle));
+    }
+
+    #[test]
+    fn cancelling_twice_keeps_the_first_worker_until_it_exits() {
+        let (send, receive) = std::sync::mpsc::channel();
+        let mut finder = Finder {
+            state: State::Finding {
+                ticket: crate::test_support::ticket(),
+                work: receive,
+                cancelled: Arc::default(),
+            },
+            ..Finder::default()
+        };
+        finder.cancel();
+        finder.cancel();
+        assert!(
+            finder.ticket().is_some(),
+            "stopping job still owns its ticket"
+        );
+        assert!(finder.update(&mut Vec::new()));
+        send.send(Progress::Finding(0.5)).unwrap();
+        drop(send);
+        assert!(!finder.update(&mut Vec::new()));
     }
 
     #[test]
@@ -768,6 +1039,7 @@ mod tests {
             state: State::Downloading {
                 job: job(Tracker::BeatThis),
                 work: receive,
+                cancelled: Arc::default(),
             },
             ..Finder::default()
         };
@@ -794,11 +1066,12 @@ mod tests {
             state: State::Downloading {
                 job: job(Tracker::BeatThis),
                 work: receive,
+                cancelled: Arc::default(),
             },
             ..Finder::default()
         };
 
-        finder.download(crate::test_support::ticket(), &mut answers);
+        finder.download(another_ticket(), &mut answers);
 
         assert!(failure(&answers).unwrap().contains("already running"));
         send.send(Progress::Downloaded(0.5)).unwrap();
@@ -824,12 +1097,16 @@ mod tests {
         let mut answers = Vec::new();
         let (send, receive) = std::sync::mpsc::channel();
         let mut finder = Finder {
-            state: State::Finding((crate::test_support::ticket(), receive)),
+            state: State::Finding {
+                ticket: crate::test_support::ticket(),
+                work: receive,
+                cancelled: Arc::default(),
+            },
             ..Finder::default()
         };
 
         finder.find(
-            crate::test_support::ticket(),
+            another_ticket(),
             PathBuf::from("/songs/b.ogg"),
             None,
             TicksPerBeat::default(),
@@ -846,12 +1123,128 @@ mod tests {
     }
 
     #[test]
+    fn a_duplicate_live_ticket_does_not_revoke_its_existing_worker() {
+        let ticket = crate::test_support::ticket();
+        let (send, receive) = std::sync::mpsc::channel();
+        let mut finder = Finder {
+            state: State::Finding {
+                ticket,
+                work: receive,
+                cancelled: Arc::default(),
+            },
+            ..Finder::default()
+        };
+        let mut answers = Vec::new();
+        finder.find(
+            ticket,
+            PathBuf::from("/songs/a.ogg"),
+            None,
+            TicksPerBeat::default(),
+            None,
+            Tracker::BeatThis,
+            &mut answers,
+        );
+        assert!(
+            answers.is_empty(),
+            "a duplicate must not terminate the active request"
+        );
+        assert_eq!(finder.ticket(), Some(ticket));
+        send.send(Progress::Finding(0.5)).unwrap();
+        assert!(finder.update(&mut answers));
+        assert!(matches!(
+            answers.as_slice(),
+            [Answer::Timing {
+                result: TimingJob::FindingProgress(_),
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn duplicate_download_or_cpu_request_does_not_revoke_a_live_worker() {
+        let ticket = crate::test_support::ticket();
+        let (send, receive) = std::sync::mpsc::channel();
+        let mut finder = Finder {
+            state: State::Downloading {
+                job: job(Tracker::BeatThis),
+                work: receive,
+                cancelled: Arc::default(),
+            },
+            ..Finder::default()
+        };
+        let mut answers = Vec::new();
+        finder.download(ticket, &mut answers);
+        finder.find_on_cpu(ticket, &mut answers);
+        assert!(
+            answers.is_empty(),
+            "a duplicate must not terminate the active request"
+        );
+        send.send(Progress::Downloaded(0.5)).unwrap();
+        assert!(finder.update(&mut answers));
+        assert!(matches!(
+            answers.as_slice(),
+            [Answer::Timing {
+                result: TimingJob::WeightsProgress(_),
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn a_refused_new_ticket_can_retry_after_the_old_worker_stops() {
+        let first = crate::test_support::ticket();
+        let second = another_ticket();
+        let (send, receive) = std::sync::mpsc::channel();
+        let mut finder = Finder {
+            state: State::Finding {
+                ticket: first,
+                work: receive,
+                cancelled: Arc::default(),
+            },
+            ..Finder::default()
+        };
+        finder.cancel();
+        let mut answers = Vec::new();
+        finder.find(
+            second,
+            PathBuf::from("/songs/b.ogg"),
+            None,
+            TicksPerBeat::default(),
+            None,
+            Tracker::BeatThis,
+            &mut answers,
+        );
+        assert!(
+            matches!(answers.as_slice(), [Answer::Timing { ticket, result: TimingJob::Refused { .. } }] if *ticket == second)
+        );
+        drop(send);
+        assert!(!finder.update(&mut answers));
+        answers.clear();
+        finder.find(
+            second,
+            PathBuf::from("/songs/b.ogg"),
+            None,
+            TicksPerBeat::default(),
+            None,
+            Tracker::BeatThis,
+            &mut answers,
+        );
+        assert!(
+            matches!(answers.as_slice(), [Answer::Timing { ticket, result: TimingJob::Found(Err(_)) }] if *ticket == second)
+        );
+    }
+
+    #[test]
     fn no_graphics_card_asks_first_and_keeps_the_whole_job_for_the_cpu() {
         let mut answers = Vec::new();
         let decoded = Arc::new(Track::silence(22_050, 16));
         let (send, receive) = std::sync::mpsc::channel();
         let mut finder = Finder {
-            state: State::Finding((crate::test_support::ticket(), receive)),
+            state: State::Finding {
+                ticket: crate::test_support::ticket(),
+                work: receive,
+                cancelled: Arc::default(),
+            },
             ..Finder::default()
         };
         let found = vec![Onset {
@@ -914,14 +1307,18 @@ mod tests {
         let mut answers = Vec::new();
         let (send, receive) = std::sync::mpsc::channel();
         let mut finder = Finder {
-            state: State::Finding((crate::test_support::ticket(), receive)),
+            state: State::Finding {
+                ticket: crate::test_support::ticket(),
+                work: receive,
+                cancelled: Arc::default(),
+            },
             ..Finder::default()
         };
 
         assert!(finder.update(&mut answers));
         send.send(Progress::Finding(0.42)).unwrap();
         assert!(finder.update(&mut answers));
-        assert!(matches!(finder.state, State::Finding(_)));
+        assert!(matches!(finder.state, State::Finding { .. }));
         send.send(Progress::Found(Err("too few beats".into())))
             .unwrap();
         assert!(!finder.update(&mut answers));
@@ -934,7 +1331,11 @@ mod tests {
         let mut answers = Vec::new();
         let (send, receive) = std::sync::mpsc::channel();
         let mut finder = Finder {
-            state: State::Finding((crate::test_support::ticket(), receive)),
+            state: State::Finding {
+                ticket: crate::test_support::ticket(),
+                work: receive,
+                cancelled: Arc::default(),
+            },
             ..Finder::default()
         };
         let timing = Timing {

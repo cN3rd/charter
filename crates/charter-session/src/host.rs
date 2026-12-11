@@ -15,6 +15,11 @@ pub struct Ticket(pub(crate) u64);
 /// [`Answer::Saved`], and an open by passing the file to [`Answer::Opened`].
 #[derive(Debug, PartialEq)]
 pub enum Request {
+    /// Read platform clipboard text for one menu paste, returning a tagged answer.
+    ReadClipboard {
+        /// Identity of this paste request.
+        ticket: Ticket,
+    },
     /// Write `bytes`, the song as it stands, to `path`.
     Write {
         /// Destination file of the open song.
@@ -192,6 +197,13 @@ pub enum Request {
 /// require a ticket and a result type identifying the job that produced them.
 #[derive(Debug)]
 pub enum Answer {
+    /// Platform clipboard text for a requested menu paste, or none if unavailable.
+    ClipboardRead {
+        /// Identity of the request that initiated the read.
+        ticket: Ticket,
+        /// Text read, or none to use notes copied within the session.
+        text: Option<String>,
+    },
     /// Progress or result of an automatic timing search.
     Timing {
         /// Identity of the search that produced the result.

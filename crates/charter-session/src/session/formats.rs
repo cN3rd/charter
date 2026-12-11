@@ -35,11 +35,10 @@ impl Session {
 
     /// Ask where to export the open song.
     pub(crate) fn ask_export(&mut self) {
-        let (Some(song), Some(plugin)) = (
-            self.song(),
-            self.song()
-                .and_then(|song| exchange::song_plugin(self.plugins(), song)),
-        ) else {
+        let Some(song) = self.song() else {
+            return;
+        };
+        let Some(plugin) = exchange::song_plugin(self.plugins(), song) else {
             return;
         };
         let formats: Vec<_> = plugin
@@ -74,7 +73,6 @@ impl Session {
         let Some(plugin) = self
             .song()
             .and_then(|song| exchange::song_plugin(self.plugins(), song))
-            .filter(|_| self.opened().is_some())
         else {
             return;
         };
@@ -83,29 +81,27 @@ impl Session {
     }
 
     /// Expose the choice when ambiguous, otherwise continue immediately.
-    fn start_format(&mut self, file: Pending, formats: Vec<Choice>) {
-        match formats.as_slice() {
-            [] => {
-                if let Pending::Import { path, .. } = file {
-                    self.failure = Some(format!(
-                        "{} did not import: no game reads that kind of file",
-                        path.display()
-                    ));
-                }
-            }
-            [only] => self.finish_format(only.clone(), file),
-            _ => {
-                self.files.choosing = Some(Choosing { file, formats });
-            }
+    fn start_format(&mut self, file: Pending, mut formats: Vec<Choice>) {
+        if formats.len() > 1 {
+            let id = self.mint_ticket();
+            self.files.offer_formats(id, Choosing { file, formats });
+        } else if let Some(only) = formats.pop() {
+            self.finish_format(only, file);
+        } else if let Pending::Import { path, .. } = file {
+            self.message = Some(format!(
+                "{} did not import: no game reads that kind of file",
+                path.display()
+            ));
         }
     }
 
     /// Complete a pending import or export using the user's chosen format.
     pub(crate) fn choose_format(&mut self, index: FormatId) {
-        if let Some(choosing) = self.files.choosing.take()
-            && let Some(choice) = choosing.formats.get(index.0)
-        {
-            self.finish_format(choice.clone(), choosing.file);
+        if let Some((choice, file)) = self.files.choose_format(index) {
+            self.finish_format(choice, file);
+        } else if self.files.choosing().is_some() {
+            self.message =
+                Some("The selected format is not available; choose a listed format".to_owned());
         }
     }
 
@@ -121,7 +117,7 @@ impl Session {
                 let imported = match plugin.import_song(index, &bytes, &companions) {
                     Ok(imported) => imported,
                     Err(why) => {
-                        self.failure = Some(format!("{} did not import: {why}", path.display()));
+                        self.message = Some(format!("{} did not import: {why}", path.display()));
                         return;
                     }
                 };
@@ -143,7 +139,7 @@ impl Session {
             }
             Pending::Export { path } => {
                 let Some(song) = self.song() else { return };
-                let audio = self.opened().and_then(|open| open.editing.audio_file());
+                let audio = self.audio_file();
                 let seconds = self
                     .playback
                     .audio
@@ -165,12 +161,28 @@ impl Session {
                             audio.as_deref(),
                             self.artwork_file().as_deref(),
                         );
-                        self.files.exporting = Some(Exporting {
-                            message: plan.message,
-                            path: plan.path.clone(),
-                        });
-                        self.export_ticket = Some(ticket);
-                        self.failure = Some(format!("Exporting {name}…"));
+                        let companions = plan
+                            .beside
+                            .iter()
+                            .map(|(destination, _)| destination.clone())
+                            .chain(
+                                plan.resources
+                                    .iter()
+                                    .map(|(_, destination, _)| destination.clone()),
+                            )
+                            .collect();
+                        if !self.files.start_export(
+                            ticket,
+                            Exporting {
+                                message: plan.message,
+                                path: plan.path.clone(),
+                            },
+                            companions,
+                        ) {
+                            self.message = Some("An export is already in progress".to_owned());
+                            return;
+                        }
+                        self.message = Some(format!("Exporting {name}…"));
                         self.request(Request::WriteExport {
                             ticket,
                             path: plan.path,
@@ -179,7 +191,7 @@ impl Session {
                             resources: plan.resources,
                         });
                     }
-                    Err(why) => self.failure = Some(format!("The song did not export: {why}")),
+                    Err(why) => self.message = Some(format!("The song did not export: {why}")),
                 }
             }
         }
@@ -187,23 +199,16 @@ impl Session {
 
     /// Announce completion only after the matching export is written.
     pub(crate) fn export_written(&mut self, ticket: Ticket, path: &Path) {
-        if self.export_ticket != Some(ticket) {
-            return;
-        }
-        if let Some(written) = self.files.exporting.take_if(|pending| pending.path == path) {
-            self.export_ticket = None;
-            self.failure = Some(written.message);
+        if let Some(message) = self.files.export_written(ticket, path) {
+            self.message = Some(message);
         }
     }
 
     /// Report a failed export and forget the pending success message.
     pub(crate) fn export_failed(&mut self, ticket: Ticket, path: &Path, why: &str) {
-        if self.export_ticket != Some(ticket) {
-            return;
+        if self.files.export_failed(ticket, path) {
+            self.message = Some(format!("{} was not written: {why}", path.display()));
         }
-        self.export_ticket = None;
-        self.files.exporting = None;
-        self.failure = Some(format!("{} was not written: {why}", path.display()));
     }
 }
 
@@ -214,13 +219,116 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
+    fn a_second_export_does_not_replace_the_active_write_or_queue_another_worker() {
+        let mut session = Session::new(crate::test_support::FORMAT_PLUGINS);
+        session.answer(Answer::ImportedSong {
+            path: "/songs/source.fmt".into(),
+            bytes: b"track".to_vec(),
+            companions: BTreeMap::new(),
+        });
+        session.choose_format(FormatId(0));
+        session.take_requests();
+        session.export_song(Path::new("/exports/first.fmt"));
+        session.choose_format(FormatId(0));
+        let requests = session.take_requests();
+        let [Request::WriteExport { ticket, .. }] = requests.as_slice() else {
+            panic!("first export must start one worker");
+        };
+        let first = *ticket;
+        session.export_song(Path::new("/exports/second.fmt"));
+        session.choose_format(FormatId(0));
+        assert!(
+            !session
+                .take_requests()
+                .iter()
+                .any(|request| matches!(request, Request::WriteExport { .. }))
+        );
+        assert_eq!(session.export_ticket(), Some(first));
+        assert!(
+            session
+                .message
+                .as_ref()
+                .is_some_and(|why| why.contains("already"))
+        );
+        session.answer(Answer::ExportWritten {
+            ticket: first,
+            path: "/exports/first.fmt".into(),
+        });
+        assert!(
+            session
+                .message
+                .as_ref()
+                .is_some_and(|why| why.contains("Exported"))
+        );
+        session.export_song(Path::new("/exports/second.fmt"));
+        session.choose_format(FormatId(0));
+        assert!(
+            matches!(session.take_requests().as_slice(), [Request::WriteExport { ticket: next, path, .. }]
+            if *next != first && path == Path::new("/exports/second.fmt"))
+        );
+    }
+
+    #[test]
+    fn an_invalid_format_choice_reports_failure_without_discarding_the_file() {
+        let mut session = Session::new(crate::test_support::FORMAT_PLUGINS);
+        session.answer(Answer::ImportedSong {
+            path: "/songs/kept.fmt".into(),
+            bytes: b"track".to_vec(),
+            companions: BTreeMap::new(),
+        });
+        session.choose_format(FormatId(usize::MAX));
+        assert!(session.files.choosing().is_some());
+        assert!(
+            session
+                .message
+                .as_ref()
+                .is_some_and(|why| why.contains("format"))
+        );
+        session.choose_format(FormatId(0));
+        assert!(session.files.choosing().is_none());
+        assert!(session.opened().is_some());
+    }
+
+    #[test]
+    fn replacing_format_choice_with_identical_options_gets_a_new_identity() {
+        let mut session = Session::new(crate::test_support::FORMAT_PLUGINS);
+        let choose = |state: &mut Session, path: &str| {
+            state.answer(Answer::ImportedSong {
+                path: PathBuf::from(path),
+                bytes: b"track".to_vec(),
+                companions: BTreeMap::new(),
+            });
+            let Some(crate::Prompt::ChooseFormat { id, importing }) = state.files().prompt() else {
+                panic!("two matching formats must ask");
+            };
+            assert!(importing);
+            let options: Vec<_> = state
+                .files()
+                .choosing()
+                .unwrap()
+                .formats
+                .iter()
+                .map(|(_, _, name)| name.clone())
+                .collect();
+            (id, options)
+        };
+        let (first, options) = choose(&mut session, "/songs/first.fmt");
+        let (next, same_options) = choose(&mut session, "/songs/second.fmt");
+        assert_eq!(options, same_options);
+        assert_ne!(first, next);
+    }
+
+    #[test]
     fn stale_export_failure_does_not_consume_a_newer_success() {
         let mut session = Session::default();
-        session.files.exporting = Some(Exporting {
-            path: PathBuf::from("new.chart"),
-            message: "Exported new chart".to_owned(),
-        });
-        session.export_ticket = Some(Ticket(2));
+        session.files.start_export(
+            Ticket(2),
+            Exporting {
+                path: PathBuf::from("new.chart"),
+                message: "Exported new chart".to_owned(),
+            },
+            vec![],
+        );
         session.answer(Answer::ExportFailed {
             ticket: Ticket(1),
             path: PathBuf::from("old.chart"),
@@ -230,6 +338,52 @@ mod tests {
             ticket: Ticket(2),
             path: PathBuf::from("new.chart"),
         });
-        assert_eq!(session.failure.as_deref(), Some("Exported new chart"));
+        assert_eq!(session.message.as_deref(), Some("Exported new chart"));
+    }
+
+    #[test]
+    fn a_mismatched_export_path_does_not_fail_the_active_write() {
+        let mut session = Session::default();
+        session.files.start_export(
+            Ticket(2),
+            Exporting {
+                path: PathBuf::from("new.chart"),
+                message: "Exported new chart".to_owned(),
+            },
+            vec![],
+        );
+        session.answer(Answer::ExportFailed {
+            ticket: Ticket(2),
+            path: PathBuf::from("unrelated.chart"),
+            why: "disk full".to_owned(),
+        });
+        session.answer(Answer::ExportWritten {
+            ticket: Ticket(2),
+            path: PathBuf::from("new.chart"),
+        });
+        assert_eq!(session.message.as_deref(), Some("Exported new chart"));
+    }
+
+    #[test]
+    fn a_failed_companion_of_the_current_export_reports_failure() {
+        let mut session = Session::default();
+        session.files.start_export(
+            Ticket(2),
+            Exporting {
+                path: PathBuf::from("new.chart"),
+                message: "Exported new chart".to_owned(),
+            },
+            vec![PathBuf::from("cover.png")],
+        );
+        session.answer(Answer::ExportFailed {
+            ticket: Ticket(2),
+            path: PathBuf::from("cover.png"),
+            why: "disk full".to_owned(),
+        });
+        assert!(
+            session
+                .message()
+                .is_some_and(|why| why.contains("disk full"))
+        );
     }
 }

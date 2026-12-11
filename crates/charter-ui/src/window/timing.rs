@@ -31,6 +31,19 @@ mod tests {
     use crate::window::test_support::*;
 
     #[test]
+    fn closing_timing_while_shift_c_is_held_releases_the_metronome() {
+        let mut harness = playable();
+        harness.state_mut().apply(Action::ShowSync);
+        harness.run();
+        harness.key_down_modifiers(egui::Modifiers::SHIFT, egui::Key::C);
+        harness.run();
+        assert!(harness.state().session.playback().muted);
+        harness.state_mut().apply(Action::ToggleSync);
+        harness.run();
+        assert!(!harness.state().session.playback().muted);
+    }
+
+    #[test]
     #[expect(
         clippy::non_ascii_literal,
         reason = "the test locates the Choose audio menu label with its ellipsis"
@@ -902,12 +915,16 @@ mod tests {
         assert!(harness.state().message().is_none());
     }
     #[test]
-    fn refusing_a_second_search_keeps_the_first_one_waiting_for_its_result() {
+    fn a_refused_search_ends_and_a_new_search_can_use_its_own_result() {
         let mut harness = playable();
         find_from_the_menu(&mut harness);
-        harness.state_mut().take_requests();
-        harness.state_mut().answer_timing(TimingJob::Refused {
-            why: ("a timing search is already running").to_owned(),
+        assert!(matches!(request(&mut harness), Request::FindTiming { .. }));
+        let refused_ticket = harness.state().session.timing_ticket().unwrap();
+        harness.state_mut().answer(Answer::Timing {
+            ticket: refused_ticket,
+            result: TimingJob::Refused {
+                why: "the worker could not start".to_owned(),
+            },
         });
 
         assert!(
@@ -915,12 +932,15 @@ mod tests {
                 .state()
                 .message()
                 .unwrap()
-                .contains("already running")
+                .contains("could not start")
         );
-        assert_eq!(
-            harness.state().session.search().phase(),
-            Finding::Running(None)
-        );
+        assert_eq!(harness.state().session.search().phase(), Finding::Idle);
+        assert_eq!(harness.state().session.timing_ticket(), None);
+
+        find_from_the_menu(&mut harness);
+        assert!(matches!(request(&mut harness), Request::FindTiming { .. }));
+        let retry_ticket = harness.state().session.timing_ticket().unwrap();
+        assert_ne!(retry_ticket, refused_ticket);
 
         let found: charter_core::Timing = serde_json::from_value(serde_json::json!({
             "anchors": [ { "tick": 0, "seconds": 3.616 } ],
@@ -928,9 +948,18 @@ mod tests {
             "events": []
         }))
         .unwrap();
-        harness
-            .state_mut()
-            .answer_timing(TimingJob::Found(Ok(found)));
+        harness.state_mut().answer(Answer::Timing {
+            ticket: refused_ticket,
+            result: TimingJob::Found(Ok(found.clone())),
+        });
+        assert_eq!(
+            harness.state().session.search().phase(),
+            Finding::Running(None)
+        );
+        harness.state_mut().answer(Answer::Timing {
+            ticket: retry_ticket,
+            result: TimingJob::Found(Ok(found)),
+        });
         harness.run();
         assert_eq!(anchor_seconds(&harness), [0.0]);
         harness.get_by_label("Use it").click();

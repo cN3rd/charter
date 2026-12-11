@@ -36,6 +36,8 @@ mod tests {
             harness.state().artwork_write_for(saving),
             Some((PathBuf::from("/songs/Four/art.png"), b"png".to_vec()))
         );
+        harness.state_mut().apply(Action::Save);
+        assert!(matches!(request(&mut harness), Request::Write { .. }));
         harness
             .state_mut()
             .answer(Answer::Saved(Saved::To(saving.to_path_buf())));
@@ -50,7 +52,8 @@ mod tests {
                 .query_by_label("Shown once the song is saved")
                 .is_some()
         );
-        harness.state_mut().take_requests();
+        harness.state_mut().apply(Action::Save);
+        assert!(matches!(request(&mut harness), Request::SaveAs { .. }));
         harness
             .state_mut()
             .answer(Answer::Saved(Saved::To(PathBuf::from(

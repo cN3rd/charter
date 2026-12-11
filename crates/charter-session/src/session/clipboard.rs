@@ -2,14 +2,12 @@
 
 use super::Session;
 use super::edit::refused;
-use crate::{Action, Clipped};
-use charter_core::TickOffset;
-use charter_editor::KeepNotes;
-use charter_editor::editing::pattern;
+use crate::Clipped;
+use charter_core::{LaneOffset, Tick, TickOffset};
 
 impl Session {
     /// Copy selected notes to the local and outgoing system clipboards.
-    fn copy(&mut self) {
+    pub(super) fn copy(&mut self) {
         let Some(song) = self.song() else {
             return;
         };
@@ -24,12 +22,19 @@ impl Session {
         self.clipboard.clip = clipped.charter_notes;
     }
 
+    /// Copy selected notes and delete them from the open chart.
+    pub(super) fn cut(&mut self) {
+        self.copy();
+        if let Some(song) = self.song_mut() {
+            self.message = song.delete_selection().err().map(refused);
+        }
+    }
+
     /// Paste the external notes when given, or the last locally copied notes.
-    fn paste(&mut self, text: Option<&str>) {
-        let at = self.open.as_mut().and_then(|open| open.paste_at.take());
+    pub(super) fn paste(&mut self, text: Option<&str>, at: Option<Tick>) {
         let external = if let Some(text) = text {
             let Ok(clipped) = serde_json::from_str::<Clipped>(text) else {
-                self.failure =
+                self.message =
                     Some("The clipboard holds no notes: copy some first (Ctrl+C).".to_owned());
                 return;
             };
@@ -42,18 +47,18 @@ impl Session {
         };
         let clip = external.as_deref().unwrap_or(&clipboard.clip);
         if clip.is_empty() {
-            self.failure = Some("Nothing to paste: copy some notes first (Ctrl+C).".to_owned());
+            self.message = Some("Nothing to paste: copy some notes first (Ctrl+C).".to_owned());
             return;
         }
         match song.paste(clip, at.unwrap_or_else(|| song.cursor())) {
-            Ok(0) => self.failure = Some("Nothing pasted: every place is taken.".to_owned()),
+            Ok(0) => self.message = Some("Nothing pasted: every place is taken.".to_owned()),
             Ok(_) => {}
-            Err(why) => self.failure = Some(refused(why)),
+            Err(why) => self.message = Some(refused(why)),
         }
     }
 
     /// Duplicate selected notes after their final end.
-    fn duplicate(&mut self) {
+    pub(super) fn duplicate(&mut self) {
         let Some(song) = self.song_mut() else {
             return;
         };
@@ -76,73 +81,29 @@ impl Session {
         let Some(at) = last.next_on(step) else {
             return;
         };
-        self.failure = match song.duplicate_selection(at) {
+        self.message = match song.duplicate_selection(at) {
             Ok(0) => Some("Nothing duplicated: every place is taken.".to_owned()),
             Ok(_) => None,
             Err(why) => Some(refused(why)),
         };
     }
 
-    /// Apply clipboard and selected-note edits.
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "only selected-note actions are dispatched to this handler"
-    )]
-    pub(super) fn update_clipboard(&mut self, action: &Action) {
-        let keep_time = self.settings.notes_keep_time;
+    /// Shift selected notes by `snaps` snap lines and `lanes` columns.
+    pub(super) fn shift_selection(&mut self, snaps: i32, lanes: LaneOffset) {
         let Some(song) = self.song_mut() else {
             return;
         };
-        song.keep_notes(if keep_time {
-            KeepNotes::InTime
-        } else {
-            KeepNotes::OnBeats
-        });
-        match action {
-            Action::DeleteSelection => {
-                self.failure = song.delete_selection().err().map(refused);
-            }
-            Action::Copy => self.copy(),
-            Action::Cut => {
-                self.copy();
-                if let Some(open_song) = self.song_mut() {
-                    self.failure = open_song.delete_selection().err().map(refused);
-                }
-            }
-            Action::Paste(text) => self.paste(text.as_deref()),
-            Action::Duplicate => self.duplicate(),
-            Action::ShiftSelection { snaps, lanes } => {
-                let step = song
-                    .document()
-                    .document()
-                    .ticks_per_beat
-                    .note_length(song.snap())
-                    .map_or(0, |step| i64::from(u32::from(step)));
-                let ticks =
-                    i32::try_from(i64::from(*snaps).saturating_mul(step)).unwrap_or(i32::MAX);
-                self.failure = song
-                    .move_selection(TickOffset::new(i64::from(ticks)), *lanes)
-                    .err()
-                    .map(refused);
-            }
-            Action::Mirror => self.failure = song.mirror_selection().err().map(refused),
-            Action::Quantize => self.failure = song.quantize_selection().err().map(refused),
-            Action::ChangeNotes(change) => {
-                self.failure = song.change_selection(*change).err().map(refused);
-            }
-            Action::Pattern {
-                steps,
-                per_beat,
-                lane,
-            } => self.failure = pattern(song, steps, *per_beat, *lane),
-            Action::ResizeNotes(step) => {
-                self.failure = song.resize_notes(*step).err().map(refused);
-            }
-            Action::MoveSelection { ticks, lanes } => {
-                self.failure = song.move_selection(*ticks, *lanes).err().map(refused);
-            }
-            _ => {}
-        }
+        let step = song
+            .document()
+            .document()
+            .ticks_per_beat
+            .note_length(song.snap())
+            .map_or(0, |step| i64::from(u32::from(step)));
+        let ticks = i32::try_from(i64::from(snaps).saturating_mul(step)).unwrap_or(i32::MAX);
+        self.message = song
+            .move_selection(TickOffset::new(i64::from(ticks)), lanes)
+            .err()
+            .map(refused);
     }
 }
 
@@ -156,6 +117,15 @@ mod tests {
     use charter_stepmania::demo;
     use proptest::prelude::*;
     use std::path::Path;
+
+    fn request_clipboard(session: &mut Session, at: Tick) -> crate::Ticket {
+        assert!(session.update(Action::PasteHere(at)).is_none());
+        let requests = session.take_requests();
+        let [crate::Request::ReadClipboard { ticket }] = requests.as_slice() else {
+            panic!("a menu paste must request clipboard text");
+        };
+        *ticket
+    }
 
     #[test]
     fn copying_a_layer_to_another_chart_is_one_undo_step() {
@@ -204,7 +174,7 @@ mod tests {
             per_beat: 4,
             lane: LaneIndex::new(2),
         });
-        assert_eq!(session.failure(), None);
+        assert_eq!(session.message(), None);
         let song = session.song().unwrap();
         let lanes: Vec<(i64, u16)> = song
             .chart()
@@ -248,7 +218,7 @@ mod tests {
             per_beat: 4,
             lane: LaneIndex::new(1),
         });
-        assert_eq!(session.failure(), None);
+        assert_eq!(session.message(), None);
         let song = session.song().unwrap();
         let placed: Vec<_> = song
             .chart()
@@ -291,16 +261,161 @@ mod tests {
     }
 
     #[test]
-    fn delayed_paste_uses_the_requested_tick_without_moving_the_cursor() {
+    fn requested_clipboard_reply_pastes_at_the_captured_target_or_uses_local_copy() {
         let mut session = Session::new(PLUGINS);
         session.install(OpenSong::new(Song::new(demo::song(), PLUGINS), None, None));
         session.update(Action::SelectAll);
         session.update(Action::Copy);
         session.update(Action::ClearSelection);
         let cursor = session.song().unwrap().cursor();
-        session.update(Action::PasteHere(Tick::new(200_000)));
-        session.update(Action::Paste(None));
+        let ticket = request_clipboard(&mut session, Tick::new(200_000));
+        session.answer(Answer::ClipboardRead { ticket, text: None });
         assert_eq!(session.song().unwrap().cursor(), cursor);
+        assert!(
+            session
+                .song()
+                .unwrap()
+                .chart()
+                .unwrap()
+                .objects
+                .iter()
+                .any(|note| note.tick == Tick::new(200_000))
+        );
+    }
+
+    #[test]
+    fn empty_native_clipboard_text_falls_back_to_copied_notes() {
+        let mut session = Session::new(PLUGINS);
+        session.install(OpenSong::new(Song::new(demo::song(), PLUGINS), None, None));
+        session.update(Action::SelectAll);
+        session.update(Action::Copy);
+        let ticket = request_clipboard(&mut session, Tick::new(200_000));
+        session.answer(Answer::ClipboardRead {
+            ticket,
+            text: Some(String::new()),
+        });
+        assert!(
+            session
+                .song()
+                .unwrap()
+                .chart()
+                .unwrap()
+                .objects
+                .iter()
+                .any(|note| note.tick == Tick::new(200_000))
+        );
+    }
+
+    #[test]
+    fn an_ordinary_local_paste_cancels_a_waiting_targeted_paste() {
+        let mut session = Session::new(PLUGINS);
+        session.install(OpenSong::new(Song::new(demo::song(), PLUGINS), None, None));
+        session.update(Action::SelectAll);
+        session.update(Action::Copy);
+        session.update(Action::ClearSelection);
+        let ticket = request_clipboard(&mut session, Tick::new(200_000));
+        session.update(Action::JumpTo(Tick::new(100_000)));
+        session.update(Action::Paste(None));
+        assert!(session.clipboard_ticket().is_none());
+        session.answer(Answer::ClipboardRead { ticket, text: None });
+        assert!(
+            session
+                .song()
+                .unwrap()
+                .chart()
+                .unwrap()
+                .objects
+                .iter()
+                .any(|note| note.tick == Tick::new(100_000))
+        );
+        assert!(
+            !session
+                .song()
+                .unwrap()
+                .chart()
+                .unwrap()
+                .objects
+                .iter()
+                .any(|note| note.tick == Tick::new(200_000))
+        );
+    }
+
+    #[test]
+    fn manual_paste_supersedes_proactive_read_and_ignores_its_late_reply() {
+        let mut session = Session::new(PLUGINS);
+        session.install(OpenSong::new(Song::new(demo::song(), PLUGINS), None, None));
+        session.update(Action::SelectAll);
+        session.update(Action::Copy);
+        let text = session.take_clipboard_text().unwrap();
+        let ticket = request_clipboard(&mut session, Tick::new(200_000));
+        session.update(Action::JumpTo(Tick::new(100_000)));
+        session.update(Action::Paste(Some(text)));
+        assert!(
+            session
+                .song()
+                .unwrap()
+                .chart()
+                .unwrap()
+                .objects
+                .iter()
+                .any(|note| note.tick == Tick::new(100_000))
+        );
+        session.answer(Answer::ClipboardRead { ticket, text: None });
+        assert!(
+            !session
+                .song()
+                .unwrap()
+                .chart()
+                .unwrap()
+                .objects
+                .iter()
+                .any(|note| note.tick == Tick::new(200_000))
+        );
+    }
+
+    #[test]
+    fn a_paste_reply_for_a_replaced_song_does_not_edit_its_successor() {
+        let mut session = Session::new(PLUGINS);
+        session.install(OpenSong::new(Song::new(demo::song(), PLUGINS), None, None));
+        session.update(Action::SelectAll);
+        session.update(Action::Copy);
+        let ticket = request_clipboard(&mut session, Tick::new(200_000));
+        session.install(OpenSong::new(Song::new(demo::song(), PLUGINS), None, None));
+        let before = session.song().unwrap().chart().unwrap().objects.len();
+        session.answer(Answer::ClipboardRead { ticket, text: None });
+        assert_eq!(
+            session.song().unwrap().chart().unwrap().objects.len(),
+            before
+        );
+    }
+
+    #[test]
+    fn replaced_clipboard_request_cannot_complete_a_new_target_in_the_same_song() {
+        let mut session = Session::new(PLUGINS);
+        session.install(OpenSong::new(Song::new(demo::song(), PLUGINS), None, None));
+        session.update(Action::SelectAll);
+        session.update(Action::Copy);
+        let old = request_clipboard(&mut session, Tick::new(100_000));
+        let current = request_clipboard(&mut session, Tick::new(200_000));
+        assert_ne!(old, current);
+        session.answer(Answer::ClipboardRead {
+            ticket: old,
+            text: None,
+        });
+        assert!(
+            !session
+                .song()
+                .unwrap()
+                .chart()
+                .unwrap()
+                .objects
+                .iter()
+                .any(|note| note.tick == Tick::new(200_000))
+        );
+        session.answer(Answer::ClipboardRead {
+            ticket: current,
+            text: None,
+        });
         assert!(
             session
                 .song()
@@ -330,7 +445,7 @@ mod tests {
             before
         );
         assert_eq!(
-            session.failure(),
+            session.message(),
             Some("The clipboard holds no notes: copy some first (Ctrl+C).")
         );
     }

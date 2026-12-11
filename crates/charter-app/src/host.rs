@@ -6,6 +6,7 @@ use charter_core::{FileName, SongResource};
 use charter_session::{Action, Answer, Request, Saved, Session, Ticket};
 use charter_ui::Window;
 
+use crate::audio_preparation::AudioPreparation;
 use crate::disk::Disk;
 use crate::ffmpeg::{self, Ffmpeg};
 use crate::finder::Finder;
@@ -28,8 +29,12 @@ pub(crate) struct Host<D: Disk> {
 pub(crate) struct Service<D: Disk> {
     /// Where the autosave is kept, when the user's data folder is known.
     pub(crate) recovery: Recovery,
-    /// Audio playback and loading for the open song.
+    /// Audio playback for the open song.
     pub(crate) player: Player,
+    /// The current decoding and analysis activity.
+    pub(crate) audio: AudioPreparation,
+    /// One tagged native clipboard read for a menu paste.
+    pub(crate) clipboard: ClipboardActivity,
     /// Finds timing from the audio, and downloads the beat tracker it needs.
     pub(crate) finder: Finder,
     /// `FFmpeg` checked for the settings page and audio export.
@@ -37,11 +42,285 @@ pub(crate) struct Service<D: Disk> {
     /// File operations, replaceable with in-memory storage in tests.
     pub(crate) disk: D,
     /// One owned export job; saves still run synchronously to preserve their revision ordering.
-    pub(crate) export: Option<(Ticket, PathBuf, std::sync::mpsc::Receiver<ExportResult>)>,
+    pub(crate) export: ExportActivity,
 }
 
 /// Export result with the path and reason if an output failed.
 type ExportResult = Result<(), (PathBuf, String)>;
+
+/// One pending native clipboard read for a menu paste and the window backing its display.
+#[derive(Default)]
+pub(crate) struct ClipboardActivity {
+    /// Root window whose display connection remains alive while a worker reads.
+    window: Option<std::sync::Arc<egui_winit::winit::window::Window>>,
+    /// Native read in progress, if any.
+    phase: ClipboardPhase,
+}
+
+/// Whether one tagged native clipboard read is still pending.
+#[derive(Default)]
+enum ClipboardPhase {
+    /// There is no clipboard read pending.
+    #[default]
+    Idle,
+    /// A worker is reading clipboard text for this paste request.
+    Reading {
+        /// Identity of the session's paste target.
+        ticket: Ticket,
+        /// Native clipboard result, or none if it was unavailable.
+        receive: std::sync::mpsc::Receiver<Option<String>>,
+    },
+    /// Old native read is still running; only the latest replacement is wanted.
+    Stopping {
+        /// Previous worker's result stream, retained until its sender exits.
+        receive: std::sync::mpsc::Receiver<Option<String>>,
+        /// Most recent replacement, if one is still wanted.
+        next: Option<Ticket>,
+    },
+    /// No native display is available; reply with local-copy fallback on the next poll.
+    Unavailable {
+        /// Paste request to answer.
+        ticket: Ticket,
+    },
+}
+
+impl ClipboardActivity {
+    /// Retain the native display for Wayland clipboard access on the worker.
+    pub(crate) const fn new(
+        window: Option<std::sync::Arc<egui_winit::winit::window::Window>>,
+    ) -> Self {
+        Self {
+            window,
+            phase: ClipboardPhase::Idle,
+        }
+    }
+
+    /// Coalesce replacement requests while the old native getter is still running.
+    fn start(&mut self, ticket: Ticket) {
+        let previous = std::mem::take(&mut self.phase);
+        match previous {
+            ClipboardPhase::Idle | ClipboardPhase::Unavailable { .. } => self.launch(ticket),
+            ClipboardPhase::Reading { receive, .. } | ClipboardPhase::Stopping { receive, .. } => {
+                self.phase = ClipboardPhase::Stopping {
+                    receive,
+                    next: Some(ticket),
+                };
+            }
+        }
+    }
+
+    /// Begin the native read only when there is a real display and no older worker.
+    fn launch(&mut self, ticket: Ticket) {
+        let Some(window) = self.window.clone() else {
+            self.phase = ClipboardPhase::Unavailable { ticket };
+            return;
+        };
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(send.send(native_clipboard_text(&window)));
+        });
+        self.phase = ClipboardPhase::Reading { ticket, receive };
+    }
+
+    /// Whether a native read is still pending.
+    pub(crate) const fn is_running(&self) -> bool {
+        matches!(
+            self.phase,
+            ClipboardPhase::Reading { .. }
+                | ClipboardPhase::Stopping { .. }
+                | ClipboardPhase::Unavailable { .. }
+        )
+    }
+
+    /// Identity of the pending read, if any.
+    pub(crate) const fn ticket(&self) -> Option<Ticket> {
+        match &self.phase {
+            ClipboardPhase::Idle => None,
+            ClipboardPhase::Reading { ticket, .. } | ClipboardPhase::Unavailable { ticket } => {
+                Some(*ticket)
+            }
+            ClipboardPhase::Stopping { next, .. } => *next,
+        }
+    }
+
+    /// Forget the logical request but keep the receiver until its native getter exits.
+    pub(crate) fn cancel(&mut self) {
+        let previous = std::mem::take(&mut self.phase);
+        self.phase = match previous {
+            ClipboardPhase::Reading { receive, .. } | ClipboardPhase::Stopping { receive, .. } => {
+                ClipboardPhase::Stopping {
+                    receive,
+                    next: None,
+                }
+            }
+            ClipboardPhase::Idle | ClipboardPhase::Unavailable { .. } => ClipboardPhase::Idle,
+        };
+    }
+
+    /// Poll the worker for a tagged answer without blocking the window.
+    pub(crate) fn poll(&mut self, answers: &mut Vec<Answer>) -> bool {
+        let phase = std::mem::take(&mut self.phase);
+        match phase {
+            ClipboardPhase::Idle => false,
+            ClipboardPhase::Unavailable { ticket } => {
+                answers.push(Answer::ClipboardRead { ticket, text: None });
+                false
+            }
+            ClipboardPhase::Reading { ticket, receive } => match receive.try_recv() {
+                Ok(text) => {
+                    answers.push(Answer::ClipboardRead {
+                        ticket,
+                        text: text.filter(|text| !text.is_empty()),
+                    });
+                    false
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.phase = ClipboardPhase::Reading { ticket, receive };
+                    true
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    answers.push(Answer::ClipboardRead { ticket, text: None });
+                    answers.push(Answer::Failed {
+                        why: "clipboard worker stopped before reading text".to_owned(),
+                    });
+                    false
+                }
+            },
+            ClipboardPhase::Stopping { receive, next } => match receive.try_recv() {
+                Ok(_) | Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.phase = ClipboardPhase::Stopping { receive, next };
+                    true
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    if let Some(ticket) = next {
+                        self.launch(ticket);
+                    }
+                    self.is_running()
+                }
+            },
+        }
+    }
+}
+
+/// Read text on the worker from a live window's display, or permit local-copy fallback.
+fn native_clipboard_text(window: &egui_winit::winit::window::Window) -> Option<String> {
+    use egui_winit::winit::raw_window_handle::HasDisplayHandle as _;
+
+    let display = window.display_handle().ok()?.as_raw();
+    egui_winit::clipboard::Clipboard::new(Some(display)).get()
+}
+
+/// Files to publish for a single export, with the main file published last.
+struct ExportPlan {
+    /// Session generation to answer.
+    ticket: Ticket,
+    /// Main destination.
+    path: PathBuf,
+    /// Main exported bytes.
+    bytes: Vec<u8>,
+    /// Companion files and their bytes.
+    beside: Vec<(PathBuf, Vec<u8>)>,
+    /// Audio and artwork resources to transfer.
+    resources: Vec<(PathBuf, PathBuf, SongResource)>,
+}
+
+/// One native export, including its identity and completion receiver.
+#[derive(Default)]
+pub(crate) enum ExportActivity {
+    /// There is no export in progress.
+    #[default]
+    Idle,
+    /// Files are being published by the owned worker.
+    Writing {
+        /// Identity of the session's export request.
+        ticket: Ticket,
+        /// Main destination, which is published after all companions.
+        path: PathBuf,
+        /// One completion or a disconnected worker.
+        receive: std::sync::mpsc::Receiver<ExportResult>,
+    },
+}
+
+impl ExportActivity {
+    /// Start an owned export worker when available; otherwise publish synchronously.
+    fn start(
+        &mut self,
+        plan: ExportPlan,
+        disk: &impl Disk,
+        ffmpeg: Option<&Path>,
+        answers: &mut Vec<Answer>,
+    ) {
+        let ExportPlan {
+            ticket,
+            path,
+            bytes,
+            beside,
+            resources,
+        } = plan;
+        if self.is_running() {
+            answers.push(Answer::ExportFailed {
+                ticket,
+                path,
+                why: "another export is still running".to_owned(),
+            });
+            return;
+        }
+        if let Some(worker) = disk.export_worker() {
+            let (send, receive) = std::sync::mpsc::channel();
+            let job_path = path.clone();
+            let ffmpeg = ffmpeg.map(Path::to_path_buf);
+            std::thread::spawn(move || {
+                let result = write_export(
+                    &*worker,
+                    ffmpeg.as_deref(),
+                    &path,
+                    &bytes,
+                    &beside,
+                    &resources,
+                );
+                drop(send.send(result));
+            });
+            *self = Self::Writing {
+                ticket,
+                path: job_path,
+                receive,
+            };
+        } else {
+            let result = write_export(disk, ffmpeg, &path, &bytes, &beside, &resources);
+            finish_export(ticket, path, result, answers);
+        }
+    }
+
+    /// Whether a worker's export is still pending.
+    pub(crate) const fn is_running(&self) -> bool {
+        matches!(self, Self::Writing { .. })
+    }
+
+    /// Advance the active export and deliver its result, retaining an unfinished worker.
+    pub(crate) fn poll(&mut self, answers: &mut Vec<Answer>) -> bool {
+        let Self::Writing {
+            ticket,
+            path,
+            receive,
+        } = self
+        else {
+            return false;
+        };
+        let result = match receive.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return true,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err((
+                path.clone(),
+                "the export worker stopped before publishing its result; some files may have been replaced".to_owned(),
+            )),
+        };
+        let requested = *ticket;
+        let path = path.clone();
+        *self = Self::Idle;
+        finish_export(requested, path, result, answers);
+        false
+    }
+}
 
 /// The audio files charter plays.
 const AUDIO: [&str; 7] = ["ogg", "mp3", "wav", "flac", "aac", "m4a", "mp4"];
@@ -57,19 +336,30 @@ const ARTWORK: [&str; 10] = [
     reason = "eframe's defaults for saving, clearing, exiting and input are what charter wants"
 )]
 impl<D: Disk + 'static> eframe::App for Host<D> {
+    #[expect(
+        clippy::iter_with_drain,
+        reason = "native polling phases reuse the answer buffer and its allocation"
+    )]
     fn ui(&mut self, ui: &mut eframe::egui::Ui, _frame: &mut eframe::Frame) {
         self.session.update(Action::CheckAudio);
         self.reconcile_jobs();
         self.handle_requests();
+        if self.service.clipboard.is_running() {
+            ui.ctx().request_repaint();
+        }
         let mut answers = Vec::new();
-        if self.service.player.update(&mut answers)
+        if self
+            .service
+            .audio
+            .update(&mut self.service.player, &mut answers)
+            | self.service.player.update(&mut answers)
             | self.service.finder.update(&mut answers)
             | self.service.ffmpeg.update(&mut answers)
-            | self.service.update_export(&mut answers)
+            | self.service.export.poll(&mut answers)
         {
             ui.ctx().request_repaint();
         }
-        self.dispatch_answers(std::mem::take(&mut answers));
+        self.dispatch_answers(answers.drain(..));
         if self
             .service
             .ffmpeg
@@ -77,9 +367,14 @@ impl<D: Disk + 'static> eframe::App for Host<D> {
         {
             ui.ctx().request_repaint();
         }
-        self.dispatch_answers(std::mem::take(&mut answers));
+        self.dispatch_answers(answers.drain(..));
         self.window.ui(ui, &mut self.session);
         self.reconcile_jobs();
+        // Handle manual paste input before a completed menu read, so it can cancel that read.
+        if self.service.clipboard.poll(&mut answers) {
+            ui.ctx().request_repaint();
+        }
+        self.dispatch_answers(answers.drain(..));
         if self
             .service
             .ffmpeg
@@ -87,8 +382,11 @@ impl<D: Disk + 'static> eframe::App for Host<D> {
         {
             ui.ctx().request_repaint();
         }
-        self.dispatch_answers(std::mem::take(&mut answers));
+        self.dispatch_answers(answers.drain(..));
         self.handle_requests();
+        if self.service.clipboard.is_running() {
+            ui.ctx().request_repaint();
+        }
         if self.session.recovery().is_some() {
             let now = ui.ctx().input(|input| input.time);
             let stamp_at = std::time::SystemTime::now()
@@ -122,6 +420,16 @@ pub(crate) fn save_settings(session: &Session, storage: &mut dyn eframe::Storage
 impl<D: Disk> Host<D> {
     /// Drop receivers whose jobs are no longer wanted by the session.
     fn reconcile_jobs(&mut self) {
+        if self.service.clipboard.ticket().is_some()
+            && self.service.clipboard.ticket() != self.session.clipboard_ticket()
+        {
+            self.service.clipboard.cancel();
+        }
+        if self.service.audio.ticket().is_some()
+            && self.service.audio.ticket() != self.session.audio_ticket()
+        {
+            self.service.audio.cancel();
+        }
         if self.service.finder.ticket().is_some()
             && self.service.finder.ticket() != self.session.timing_ticket()
         {
@@ -135,7 +443,7 @@ impl<D: Disk> Host<D> {
     }
 
     /// Deliver fully formed answers from native services through the model and view.
-    pub(crate) fn dispatch_answers(&mut self, answers: Vec<Answer>) {
+    pub(crate) fn dispatch_answers(&mut self, answers: impl IntoIterator<Item = Answer>) {
         for answer in answers {
             self.window.answer(&mut self.session, answer);
         }
@@ -165,6 +473,7 @@ impl<D: Disk> Service<D> {
     )]
     pub(crate) fn serve(&mut self, session: &Session, request: Request, answers: &mut Vec<Answer>) {
         match request {
+            Request::ReadClipboard { ticket } => self.clipboard.start(ticket),
             Request::SaveAs { name, bytes } => {
                 let name = name.strip_suffix(".json").unwrap_or(&name);
                 match song_dialog().set_file_name(name).save_file() {
@@ -246,12 +555,14 @@ impl<D: Disk> Service<D> {
                 if self.finder.ticket() != Some(ticket) {
                     self.finder.cancel();
                 }
-                let audio_file = session.opened().and_then(|open| open.editing.audio_file());
+                let audio_file = session.audio_file();
                 let onsets = session
                     .analysis()
                     .onsets(audio_file.as_deref())
                     .map(<[_]>::to_vec);
-                let decoded = self.player.decoded_for(&file, session.audio_ticket());
+                let decoded = self
+                    .audio
+                    .decoded_for(&self.player, &file, session.audio_ticket());
                 self.finder.find(
                     ticket,
                     file,
@@ -269,7 +580,9 @@ impl<D: Disk> Service<D> {
             }
             Request::FindTimingOnCpu { ticket } => self.finder.find_on_cpu(ticket, answers),
             Request::LoadAudio { ticket, file } => {
-                self.player.replace_audio(ticket, file, session, answers);
+                self.player.clear(answers);
+                let project = session.opened().and_then(|open| open.editing.song_folder());
+                self.audio.start(ticket, file, project.as_deref());
             }
             playback @ (Request::Play { .. }
             | Request::Preview { .. }
@@ -284,7 +597,18 @@ impl<D: Disk> Service<D> {
                 bytes,
                 beside,
                 resources,
-            } => self.start_export(ticket, path, bytes, beside, resources, answers),
+            } => self.export.start(
+                ExportPlan {
+                    ticket,
+                    path,
+                    bytes,
+                    beside,
+                    resources,
+                },
+                &self.disk,
+                self.ffmpeg.binary(),
+                answers,
+            ),
             Request::CopyAudio { from, to } => {
                 let transfer = disk::Transfer {
                     from: &from,
@@ -334,72 +658,6 @@ impl<D: Disk> Service<D> {
                 }
             }
         }
-    }
-
-    /// Move the entire export plan to a worker when the disk has an owned worker handle.
-    fn start_export(
-        &mut self,
-        ticket: Ticket,
-        path: PathBuf,
-        bytes: Vec<u8>,
-        beside: Vec<(PathBuf, Vec<u8>)>,
-        resources: Vec<(PathBuf, PathBuf, SongResource)>,
-        answers: &mut Vec<Answer>,
-    ) {
-        if self.export.is_some() {
-            return answers.push(Answer::ExportFailed {
-                ticket,
-                path,
-                why: "another export is still running".to_owned(),
-            });
-        }
-        let ffmpeg = self.ffmpeg.binary.clone();
-        if let Some(disk) = self.disk.export_worker() {
-            let (send, receive) = std::sync::mpsc::channel();
-            let job_path = path.clone();
-            std::thread::spawn(move || {
-                let result = write_export(
-                    &*disk,
-                    ffmpeg.as_deref(),
-                    &path,
-                    &bytes,
-                    &beside,
-                    &resources,
-                );
-                drop(send.send(result));
-            });
-            self.export = Some((ticket, job_path, receive));
-        } else {
-            let result = write_export(
-                &self.disk,
-                ffmpeg.as_deref(),
-                &path,
-                &bytes,
-                &beside,
-                &resources,
-            );
-            finish_export(ticket, path, result, answers);
-        }
-    }
-
-    /// Deliver worker completion and keep polling while it is active.
-    pub(crate) fn update_export(&mut self, answers: &mut Vec<Answer>) -> bool {
-        let Some((ticket, path, receive)) = &self.export else {
-            return false;
-        };
-        let result = match receive.try_recv() {
-            Ok(result) => result,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return true,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err((
-                path.clone(),
-                "the export worker stopped before publishing its result; some files may have been replaced".to_owned(),
-            )),
-        };
-        let requested = *ticket;
-        let path = path.clone();
-        self.export = None;
-        finish_export(requested, path, result, answers);
-        false
     }
 
     /// Read the song at `path`, or report the read failure.
@@ -797,4 +1055,249 @@ fn filtered(dialog: rfd::FileDialog, formats: &[(String, Vec<String>)]) -> rfd::
     formats.iter().fold(dialog, |dialog, (name, extensions)| {
         dialog.add_filter(name, extensions)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drained_answer_batches_reach_the_model_in_order() {
+        let fixture = crate::test_support::host(disk::memory::Memory::default());
+        let mut host = Host {
+            session: fixture.session,
+            service: fixture.service,
+            window: Window::new(),
+        };
+        let mut answers = vec![
+            Answer::Failed {
+                why: "first".into(),
+            },
+            Answer::Failed {
+                why: "second".into(),
+            },
+        ];
+        #[expect(
+            clippy::iter_with_drain,
+            reason = "the first delivery keeps the buffer for the next batch"
+        )]
+        host.dispatch_answers(answers.drain(..));
+        assert_eq!(host.session.message(), Some("second"));
+        answers.push(Answer::Failed {
+            why: "later".into(),
+        });
+        host.dispatch_answers(answers);
+        assert_eq!(host.session.message(), Some("later"));
+    }
+
+    fn three_tickets() -> [Ticket; 3] {
+        let mut session = Session::default();
+        std::array::from_fn(|_| {
+            session.update(Action::InstallFfmpeg);
+            let requests = session.take_requests();
+            let [Request::InstallFfmpeg { ticket }] = requests.as_slice() else {
+                panic!("expected an installer request");
+            };
+            let current = *ticket;
+            session.answer(Answer::Ffmpeg {
+                ticket: current,
+                result: charter_session::FfmpegJob::Failed {
+                    why: "offline".to_owned(),
+                },
+            });
+            current
+        })
+    }
+
+    #[test]
+    fn a_completed_clipboard_read_delivers_text_to_only_its_request() {
+        let ticket = crate::test_support::ticket();
+        let (send, receive) = std::sync::mpsc::channel();
+        send.send(Some("clipboard notes".to_owned())).unwrap();
+        let mut activity = ClipboardActivity {
+            window: None,
+            phase: ClipboardPhase::Reading { ticket, receive },
+        };
+        let mut answers = Vec::new();
+        assert!(!activity.poll(&mut answers));
+        assert!(matches!(activity.phase, ClipboardPhase::Idle));
+        assert!(matches!(answers.as_slice(), [Answer::ClipboardRead {
+            ticket: got, text: Some(text)
+        }] if *got == ticket && text == "clipboard notes"));
+    }
+
+    #[test]
+    fn a_disconnected_clipboard_worker_reports_failure_after_local_fallback() {
+        let ticket = crate::test_support::ticket();
+        let (send, receive) = std::sync::mpsc::channel();
+        drop(send);
+        let mut activity = ClipboardActivity {
+            window: None,
+            phase: ClipboardPhase::Reading { ticket, receive },
+        };
+        let mut answers = Vec::new();
+        assert!(!activity.poll(&mut answers));
+        assert!(!activity.poll(&mut answers));
+        assert!(matches!(
+            answers.as_slice(),
+            [
+                Answer::ClipboardRead { ticket: got, text: None },
+                Answer::Failed { why },
+            ] if *got == ticket && why.contains("clipboard worker stopped")
+        ));
+    }
+
+    #[test]
+    fn an_empty_native_clipboard_uses_the_local_copy() {
+        let ticket = crate::test_support::ticket();
+        let (send, receive) = std::sync::mpsc::channel();
+        send.send(Some(String::new())).unwrap();
+        let mut activity = ClipboardActivity {
+            window: None,
+            phase: ClipboardPhase::Reading { ticket, receive },
+        };
+        let mut answers = Vec::new();
+        assert!(!activity.poll(&mut answers));
+        assert!(matches!(
+            answers.as_slice(),
+            [Answer::ClipboardRead {
+                ticket: got,
+                text: None,
+            }] if *got == ticket
+        ));
+    }
+
+    #[test]
+    fn a_pending_clipboard_read_keeps_its_identity_until_result_arrives() {
+        let ticket = crate::test_support::ticket();
+        let (send, receive) = std::sync::mpsc::channel();
+        let mut activity = ClipboardActivity {
+            window: None,
+            phase: ClipboardPhase::Reading { ticket, receive },
+        };
+        let mut answers = Vec::new();
+        assert!(activity.poll(&mut answers));
+        assert!(answers.is_empty());
+        send.send(Some("notes".to_owned())).unwrap();
+        assert!(!activity.poll(&mut answers));
+        assert!(matches!(answers.as_slice(), [Answer::ClipboardRead {
+            ticket: got, text: Some(text)
+        }] if *got == ticket && text == "notes"));
+    }
+
+    #[test]
+    fn cancelling_a_native_read_waits_for_the_worker_and_discards_its_result() {
+        let ticket = crate::test_support::ticket();
+        let (send, receive) = std::sync::mpsc::channel();
+        let mut activity = ClipboardActivity {
+            window: None,
+            phase: ClipboardPhase::Reading { ticket, receive },
+        };
+        assert_eq!(activity.ticket(), Some(ticket));
+        activity.cancel();
+        assert!(
+            activity.is_running(),
+            "the old worker still owns its receiver"
+        );
+        assert_eq!(activity.ticket(), None);
+        send.send(Some("stale".to_owned())).unwrap();
+        let mut answers = Vec::new();
+        assert!(activity.poll(&mut answers), "the sender has not exited yet");
+        drop(send);
+        assert!(!activity.poll(&mut answers));
+        assert!(answers.is_empty());
+        assert!(!activity.is_running());
+    }
+
+    #[test]
+    fn a_replacement_waits_for_the_old_native_worker_to_exit() {
+        let next = crate::test_support::ticket();
+        let (send, receive) = std::sync::mpsc::channel();
+        let mut activity = ClipboardActivity {
+            window: None,
+            phase: ClipboardPhase::Stopping {
+                receive,
+                next: Some(next),
+            },
+        };
+        let mut answers = Vec::new();
+        assert_eq!(activity.ticket(), Some(next));
+        send.send(Some("stale".to_owned())).unwrap();
+        assert!(activity.poll(&mut answers));
+        assert!(answers.is_empty());
+        drop(send);
+        assert!(
+            activity.poll(&mut answers),
+            "replacement is now ready to answer"
+        );
+        assert!(answers.is_empty());
+        assert!(!activity.poll(&mut answers));
+        assert!(matches!(answers.as_slice(), [Answer::ClipboardRead {
+            ticket: got, text: None,
+        }] if *got == next));
+    }
+
+    #[test]
+    fn repeated_replacements_coalesce_to_the_latest_ticket_without_starting_another_worker() {
+        let [old, replaced, latest] = three_tickets();
+        let (send, receive) = std::sync::mpsc::channel();
+        let mut activity = ClipboardActivity {
+            window: None,
+            phase: ClipboardPhase::Reading {
+                ticket: old,
+                receive,
+            },
+        };
+        activity.start(replaced);
+        activity.start(latest);
+        assert_eq!(activity.ticket(), Some(latest));
+        send.send(Some("old clipboard".to_owned())).unwrap();
+        let mut answers = Vec::new();
+        assert!(activity.poll(&mut answers));
+        assert!(answers.is_empty());
+        drop(send);
+        assert!(activity.poll(&mut answers));
+        assert!(!activity.poll(&mut answers));
+        assert!(matches!(answers.as_slice(), [Answer::ClipboardRead {
+            ticket: got, text: None,
+        }] if *got == latest));
+    }
+
+    #[test]
+    fn a_headless_clipboard_uses_local_copy_without_spawning_a_native_worker() {
+        let ticket = crate::test_support::ticket();
+        let mut activity = ClipboardActivity::default();
+        activity.start(ticket);
+        assert!(matches!(activity.phase, ClipboardPhase::Unavailable { .. }));
+        let mut answers = Vec::new();
+        assert!(!activity.poll(&mut answers));
+        assert!(matches!(
+            answers.as_slice(),
+            [Answer::ClipboardRead {
+                ticket: got,
+                text: None,
+            }] if *got == ticket
+        ));
+    }
+
+    #[test]
+    fn a_disconnected_export_worker_reports_failure_and_releases_the_slot() {
+        let (send, receive) = std::sync::mpsc::channel();
+        drop(send);
+        let ticket = crate::test_support::ticket();
+        let mut export = ExportActivity::Writing {
+            ticket,
+            path: "/out/notes.mid".into(),
+            receive,
+        };
+        let mut answers = Vec::new();
+        assert!(!export.poll(&mut answers));
+        assert!(matches!(export, ExportActivity::Idle));
+        assert!(matches!(
+            answers.as_slice(),
+            [Answer::ExportFailed { ticket: failed, path, why }]
+                if *failed == ticket && path == Path::new("/out/notes.mid")
+                    && why.contains("worker stopped")
+        ));
+    }
 }

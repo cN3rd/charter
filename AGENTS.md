@@ -69,6 +69,13 @@ floats, and one proof mixing division, multiplication and rounding never finishe
   downstream code handles a possibly-malformed `Chart`, and no parser panics on hostile input.
 - Make illegal states unrepresentable (enums over bool pairs, `NonZero*`) before adding runtime
   checks.
+- **An activity owns its lifecycle**: identity, phase-specific data, completion and cancellation.
+  Use payload-bearing enums for exclusive phases and explicit activity owners for concurrent
+  work. The parent coordinates those owners through their interfaces, including prompt priority
+  and keyboard ownership; lifecycle tests cover cancellation, late answers and coexistence.
+- Keep presence-only state in `Option<T>`. Add state-machine tooling only when it removes
+  demonstrated orchestration; uniform wrappers, nullable payload initialization and parallel
+  phase/payload fields are not simplifications.
 - Undo/redo and multi-select are where borrow-checker pressure shows. Redesign ownership before
   reaching for `Rc<RefCell<_>>`.
 - Mark deliberate simplifications with a `ponytail:` comment naming the ceiling and the upgrade
@@ -79,9 +86,9 @@ floats, and one proof mixing division, multiplication and rounding never finishe
 | Path | Role |
 |---|---|
 | `crates/charter-core` | the chart format: data model, JSON I/O, validation, tick↔time, identifiers, grid, sections; `RulesetPlugin`, the surface plugins implement |
-| `crates/charter-editor` | editing a song without drawing it: cursor, snaps, plugin-checked note edits and playback placement, selection, undo, playback modes, speed and file identity decisions, automatic timing search state, unsaved-change file flow, recent-file decisions, import/export format choices and plans, song-file and artwork-byte/history bookkeeping and autosave format, demo song. `song/` is one file per concern |
+| `crates/charter-editor` | editing a song without drawing it: cursor, snaps, plugin-checked note edits and playback placement, selection, undo, playback modes, speed and file identity decisions, automatic timing search state, unsaved-change file flow, recent-file decisions, import/export format choices and plans, song-file and artwork-byte/history bookkeeping and autosave format. `song/` is one file per concern |
 | `crates/charter-audio` | DSP and audio results: decode via `symphonia-wrap`, waveform peaks, onsets, spectrum, resampling, tags, metronome clicks, per-file analysis and loading status. No device |
-| `crates/charter-session` | the model: a headless `Session` holding the open song, file flows, playback, analysis, timing search, artwork, clipboard, settings and pending host requests. It changes only through `update(Action)` and `answer(Answer)`, which return a typed `Outcome` for the view. No egui |
+| `crates/charter-session` | the model: a headless `Session` holding the open song, file flows, playback, analysis, timing search, artwork, clipboard, settings and pending host requests. `update(Action)` and `answer(Answer)` apply commands and return a typed `Outcome` for the view; request draining flushes staged work and recovery planning advances deadlines without exposing mutable song access. No egui |
 | `crates/charter-autotiming` | DSP: tempo map from beats and onsets, as constant-tempo sections; back end of automatic timing, fed by any tracker |
 | `crates/charter-beatthis-burn` | DSP: beats and downbeats via the Beat This! network in burn on CPU |
 | `crates/charter-mapperatorinator-burn` | DSP: osu! timing points via a port of Mapperatorinator's super timing, the V32 model in burn on wgpu, or flex on CPU; nothing past it depends on burn |

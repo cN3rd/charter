@@ -142,16 +142,33 @@ mod tests {
         harness
             .state_mut()
             .apply(Action::PasteHere(Tick::new(3840)));
-        harness.event(egui::Event::Paste(text));
+        let Request::ReadClipboard {
+            ticket: first_ticket,
+        } = request(&mut harness)
+        else {
+            panic!("expected clipboard read");
+        };
+        harness.state_mut().answer(Answer::ClipboardRead {
+            ticket: first_ticket,
+            text: Some(text),
+        });
         harness.run();
         assert_eq!(note_count(&harness), 5, "the clipboard's one note");
         assert_eq!(lanes_at(&harness, 3840), [0]);
         harness
             .state_mut()
             .apply(Action::PasteHere(Tick::new(7680)));
-        for _ in 0..5 {
-            harness.step();
-        }
+        let Request::ReadClipboard {
+            ticket: fallback_ticket,
+        } = request(&mut harness)
+        else {
+            panic!("expected clipboard read");
+        };
+        harness.state_mut().answer(Answer::ClipboardRead {
+            ticket: fallback_ticket,
+            text: None,
+        });
+        harness.run();
         assert_eq!(note_count(&harness), 9, "no text, so the last copy");
         assert_eq!(lanes_at(&harness, 7680), [0]);
     }
@@ -348,7 +365,7 @@ mod tests {
         );
     }
     #[test]
-    fn a_clipboard_reply_cancels_the_wait_for_the_last_copied_notes() {
+    fn a_duplicate_clipboard_answer_does_not_paste_twice() {
         let mut harness = editable_four_taps();
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         harness.event(egui::Event::Copy);
@@ -367,14 +384,136 @@ mod tests {
         harness
             .state_mut()
             .apply(Action::PasteHere(Tick::new(3840)));
-        harness.step();
-        harness.event(egui::Event::Paste(serde_json::to_string(&clipped).unwrap()));
+        let Request::ReadClipboard { ticket } = request(&mut harness) else {
+            panic!("expected clipboard read");
+        };
+        let reply = Answer::ClipboardRead {
+            ticket,
+            text: Some(serde_json::to_string(&clipped).unwrap()),
+        };
+        harness.state_mut().answer(reply);
         harness.run();
-        for _ in 0..PASTE_WAIT {
-            harness.step();
-        }
+        harness
+            .state_mut()
+            .answer(Answer::ClipboardRead { ticket, text: None });
+        harness.run();
         assert_eq!(note_count(&harness), 5);
         assert_eq!(lanes_at(&harness, 3840), [0]);
-        assert_eq!(harness.state().open.as_ref().unwrap().pasting, None);
+    }
+
+    #[test]
+    fn a_manual_paste_after_reopening_is_not_suppressed_by_old_request() {
+        let mut harness = editable_four_taps();
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.event(egui::Event::Copy);
+        harness.run();
+        let text = serde_json::to_string(&Clipped {
+            charter_notes: harness.state().session.clipboard().clip.clone(),
+        })
+        .unwrap();
+        harness
+            .state_mut()
+            .apply(Action::PasteHere(Tick::new(3840)));
+        let Request::ReadClipboard { ticket } = request(&mut harness) else {
+            panic!("expected clipboard read");
+        };
+        harness.state_mut().apply(Action::OpenDemo);
+        harness.state_mut().apply(Action::AnswerSaveChanges(
+            charter_editor::file_flow::SaveDecision::DontSave,
+        ));
+        let before = note_count(&harness);
+        harness.event(egui::Event::Paste(text));
+        harness.run();
+        assert_eq!(note_count(&harness), before + 4);
+        harness
+            .state_mut()
+            .answer(Answer::ClipboardRead { ticket, text: None });
+        harness.run();
+        assert_eq!(note_count(&harness), before + 4, "the old answer is stale");
+    }
+
+    #[test]
+    fn a_manual_paste_supersedes_a_pending_native_read() {
+        let mut harness = editable_four_taps();
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.event(egui::Event::Copy);
+        harness.run();
+        let text = serde_json::to_string(&Clipped {
+            charter_notes: harness
+                .state()
+                .session
+                .clipboard()
+                .clip
+                .iter()
+                .take(1)
+                .cloned()
+                .collect(),
+        })
+        .unwrap();
+        harness.key_press(egui::Key::PageDown);
+        harness.run();
+        harness
+            .state_mut()
+            .apply(Action::PasteHere(Tick::new(7680)));
+        let Request::ReadClipboard { ticket } = request(&mut harness) else {
+            panic!("expected clipboard read");
+        };
+        harness.event(egui::Event::Paste(text));
+        harness.run();
+        assert_eq!(note_count(&harness), 5);
+        harness
+            .state_mut()
+            .answer(Answer::ClipboardRead { ticket, text: None });
+        harness.run();
+        assert_eq!(
+            note_count(&harness),
+            5,
+            "old native reply cannot paste again"
+        );
+    }
+
+    #[test]
+    fn a_replaced_request_does_not_accept_the_old_reply_at_its_new_target() {
+        let mut harness = editable_four_taps();
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.event(egui::Event::Copy);
+        harness.run();
+        let text = serde_json::to_string(&Clipped {
+            charter_notes: harness
+                .state()
+                .session
+                .clipboard()
+                .clip
+                .iter()
+                .take(1)
+                .cloned()
+                .collect(),
+        })
+        .unwrap();
+        harness
+            .state_mut()
+            .apply(Action::PasteHere(Tick::new(3840)));
+        let Request::ReadClipboard { ticket: old } = request(&mut harness) else {
+            panic!("expected first clipboard read");
+        };
+        harness
+            .state_mut()
+            .apply(Action::PasteHere(Tick::new(7680)));
+        let Request::ReadClipboard { ticket: current } = request(&mut harness) else {
+            panic!("expected second clipboard read");
+        };
+        harness.state_mut().answer(Answer::ClipboardRead {
+            ticket: old,
+            text: Some(text),
+        });
+        harness.run();
+        assert_eq!(note_count(&harness), 4, "the first request was replaced");
+        harness.state_mut().answer(Answer::ClipboardRead {
+            ticket: current,
+            text: None,
+        });
+        harness.run();
+        assert_eq!(note_count(&harness), 8, "the new request falls back");
+        assert_eq!(lanes_at(&harness, 7680), [0]);
     }
 }

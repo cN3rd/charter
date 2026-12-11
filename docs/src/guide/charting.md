@@ -68,6 +68,10 @@ says why, and the note in the way flashes.
   mirrors it across the lanes, and G snaps it to the nearest snap lines — the one to reach for
   after charting by ear.
 
+Paste from a menu reads the system clipboard in the background and keeps the destination
+chosen when it was requested. If clipboard text is unavailable, it uses the notes copied last
+in this window. Opening another song or pasting manually supersedes that pending read.
+
 A right-click opens the same edits without moving the cursor, plus three things that live only
 here:
 

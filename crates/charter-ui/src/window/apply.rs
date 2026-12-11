@@ -1,6 +1,6 @@
 //! Action dispatch from panels, keys and gestures.
 
-use super::{Action, PASTE_WAIT, PendingPaste, Window};
+use super::{Action, LocalActivity, Window};
 use charter_session::Outcome;
 
 impl Window {
@@ -9,25 +9,27 @@ impl Window {
         clippy::wildcard_enum_match_arm,
         reason = "this dispatcher handles only window-global actions; song actions are ignored here"
     )]
-    pub(super) const fn apply_to_window(&mut self, action: &Action) {
+    pub(super) fn apply_to_window(&mut self, action: &Action) -> bool {
         match *action {
-            Action::Settings => self.settings_open = !self.settings_open,
+            Action::Settings => self.activities.toggle(LocalActivity::Settings),
             Action::Calibrate => self.calibration.set_open(true),
             Action::ToggleSync => self.sync.set_open(!self.sync.is_open()),
             Action::ShowSync => self.sync.set_open(true),
             Action::ShowImport => self.import.set_open(true),
-            Action::Help => self.help.shortcuts = !self.help.shortcuts,
-            Action::About => self.help.about = !self.help.about,
-            Action::AskResetTiming => self.dialogs.resetting = true,
-            _ => {}
+            Action::Help => self.activities.toggle(LocalActivity::Shortcuts),
+            Action::About => self.activities.toggle(LocalActivity::About),
+            Action::AskResetTiming => self.activities.set_open(LocalActivity::ResetTiming, true),
+            _ => return false,
         }
+        true
     }
     /// Applies one action, closing any open lane-key chord first when needed.
     pub(super) fn apply(&mut self, session: &mut super::Session, action: Action) {
-        if matches!(action, Action::Paste(Some(_)))
-            && let Some(open) = &mut self.open
-        {
-            open.pasting = None;
+        if self.apply_to_window(&action) {
+            return;
+        }
+        if matches!(action, Action::ChooseFormat(_) | Action::CancelFormat) {
+            self.activities.finish_format();
         }
         let grid = self.sync.grid().resolution;
         if session.timing_grid() != Some(grid) {
@@ -36,27 +38,22 @@ impl Window {
         let view_action = action.clone();
         let outcome = session.update(action);
         self.sync_file_view(session);
-        self.apply_to_window(&view_action);
         match outcome {
-            Outcome::PasteRequested => {
-                if let Some(open) = &mut self.open {
-                    open.pasting = Some(PendingPaste { wait: PASTE_WAIT });
-                    self.request_paste = true;
-                }
-            }
-            Outcome::LayerRenamed | Outcome::ChartOpened => {
+            Some(Outcome::LayerRenamed | Outcome::ChartOpened) => {
                 self.apply_layer_action(session, &view_action);
             }
-            Outcome::TimingEdited(refusal) => {
+            Some(Outcome::TimingEdited(refusal)) => {
                 self.apply_timing_action(session, &view_action, refusal.as_ref());
             }
-            Outcome::None
-            | Outcome::SpectrumReady { .. }
-            | Outcome::TimingFileRead(_)
-            | Outcome::FfmpegFound { .. }
-            | Outcome::FfmpegFailed
-            | Outcome::FfmpegInstalled
-            | Outcome::FfmpegProgress(_) => {}
+            None
+            | Some(
+                Outcome::SpectrumReady { .. }
+                | Outcome::TimingFileRead(_)
+                | Outcome::FfmpegFound { .. }
+                | Outcome::FfmpegFailed
+                | Outcome::FfmpegInstalled
+                | Outcome::FfmpegProgress(_),
+            ) => {}
         }
         self.apply_cursor_action(&view_action);
     }
@@ -78,8 +75,8 @@ impl Window {
                     .as_ref()
                     .is_some_and(|(editing, _)| editing == index)
                 {
-                    open.song_drafts.refocus_layer_name = session.failure().is_some();
-                    if session.failure().is_none() {
+                    open.song_drafts.refocus_layer_name = session.message().is_some();
+                    if session.message().is_none() {
                         open.song_drafts.layer_name = None;
                     }
                 }
@@ -159,7 +156,7 @@ mod tests {
             harness
                 .state()
                 .session
-                .failure()
+                .message()
                 .is_some_and(|why| why.contains("A layer named Layer 0 already exists"))
         );
         let field = harness.query_by_role_and_label(Role::TextInput, "Rename Layer 1");

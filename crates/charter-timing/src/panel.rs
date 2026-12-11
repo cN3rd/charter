@@ -25,6 +25,13 @@ pub(crate) struct Drafts {
     pub(crate) focus_seconds: bool,
 }
 
+impl Drafts {
+    /// Cancel uncommitted text when its inspector closes or its song disappears.
+    pub(crate) fn discard(&mut self) {
+        *self = Self::default();
+    }
+}
+
 /// The tempo from the first anchor on, set from wherever the window is: the one tempo a map
 /// is most often given before it is fitted anchor by anchor.
 fn start_bpm(
@@ -195,7 +202,9 @@ pub(crate) fn inspector(
     commands: &mut Vec<Command>,
 ) {
     egui::ScrollArea::vertical().show(ui, |ui| {
-        if let Some((fitted, about)) = &window.preview {
+        if let Some(preview) = window.preview.current() {
+            let fitted = &preview.fitted;
+            let about = &preview.about;
             ui.label(RichText::new("FIT PREVIEW").small().strong());
             ui.label(about);
             ui.label(format!(
@@ -209,14 +218,14 @@ pub(crate) fn inspector(
                     (apply, discard)
                 })
                 .inner;
-            if apply && let Some((accepted, _)) = window.preview.take() {
+            if apply && let Some(accepted) = window.preview.take() {
                 commands.push(Command::Edit(Edit::Repin {
                     pins: accepted.pins,
                     tail: accepted.tail,
                 }));
             }
             if discard {
-                window.preview = None;
+                window.preview.discard();
             }
             ui.separator();
         }
@@ -713,7 +722,15 @@ mod tests {
 
     fn preview(harness: &mut Harness<'_, WindowTest>) {
         let pins = harness.state().song.anchors();
-        harness.state_mut().window.preview = Some((
+        let timing = (*harness.state().song.timing()).clone();
+        let source = crate::FitSource::new(
+            &timing,
+            vec![],
+            &harness.state().onsets,
+            harness.state().window.grid,
+            harness.state().window.sensitivity,
+        );
+        harness.state_mut().window.preview.offer(
             accuracy::Fitted {
                 pins,
                 tail: Bpm::try_from(135.0).unwrap(),
@@ -721,7 +738,8 @@ mod tests {
                 after_ms: 2.0,
             },
             "3 anchors fitted".to_owned(),
-        ));
+            source,
+        );
         harness.run();
     }
 
@@ -741,12 +759,12 @@ mod tests {
         assert!(harness.query_by_label_contains("Enter: apply").is_some());
         harness.get_by_label("Discard").click();
         harness.run();
-        assert_eq!(harness.state().window.preview, None);
+        assert!(!harness.state().window.preview.is_some());
         assert_eq!(harness.state().commands, []);
         preview(&mut harness);
         harness.get_by_label("Apply").click();
         harness.run();
-        assert_eq!(harness.state().window.preview, None);
+        assert!(!harness.state().window.preview.is_some());
         assert_eq!(
             harness.state().commands,
             [Command::Edit(Edit::Repin {
@@ -754,6 +772,20 @@ mod tests {
                 tail: Bpm::try_from(135.0).unwrap()
             })]
         );
+    }
+
+    #[test]
+    fn closing_discards_uncommitted_inspector_text_without_changing_grid_settings() {
+        let mut window = TimingWindow {
+            open: true,
+            snap_grid: false,
+            ..TimingWindow::default()
+        };
+        window.drafts.seconds = Some("0.625".to_owned());
+        window.set_open(false);
+        window.set_open(true);
+        assert!(window.drafts.seconds.is_none());
+        assert!(!window.snap_grid);
     }
 
     #[test]

@@ -25,10 +25,7 @@ impl Window {
         if let crate::settings::FfmpegStatus::Downloading(share) = &self.ffmpeg_status {
             return format!("Downloading ffmpeg, {:.0}%", share * 100.0);
         }
-        let audio = match (
-            session.opened().and_then(|open| open.editing.audio_file()),
-            Self::loaded(session),
-        ) {
+        let audio = match (session.audio_file(), Self::loaded(session)) {
             (None, _) => AudioState::Missing,
             (Some(_), Some(Loaded::Ready(_))) => AudioState::Ready,
             (Some(_), Some(Loaded::Failed)) => AudioState::Failed,
@@ -617,10 +614,10 @@ mod tests {
         let mut harness = listening(Settings::default());
         harness.key_press(egui::Key::R);
         harness.run();
-        assert!((harness.state().session.playback().rate.factor() - 0.6).abs() < 1e-9);
+        assert!((harness.state().session.playback().rate().factor() - 0.6).abs() < 1e-9);
         harness.key_press(egui::Key::R);
         harness.run();
-        assert!((harness.state().session.playback().rate.factor() - 1.0).abs() < 1e-9);
+        assert!((harness.state().session.playback().rate().factor() - 1.0).abs() < 1e-9);
     }
     #[test]
     fn a_metronome_following_the_grid_clicks_between_beats_too() {
@@ -711,6 +708,14 @@ mod tests {
         let mut harness = playable();
         space(&mut harness);
         harness.state_mut().take_requests();
+        harness.state_mut().apply(Action::SaveAs);
+        assert!(
+            harness
+                .state_mut()
+                .take_requests()
+                .iter()
+                .any(|request| matches!(request, Request::SaveAs { .. }))
+        );
         harness
             .state_mut()
             .answer(Answer::Saved(Saved::To(PathBuf::from(

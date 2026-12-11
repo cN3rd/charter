@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
+mod audio_preparation;
 mod disk;
 mod ffmpeg;
 mod finder;
@@ -24,8 +25,9 @@ use charter_core::RulesetPlugin;
 use charter_session::{Picture, Settings};
 use charter_ui::Window;
 
+use crate::audio_preparation::AudioPreparation;
 use crate::ffmpeg::Ffmpeg;
-use crate::host::{Host, Service};
+use crate::host::{ClipboardActivity, ExportActivity, Host, Service};
 use crate::recovery::Recovery;
 #[cfg(test)]
 use charter_session::{Answer, Request, Saved};
@@ -133,10 +135,12 @@ fn main() -> eframe::Result {
                 service: Service {
                     recovery: Recovery::new(data_folder),
                     player: player::Player::default(),
+                    audio: AudioPreparation::default(),
+                    clipboard: ClipboardActivity::new(creation.winit_window().cloned()),
                     finder: finder::Finder::new(eframe::storage_dir(APP)),
                     ffmpeg: Ffmpeg::new(eframe::storage_dir(APP)),
                     disk: disk::Real,
-                    export: None,
+                    export: ExportActivity::default(),
                 },
             };
             let mut answers = Vec::new();
@@ -558,7 +562,7 @@ mod tests {
         let song = sm_song();
         host.open("/m/t.json", &song);
         host.use_artwork("art.png", png(2, 2));
-        assert_eq!(host.session.failure(), None);
+        assert_eq!(host.session.message(), None);
         host.handle_requests(vec![Request::Write {
             path: PathBuf::from("/s/Song/Song.json"),
             bytes: SONG.to_vec(),
@@ -626,7 +630,7 @@ mod tests {
             path: PathBuf::from("/s/Song/Song.json"),
             bytes: song,
         }]);
-        assert_eq!(host.session.failure(), None);
+        assert_eq!(host.session.message(), None);
         assert_eq!(
             host.disk.read(Path::new("/s/Song/cover.png")).unwrap(),
             png(2, 2)
@@ -802,7 +806,7 @@ mod tests {
         for answer in std::mem::take(&mut host.answers) {
             host.session.answer(answer);
         }
-        assert!(host.session.failure().unwrap().contains("did not open"));
+        assert!(host.session.message().unwrap().contains("did not open"));
         assert_eq!(
             host.session.settings().recent,
             [PathBuf::from("/s/song.json")]
@@ -834,7 +838,7 @@ mod tests {
         for answer in std::mem::take(&mut host.answers) {
             host.session.answer(answer);
         }
-        assert!(host.session.failure().unwrap().contains("access denied"));
+        assert!(host.session.message().unwrap().contains("access denied"));
         assert_eq!(host.session.settings().recent, recent);
         host.read(&broken);
         assert!(
@@ -843,7 +847,7 @@ mod tests {
         for answer in std::mem::take(&mut host.answers) {
             host.session.answer(answer);
         }
-        assert!(host.session.failure().unwrap().contains("did not open"));
+        assert!(host.session.message().unwrap().contains("did not open"));
         assert_eq!(host.session.settings().recent, recent);
         host.read(&gone);
         assert!(matches!(
@@ -856,7 +860,7 @@ mod tests {
         for answer in std::mem::take(&mut host.answers) {
             host.session.answer(answer);
         }
-        assert!(host.session.failure().unwrap().contains("did not open"));
+        assert!(host.session.message().unwrap().contains("did not open"));
         assert_eq!(host.session.settings().recent, [retry, broken]);
     }
 
@@ -867,7 +871,7 @@ mod tests {
         host.answer(Request::ReadTags {
             file: PathBuf::from("/s/gone.ogg"),
         });
-        assert_eq!(host.session.failure(), None);
+        assert_eq!(host.session.message(), None);
         assert!(host.answers.is_empty());
         assert_eq!(
             host.session.opened().unwrap().editing.path.as_deref(),
@@ -973,7 +977,7 @@ mod tests {
         for answer in std::mem::take(&mut host.answers) {
             host.session.answer(answer);
         }
-        assert!(host.session.failure().unwrap().contains("did not open"));
+        assert!(host.session.message().unwrap().contains("did not open"));
     }
 
     #[test]
@@ -996,7 +1000,7 @@ mod tests {
             host.session.opened().unwrap().editing.path.as_deref(),
             Some(Path::new("/s/song.json"))
         );
-        assert!(host.session.failure().unwrap().contains("access denied"));
+        assert!(host.session.message().unwrap().contains("access denied"));
     }
 
     #[test]
@@ -1248,7 +1252,7 @@ mod tests {
             host.session.answer(answer);
         }
         assert_eq!(
-            host.session.failure(),
+            host.session.message(),
             Some(
                 "/t/sudo.track/taptrack.ttr2_track did not import: notes with [\"info.plist columns\"]"
             )
@@ -1267,7 +1271,7 @@ mod tests {
         for answer in std::mem::take(&mut host.answers) {
             host.session.answer(answer);
         }
-        assert_eq!(host.session.failure(), None);
+        assert_eq!(host.session.message(), None);
         assert!(host.session.opened().is_none());
     }
 
@@ -1335,10 +1339,14 @@ mod tests {
         let (send, receive) = mpsc::channel();
         drop(send);
         let ticket = test_support::ticket();
-        host.export = Some((ticket, PathBuf::from("/out/notes.mid"), receive));
+        host.export = ExportActivity::Writing {
+            ticket,
+            path: PathBuf::from("/out/notes.mid"),
+            receive,
+        };
         let mut answers = Vec::new();
-        assert!(!host.update_export(&mut answers));
-        assert!(host.export.is_none());
+        assert!(!host.export.poll(&mut answers));
+        assert!(!host.export.is_running());
         assert!(
             matches!(answers.as_slice(), [Answer::ExportFailed { ticket: failed, path, why }]
                 if *failed == ticket && path == Path::new("/out/notes.mid") && why.contains("worker stopped"))
@@ -1359,10 +1367,12 @@ mod tests {
         let mut service = Service {
             recovery: Recovery::new(Some(PathBuf::from("/data"))),
             player: player::Player::default(),
+            audio: AudioPreparation::default(),
+            clipboard: ClipboardActivity::default(),
             finder: finder::Finder::default(),
             ffmpeg: Ffmpeg::default(),
             disk,
-            export: None,
+            export: ExportActivity::default(),
         };
         let session = charter_session::Session::default();
         let first = test_support::ticket();
@@ -1383,11 +1393,13 @@ mod tests {
             matches!(answers.as_slice(), [Answer::ExportFailed { path, why, .. }]
                 if path == Path::new("/out/second.mid") && why.contains("still running"))
         );
-        assert!(service.export.is_some());
+        assert!(service.export.is_running());
+        assert!(service.export.poll(&mut answers));
+        assert!(service.export.is_running());
         release.send(()).unwrap();
         done.recv().unwrap();
-        assert!(!service.update_export(&mut answers));
-        assert!(service.export.is_none());
+        assert!(!service.export.poll(&mut answers));
+        assert!(!service.export.is_running());
         assert_eq!(
             service.disk.read(Path::new("/out/first.mid")).unwrap(),
             b"MThd"
@@ -1574,7 +1586,7 @@ mod tests {
             })
             .unwrap();
         let mut host = host(Memory::with(&[("/songs/audio.ogg", b"vorbis")]));
-        host.ffmpeg.binary = Some(PathBuf::from("/tools/ffmpeg"));
+        ffmpeg::test_support::set_binary(&mut host.ffmpeg, PathBuf::from("/tools/ffmpeg"));
         host.session = charter_session::Session::new(PLUGINS);
         host.session.answer(Answer::Opened {
             path: PathBuf::from("/songs/sudo.json"),
@@ -1585,7 +1597,7 @@ mod tests {
         });
         assert!(
             host.session
-                .failure()
+                .message()
                 .unwrap()
                 .starts_with("Exporting Tap Tap Revenge track")
         );
@@ -1600,7 +1612,7 @@ mod tests {
         assert!(files(&host, "/out/audio.m4a"));
         assert!(
             host.session
-                .failure()
+                .message()
                 .unwrap()
                 .starts_with("Exported Tap Tap Revenge track to /out/taptrack.ttr2_track")
         );
@@ -1617,7 +1629,7 @@ mod tests {
         assert!(!files(&host, "/second/taptrack.ttr2_track"));
         assert!(
             host.session
-                .failure()
+                .message()
                 .unwrap()
                 .starts_with("/second/audio.m4a was not written")
         );
@@ -1632,7 +1644,7 @@ mod tests {
             ("/out/sudo.track/info.plist", b"old info"),
         ]));
         let folder = PathBuf::from("/out/sudo.track");
-        host.ffmpeg.binary = Some("/tools/ffmpeg".into());
+        ffmpeg::test_support::set_binary(&mut host.ffmpeg, "/tools/ffmpeg".into());
         host.handle_requests(vec![Request::WriteExport {
             ticket: test_support::ticket(),
             path: folder.join("taptrack.ttr2_track"),
@@ -1725,7 +1737,7 @@ mod tests {
     #[test]
     fn a_track_export_passes_the_resolved_binary_to_the_audio_encoder() {
         let mut host = host(Memory::with(&[("/songs/song.ogg", b"vorbis")]));
-        host.ffmpeg.binary = Some("/tools/ffmpeg".into());
+        ffmpeg::test_support::set_binary(&mut host.ffmpeg, "/tools/ffmpeg".into());
         host.handle_requests(vec![Request::WriteExport {
             ticket: test_support::ticket(),
             path: PathBuf::from("/out/taptrack.ttr2_track"),
@@ -1753,7 +1765,7 @@ mod tests {
         frame.resize(417, 0);
         let mp3 = [frame.clone(), frame].concat();
         let mut host = host(Memory::with(&[("/songs/song.m4a", &mp3)]));
-        host.ffmpeg.binary = Some("/tools/ffmpeg".into());
+        ffmpeg::test_support::set_binary(&mut host.ffmpeg, "/tools/ffmpeg".into());
         host.handle_requests(vec![Request::WriteExport {
             ticket: test_support::ticket(),
             path: PathBuf::from("/out/taptrack.ttr2_track"),
@@ -1814,6 +1826,8 @@ mod tests {
             file: PathBuf::from("/p/art.png"),
             picture: picture(png(1, 1)),
         });
+        host.session.update(charter_session::Action::Save);
+        host.session.take_requests();
         host.session
             .answer(Answer::Saved(Saved::To(PathBuf::from("/s/Song/Song.json"))));
         host.answer(Request::ReadArtwork {
@@ -1844,6 +1858,8 @@ mod tests {
             file: PathBuf::from("/p/art.png"),
             picture: picture(png(1, 1)),
         });
+        host.session.update(charter_session::Action::Save);
+        host.session.take_requests();
         host.session
             .answer(Answer::Saved(Saved::To(PathBuf::from("/s/Song/Song.json"))));
         host.answer(Request::ReadArtwork {
