@@ -163,10 +163,11 @@ pub(crate) fn ask_to_restore(ui: &Ui, name: &str) -> Option<Restore> {
     answer
 }
 
-/// Asks whether to download the beat tracker's weights.
+/// Asks whether to download the missing tracker binary and/or model weights.
 pub(crate) fn ask_to_download_weights(
     ui: &Ui,
     tracker: charter_session::Tracker,
+    assets: charter_session::TimingAssets,
 ) -> Option<DownloadWeights> {
     let mut answer = None;
     egui::Modal::new(egui::Id::new("download weights")).show(ui.ctx(), |ui| {
@@ -174,17 +175,44 @@ pub(crate) fn ask_to_download_weights(
         let question = "Download the beat tracker?";
         ui.label(style::dialog_title(ui, question));
         ui.add_space(4.0);
-        ui.label(match tracker {
-            charter_session::Tracker::BeatThis => {
+        ui.label(match (tracker, assets) {
+            (charter_session::Tracker::BeatThis, charter_session::TimingAssets::Weights) => {
                 "Finding the timing uses Beat This!, a beat tracker from the Institute of \
                  Computational Perception at JKU Linz, released under the MIT licence. Its \
                  weights are 81 MB, downloaded once from the authors' server, cloud.cp.jku.at, \
                  into charter's data folder. Nothing about the song is sent."
             }
-            charter_session::Tracker::Mapperatorinator => {
+            (charter_session::Tracker::BeatThis, charter_session::TimingAssets::Binary) => {
+                "Finding the timing uses beatthis-cli, a standalone Beat This! executable \
+                 (about 3 MB), downloaded once from github.com/cN3rd/beatthis-cli into charter's \
+                 data folder. Nothing about the song is sent."
+            }
+            (charter_session::Tracker::BeatThis, charter_session::TimingAssets::Both) => {
+                "Finding the timing uses Beat This!, a beat tracker from the Institute of \
+                 Computational Perception at JKU Linz, released under the MIT licence. Charter \
+                 will download beatthis-cli (about 3 MB) from github.com/cN3rd/beatthis-cli and \
+                 its 81 MB weights from cloud.cp.jku.at into charter's data folder. Nothing about \
+                 the song is sent."
+            }
+            (
+                charter_session::Tracker::Mapperatorinator,
+                charter_session::TimingAssets::Weights,
+            ) => {
                 "Finding the timing uses the timing model of Mapperatorinator by OliBomby, \
                  released under the MIT licence, and runs on the graphics card. Its weights are \
                  416 MB, downloaded once from Hugging Face, huggingface.co, into charter's data \
+                 folder. Nothing about the song is sent."
+            }
+            (charter_session::Tracker::Mapperatorinator, charter_session::TimingAssets::Binary) => {
+                "Finding the timing uses timingator-cli, a standalone Mapperatorinator executable \
+                 (about 22 MB), downloaded once from github.com/cN3rd/timingator-cli into \
+                 charter's data folder. Nothing about the song is sent."
+            }
+            (charter_session::Tracker::Mapperatorinator, charter_session::TimingAssets::Both) => {
+                "Finding the timing uses the timing model of Mapperatorinator by OliBomby, \
+                 released under the MIT licence, and runs on the graphics card. Charter will \
+                 download timingator-cli (about 22 MB) from github.com/cN3rd/timingator-cli and \
+                 its 416 MB weights from Hugging Face, huggingface.co, into charter's data \
                  folder. Nothing about the song is sent."
             }
         });
@@ -199,6 +227,36 @@ pub(crate) fn ask_to_download_weights(
         });
     });
     answer
+}
+
+/// Shows the host's help for getting a standalone timing tracker executable.
+pub(crate) fn ask_to_install_tracker(
+    ui: &Ui,
+    tracker: charter_session::Tracker,
+    help: &charter_session::TrackerHelp,
+) -> Option<FfmpegAnswer> {
+    let mut answer = None;
+    let title = match tracker {
+        charter_session::Tracker::BeatThis => "Install beatthis-cli?",
+        charter_session::Tracker::Mapperatorinator => "Install timingator-cli?",
+    };
+    let modal =
+        egui::Modal::new(egui::Id::new(("install tracker", tracker))).show(ui.ctx(), |ui| {
+            ui.set_max_width(420.0);
+            ui.label(style::dialog_title(ui, title));
+            ui.add_space(4.0);
+            ui.label(help.text.as_str());
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                if help.downloadable && ui.add(style::primary("Download")).clicked() {
+                    answer = Some(FfmpegAnswer::Download);
+                }
+                if ui.button("Not now").clicked() {
+                    answer = Some(FfmpegAnswer::Later);
+                }
+            });
+        });
+    answer.or_else(|| modal.should_close().then_some(FfmpegAnswer::Later))
 }
 
 /// Shows the host's help for getting `FFmpeg` and the one thing it offers to do.
@@ -441,14 +499,51 @@ mod tests {
             OfferTags::KeepMine,
         );
         answer(
-            |ui| ask_to_download_weights(ui, charter_session::Tracker::BeatThis),
+            |ui| {
+                ask_to_download_weights(
+                    ui,
+                    charter_session::Tracker::BeatThis,
+                    charter_session::TimingAssets::Weights,
+                )
+            },
             "Download",
             DownloadWeights::Download,
         );
         answer(
-            |ui| ask_to_download_weights(ui, charter_session::Tracker::BeatThis),
+            |ui| {
+                ask_to_download_weights(
+                    ui,
+                    charter_session::Tracker::BeatThis,
+                    charter_session::TimingAssets::Weights,
+                )
+            },
             "Cancel",
             DownloadWeights::Cancel,
+        );
+        answer(
+            |ui| {
+                ask_to_install_tracker(
+                    ui,
+                    charter_session::Tracker::BeatThis,
+                    &charter_session::TrackerHelp {
+                        text: "Download beatthis-cli?".into(),
+                        downloadable: true,
+                    },
+                )
+            },
+            "Download",
+            FfmpegAnswer::Download,
+        );
+        answer(
+            |ui| {
+                ask_to_install_tracker(
+                    ui,
+                    charter_session::Tracker::Mapperatorinator,
+                    &charter_session::TrackerHelp::default(),
+                )
+            },
+            "Not now",
+            FfmpegAnswer::Later,
         );
         answer(ask_to_run_on_cpu, "Run on the CPU", RunOnCpu::Run);
         answer(ask_to_run_on_cpu, "Cancel", RunOnCpu::Cancel);

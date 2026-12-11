@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 mod audio_preparation;
+mod binary;
 mod disk;
 mod ffmpeg;
 mod finder;
@@ -122,7 +123,12 @@ fn main() -> eframe::Result {
                 .storage
                 .map_or_else(Settings::default, kept_settings);
             let mut session = charter_session::Session::new(PLUGINS).with_settings(settings);
-            let window = Window::new().with_ffmpeg_help(ffmpeg::native_help());
+            let window = Window::new()
+                .with_ffmpeg_help(ffmpeg::native_help())
+                .with_tracker_help(
+                    finder::native_help(charter_session::Tracker::BeatThis),
+                    finder::native_help(charter_session::Tracker::Mapperatorinator),
+                );
             let data_folder = eframe::storage_dir(APP);
             let window = window.with_fallback_fonts(cjk_fonts());
             session = session.with_data_folder(data_folder.clone());
@@ -1796,7 +1802,7 @@ mod tests {
         let requests = host.session.take_requests();
         host.handle_requests(requests);
         assert!(
-            matches!(host.answers.as_slice(), [Answer::Ffmpeg { result: charter_session::FfmpegJob::Failed { why }, .. }] if why == "no ffmpeg download is available for this system" || why == "charter has no data folder to keep ffmpeg in")
+            matches!(host.answers.as_slice(), [Answer::Ffmpeg { result: charter_session::InstallJob::Failed { why }, .. }] if why == "no ffmpeg download is available for this system" || why == "charter has no data folder to keep ffmpeg in")
         );
         let mut answers = Vec::new();
         assert!(!host.ffmpeg.update(&mut answers));

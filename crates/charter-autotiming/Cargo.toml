@@ -13,4 +13,5 @@ charter-audio.workspace = true
 charter-document.workspace = true
 
 [dev-dependencies]
-charter-beatthis-burn.workspace = true
+serde.workspace = true
+serde_json.workspace = true

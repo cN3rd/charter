@@ -1,19 +1,100 @@
-//! Estimates a song's tempo map with Beat This! and scores it against a human one, by hand:
+//! Estimates a song's tempo map using the external `beatthis-cli` executable and scores it against
+//! a human one, by hand:
 //!
 //!     cargo run -p charter-autotiming --release --example estimate -- final0.ckpt song.mp3 [map.osu]
 //!
-//! With an osu! beatmap it lists the map's red lines and, for every beat of the map, how far the
-//! estimate's nearest grid line is: the median and 95th percentile, and the share within 5, 10
-//! and 20 ms, the benchmark redline reports, as estimated and with the median offset removed. It
-//! also says how the tracker's beats and the map's lines sit against charter's onsets, which is
-//! where an offset between the estimate and the map comes from.
+//! Override the executable path with `BEATTHIS_BIN=/path/to/beatthis-cli`. With an osu! beatmap it
+//! lists the map's red lines and, for every beat of the map, how far the estimate's nearest grid
+//! line is: the median and 95th percentile, and the share within 5, 10 and 20 ms, the benchmark
+//! redline reports, as estimated and with the median offset removed. It also says how the
+//! tracker's beats and the map's lines sit against charter's onsets, which is where an offset
+//! between the estimate and the map comes from.
 
+use std::io::{BufWriter, Write};
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use charter_autotiming::{Beat, estimate};
-use charter_beatthis_burn::Tracker;
 use charter_document::{BeatLength, ResolvedTime, Section, TicksPerBeat};
+use serde::Deserialize;
+
+/// JSON beats emitted by the external `beatthis` executable.
+#[derive(Deserialize)]
+struct BeatsOutput {
+    /// Beat positions in seconds.
+    beats: Vec<f64>,
+    /// Downbeat positions in seconds.
+    downbeats: Vec<f64>,
+}
+
+/// Pipe resampled mono 22.05 kHz WAV to `beatthis` and parse its JSON beat output.
+#[expect(
+    clippy::little_endian_bytes,
+    reason = "WAV headers and float samples are little-endian by specification"
+)]
+fn run_beatthis(
+    weights: &Path,
+    track: &charter_audio::Track,
+) -> Result<BeatsOutput, Box<dyn std::error::Error>> {
+    let rate = charter_audio::SampleRate::new(22_050).ok_or("invalid sample rate")?;
+    let mono = track.to_mono().resampled(rate)?;
+    let binary = std::env::var_os("BEATTHIS_BIN").unwrap_or_else(|| "beatthis-cli".into());
+    let mut child = Command::new(binary)
+        .arg("--weights")
+        .arg(weights)
+        .arg("--audio")
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdin = child.stdin.take().ok_or("stdin was not captured")?;
+    let writer = std::thread::spawn(move || {
+        let mut out = BufWriter::new(stdin);
+        let samples = mono.samples();
+        let data_bytes = u32::try_from(samples.len().saturating_mul(4)).unwrap_or(u32::MAX);
+        let riff_bytes = if data_bytes == u32::MAX {
+            u32::MAX
+        } else {
+            data_bytes.saturating_add(36)
+        };
+        let header: [&[u8]; 12] = [
+            b"RIFF",
+            &riff_bytes.to_le_bytes(),
+            b"WAVE",
+            b"fmt ",
+            &16_u32.to_le_bytes(),
+            &3_u16.to_le_bytes(),
+            &1_u16.to_le_bytes(),
+            &22_050_u32.to_le_bytes(),
+            &(22_050_u32 * 4).to_le_bytes(),
+            &4_u16.to_le_bytes(),
+            &32_u16.to_le_bytes(),
+            b"data",
+        ];
+        for part in header {
+            if out.write_all(part).is_err() {
+                return;
+            }
+        }
+        if out.write_all(&data_bytes.to_le_bytes()).is_err() {
+            return;
+        }
+        for sample in samples {
+            if out.write_all(&sample.to_le_bytes()).is_err() {
+                return;
+            }
+        }
+        drop(out.flush());
+    });
+    let output = child.wait_with_output()?;
+    drop(writer.join());
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().into());
+    }
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
 
 #[expect(
     clippy::print_stdout,
@@ -31,11 +112,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let extension = Path::new(audio).extension().and_then(|ext| ext.to_str());
     let track = charter_audio::Track::decode(std::fs::read(audio)?, extension)?;
-    let mono = track.to_mono();
     let started = Instant::now();
     let onsets = charter_audio::onsets(&track);
     println!("{} onsets", onsets.len());
-    let beats = Tracker::from_checkpoint(Path::new(weights))?.track(&mono)?;
+    let beats = run_beatthis(Path::new(weights), &track)?;
     let mut shifts: Vec<f64> = beats
         .beats
         .iter()

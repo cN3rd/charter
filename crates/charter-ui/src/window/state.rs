@@ -23,6 +23,8 @@ pub(super) enum LocalActivity {
     ResetTiming,
     /// Installation help for `FFmpeg`.
     Ffmpeg,
+    /// Installation help for a standalone timing tracker executable.
+    InstallTracker(Tracker),
 }
 
 /// One active interaction in the view, including the model's queued questions.
@@ -47,7 +49,11 @@ impl Activity {
             self,
             Self::Question(_)
                 | Self::Calibration
-                | Self::Local(LocalActivity::Ffmpeg | LocalActivity::ResetTiming)
+                | Self::Local(
+                    LocalActivity::Ffmpeg
+                        | LocalActivity::InstallTracker(_)
+                        | LocalActivity::ResetTiming
+                )
         )
     }
 }
@@ -167,6 +173,15 @@ impl Window {
             .is_open(LocalActivity::Ffmpeg)
             .then_some(Activity::Local(LocalActivity::Ffmpeg))
             .into_iter()
+            .chain(
+                [
+                    LocalActivity::InstallTracker(Tracker::BeatThis),
+                    LocalActivity::InstallTracker(Tracker::Mapperatorinator),
+                ]
+                .into_iter()
+                .filter(|activity| self.activities.is_open(*activity))
+                .map(Activity::Local),
+            )
             .chain(session.questions().map(Activity::Question))
             .chain(
                 self.activities
@@ -179,7 +194,12 @@ impl Window {
                     .iter()
                     .copied()
                     .filter(|activity| {
-                        !matches!(activity, LocalActivity::Ffmpeg | LocalActivity::ResetTiming)
+                        !matches!(
+                            activity,
+                            LocalActivity::Ffmpeg
+                                | LocalActivity::InstallTracker(_)
+                                | LocalActivity::ResetTiming
+                        )
                     })
                     .map(Activity::Local),
             )
@@ -188,13 +208,15 @@ impl Window {
             .chain(self.sync.is_open().then_some(Activity::Timing))
     }
 
-    /// `FFmpeg` help precedes the session's ordered questions; reset waits behind them.
+    /// Tool installation help precedes the session's ordered questions; reset waits behind them.
     pub(super) fn modal(&self, session: &Session) -> Option<Modal> {
         self.active_activities(session)
             .find_map(|activity| match activity {
-                Activity::Local(local @ (LocalActivity::Ffmpeg | LocalActivity::ResetTiming)) => {
-                    Some(Modal::Local(local))
-                }
+                Activity::Local(
+                    local @ (LocalActivity::Ffmpeg
+                    | LocalActivity::InstallTracker(_)
+                    | LocalActivity::ResetTiming),
+                ) => Some(Modal::Local(local)),
                 Activity::Question(question) => Some(Modal::Question(question)),
                 Activity::Local(
                     LocalActivity::Settings | LocalActivity::Shortcuts | LocalActivity::About,
@@ -222,7 +244,7 @@ mod tests {
             let current = *ticket;
             session.answer(Answer::Ffmpeg {
                 ticket: current,
-                result: charter_session::FfmpegJob::Failed {
+                result: charter_session::InstallJob::Failed {
                     why: "offline".into(),
                 },
             });

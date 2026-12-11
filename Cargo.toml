@@ -2,13 +2,11 @@
 members = [
     "crates/charter-audio",
     "crates/charter-autotiming",
-    "crates/charter-beatthis-burn",
     "crates/charter-document",
     "crates/charter-plugin",
     "crates/charter-primitives",
     "crates/charter-editor",
     "crates/charter-session",
-    "crates/charter-mapperatorinator-burn",
     "crates/charter-style",
     "crates/charter-timing",
     "crates/charter-ui",
@@ -29,13 +27,11 @@ rust-version = "1.95"
 [workspace.dependencies]
 charter-audio = { path = "crates/charter-audio" }
 charter-autotiming = { path = "crates/charter-autotiming" }
-charter-beatthis-burn = { path = "crates/charter-beatthis-burn" }
 charter-document = { path = "crates/charter-document" }
 charter-plugin = { path = "crates/charter-plugin" }
 charter-primitives = { path = "crates/charter-primitives" }
 charter-editor = { path = "crates/charter-editor" }
 charter-session = { path = "crates/charter-session" }
-charter-mapperatorinator-burn = { path = "crates/charter-mapperatorinator-burn" }
 charter-style = { path = "crates/charter-style" }
 charter-timing = { path = "crates/charter-timing" }
 charter-ui = { path = "crates/charter-ui" }
@@ -52,11 +48,6 @@ serde_json = { version = "1.0", features = ["float_roundtrip"] }
 thiserror = "2"
 symphonia-wrap = { path = "third-party/symphonia-wrap" }
 rustfft = "6"
-# ponytail: CPU inference on flex by default, which runs everywhere charter does; a crate whose
-# model is too slow there adds `wgpu` in its own manifest, as Mapperatorinator's does. `simd` and
-# `rayon` are flex's SIMD and threads; `pytorch` and `safetensors` bring in burn-store as
-# `burn::store`.
-burn = { version = "0.22", default-features = false, features = ["std", "flex", "simd", "rayon", "pytorch", "safetensors"] }
 rubato = "5"
 # Pure Rust, no unsafe; its wide-range keylock keeps pitch from a quarter to twice the speed.
 timestretch = "0.15"
@@ -67,6 +58,8 @@ sha2 = "0.10.9"
 # ponytail: FFmpeg release ZIPs use stored or deflated entries; enable another codec only if a
 # release needs one.
 zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# Already pulled in by `zip` above; used directly to decompress Linux/macOS `.tar.gz` tool releases.
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 audioadapter-buffers = "5"
 # ponytail: reads and writes XML and binary property lists, keyed archives' containers; its serde
 # support is off, as nothing here maps plists onto types.
@@ -257,133 +250,6 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package."symphonia-wrap"]
-opt-level = 3
-
-# The beat tracker runs a 20M-parameter network on the CPU; unoptimized, one song takes minutes.
-# The trackers' own crates make the spectrograms the networks hear, so they are optimized too.
-
-[profile.dev.package."charter-beatthis-burn"]
-opt-level = 3
-
-[profile.dev.package."charter-mapperatorinator-burn"]
-opt-level = 3
-
-# Mapperatorinator's timing model runs on the graphics card, but unoptimized, burn's fusion and
-# cubecl's kernel launches keep the CPU the bottleneck: a song took nine minutes instead of one.
-# Burn's generic code compiles in burn-dispatch, the crate that names the backends.
-
-[profile.dev.package."burn-cubecl"]
-opt-level = 3
-
-[profile.dev.package."burn-cubecl-fusion"]
-opt-level = 3
-
-[profile.dev.package."burn-fusion"]
-opt-level = 3
-
-[profile.dev.package."burn-ir"]
-opt-level = 3
-
-[profile.dev.package."burn-wgpu"]
-opt-level = 3
-
-[profile.dev.package."cubecl"]
-opt-level = 3
-
-[profile.dev.package."cubecl-common"]
-opt-level = 3
-
-[profile.dev.package."cubecl-core"]
-opt-level = 3
-
-[profile.dev.package."cubecl-ir"]
-opt-level = 3
-
-[profile.dev.package."cubecl-runtime"]
-opt-level = 3
-
-[profile.dev.package."cubecl-std"]
-opt-level = 3
-
-[profile.dev.package."cubecl-wgpu"]
-opt-level = 3
-
-[profile.dev.package."cubecl-zspace"]
-opt-level = 3
-
-[profile.dev.package."naga"]
-opt-level = 3
-
-[profile.dev.package."wgpu"]
-opt-level = 3
-
-[profile.dev.package."wgpu-core"]
-opt-level = 3
-
-[profile.dev.package."wgpu-hal"]
-opt-level = 3
-
-[profile.dev.package."wgpu-types"]
-opt-level = 3
-
-[profile.dev.package."burn-backend"]
-opt-level = 3
-
-[profile.dev.package."burn-core"]
-opt-level = 3
-
-[profile.dev.package."burn-dispatch"]
-opt-level = 3
-
-[profile.dev.package."burn-flex"]
-opt-level = 3
-
-[profile.dev.package."burn-nn"]
-opt-level = 3
-
-[profile.dev.package."burn-std"]
-opt-level = 3
-
-[profile.dev.package."burn-tensor"]
-opt-level = 3
-
-[profile.dev.package."burn-store"]
-opt-level = 3
-
-[profile.dev.package."gemm"]
-opt-level = 3
-
-[profile.dev.package."gemm-common"]
-opt-level = 3
-
-[profile.dev.package."gemm-f32"]
-opt-level = 3
-
-[profile.dev.package."pulp"]
-opt-level = 3
-
-[profile.dev.package."dyn-stack"]
-opt-level = 3
-
-[profile.dev.package."aligned-vec"]
-opt-level = 3
-
-[profile.dev.package."rayon"]
-opt-level = 3
-
-[profile.dev.package."rayon-core"]
-opt-level = 3
-
-[profile.dev.package."bytemuck"]
-opt-level = 3
-
-[profile.dev.package."num-traits"]
-opt-level = 3
-
-[profile.dev.package."macerator"]
-opt-level = 3
-
-[profile.dev.package."half"]
 opt-level = 3
 
 [profile.dev.package."rubato"]

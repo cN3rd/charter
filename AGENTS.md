@@ -33,8 +33,8 @@ the pre-commit gate: fmt-check, clippy with `-D warnings`, the tests, and the bo
 
 - `just check` is the fast loop; `just test -p charter-document format_chapter` runs a subset.
 - `just run [song]` starts the editor; `just dist` writes reproducible packages into `dist/`.
-- `just kani` runs the Kani proofs, minus the three crates linking burn, which Kani can't build.
-  It needs `cargo install --locked kani-verifier && cargo kani setup` once.
+- `just kani` runs the Kani proofs, minus `charter-app` (whose `backtrace` dependency Kani can't
+  build). It needs `cargo install --locked kani-verifier && cargo kani setup` once.
 
 ## Correctness
 
@@ -92,12 +92,10 @@ floats, and one proof mixing division, multiplication and rounding never finishe
 | `crates/charter-audio` | DSP and audio results: decode via `symphonia-wrap`, waveform peaks, onsets, spectrum, resampling, tags, metronome clicks, per-file analysis and loading status. No device |
 | `crates/charter-session` | the model: a headless `Session` holding the open song, file flows, playback, analysis, timing search, artwork, clipboard, settings and pending host requests. `update(Action)` and `answer(Answer)` apply commands and return a typed `Outcome` for the view; request draining flushes staged work and recovery planning advances deadlines without exposing mutable song access. No egui |
 | `crates/charter-autotiming` | DSP: tempo map from beats and onsets, as constant-tempo sections; back end of automatic timing, fed by any tracker |
-| `crates/charter-beatthis-burn` | DSP: beats and downbeats via the Beat This! network in burn on CPU |
-| `crates/charter-mapperatorinator-burn` | DSP: osu! timing points via a port of Mapperatorinator's super timing, the V32 model in burn on wgpu, or flex on CPU; nothing past it depends on burn |
 | `crates/charter-style` | shared look: colour tokens, Inter and Phosphor fonts, widgets |
 | `crates/charter-timing` | the timing window in egui: audio a measure per row, anchors pinning beats to audio; returns session timing edits as commands |
 | `crates/charter-ui` | the view in egui: `Window` borrows the `Session` to draw, turns input into actions, and keeps only drawing state (notefield, drafts, textures, held keys, open windows); hosts the timing window |
-| `crates/charter-app` | thin host binary: owns `Session` beside `Window`, registers plugins, serves requests (`std::fs`, rfd, kira, time-stretch, ffmpeg, timing search, recovery writes) and dispatches their `Answer`s; settings in eframe storage, autosave deadlines, crash reports (color-eyre). File I/O behind a `Disk` trait, tested in memory |
+| `crates/charter-app` | thin host binary: owns `Session` beside `Window`, registers plugins, serves requests (`std::fs`, rfd, kira, time-stretch, ffmpeg, external `beatthis-cli` and `timingator-cli` subprocesses & release installs, recovery writes) and dispatches their `Answer`s; settings in eframe storage, autosave deadlines, crash reports (color-eyre). File I/O behind a `Disk` trait, tested in memory |
 | `plugins/{stepmania,ttr,osu-mania}` | ruleset plugins: typed game models over `charter-document`, implementing `charter-plugin` |
 | `third-party/symphonia-wrap` | build-time facade over `symphonia`, `dylib` + `rlib` |
 

@@ -18,8 +18,6 @@ def violations(metadata):
         "charter-editor": {"charter-document", "charter-plugin"},
         "charter-audio": {"symphonia-wrap"},
         "charter-autotiming": {"charter-document", "charter-audio"},
-        "charter-beatthis-burn": {"charter-audio"},
-        "charter-mapperatorinator-burn": {"charter-audio"},
         "charter-session": {
             "charter-document", "charter-plugin", "charter-editor", "charter-audio",
         },
@@ -35,7 +33,6 @@ def violations(metadata):
         "symphonia-wrap": set(),
     }
     drawing = {"charter-style", "charter-timing", "charter-ui", "charter-app"}
-    models = {"charter-beatthis-burn", "charter-mapperatorinator-burn"}
     members = set(metadata["workspace_members"])
     packages = [p for p in metadata["packages"] if p["id"] in members]
     names = {p["name"] for p in packages}
@@ -66,12 +63,9 @@ def violations(metadata):
                 errors.append(
                     f"{name} -> {target}: drawing belongs in style, timing, UI or app"
                 )
-            if (
-                target == "burn"
-                or target.startswith(("burn-", "cubecl"))
-            ) and name not in models:
+            if target == "burn" or target.startswith(("burn-", "cubecl")):
                 errors.append(
-                    f"{name} -> {target}: inference dependencies belong in model crates"
+                    f"{name} -> {target}: inference dependencies belong in external tracker binaries"
                 )
     return errors
 
@@ -149,24 +143,24 @@ def selftest():
         "burn", "build", target='cfg(target_os = "windows")'
     )
     assert violations(metadata(document, contract, editor)) == [
-        "charter-editor -> burn: inference dependencies belong in model crates"
+        "charter-editor -> burn: inference dependencies belong in external tracker binaries"
     ]
     plugin["dependencies"].append(dependency("charter-editor"))
     assert violations(metadata(document, contract, plugin, editor)) == [
         "charter-stepmania -> charter-editor: forbidden workspace dependency",
-        "charter-editor -> burn: inference dependencies belong in model crates",
+        "charter-editor -> burn: inference dependencies belong in external tracker binaries",
     ]
     app = package(
         "charter-app",
         "crates/charter-app",
         [dependency("charter-stepmania"), dependency("eframe")],
     )
-    model = package(
-        "charter-beatthis-burn",
-        "crates/charter-beatthis-burn",
-        [dependency("burn")],
-    )
-    assert violations(metadata(document, contract, app, model)) == []
+    assert violations(metadata(document, contract, app)) == []
+    app["dependencies"].append(dependency("burn"))
+    assert violations(metadata(document, contract, app)) == [
+        "charter-app -> burn: inference dependencies belong in external tracker binaries"
+    ]
+    app["dependencies"].pop()
     assert violations(metadata(package("new-crate", "crates/new-crate"))) == [
         "new-crate: classify this workspace member in check-layers.py"
     ]

@@ -1,6 +1,6 @@
 //! Host requests and asynchronous answers, independent of drawing.
 
-use crate::{LoopRegion, Picture, Saved, Tracker};
+use crate::{LoopRegion, Picture, Saved, TimingAssets, Tracker};
 use charter_audio::{Peaks, Spectrum};
 use charter_document::{FileName, ResolvedTime};
 use charter_plugin::SongResource;
@@ -55,10 +55,22 @@ pub enum Request {
     ChooseSnapshotFolder,
     /// Ask the user to choose an `FFmpeg` binary, and pass it to [`Answer::UsedFfmpegPath`].
     ChooseFfmpeg,
+    /// Ask the user to choose a timing tracker binary, and pass it to [`Answer::UsedTrackerPath`].
+    ChooseTracker {
+        /// Which tracker executable the user is picking.
+        tracker: Tracker,
+    },
     /// Install a verified `FFmpeg` release after the user agrees.
     InstallFfmpeg {
         /// Identity to echo with installation progress and result.
         ticket: Ticket,
+    },
+    /// Install a verified standalone timing tracker release after the user agrees.
+    InstallTracker {
+        /// Identity to echo with installation progress and result.
+        ticket: Ticket,
+        /// Which tracker executable to install.
+        tracker: Tracker,
     },
     /// Remove the kept changes: they were saved or thrown away.
     DropAutosave,
@@ -132,8 +144,8 @@ pub enum Request {
         file: PathBuf,
     },
     /// Find the timing of the audio in `file` at `ticks_per_beat` and pass it to
-    /// [`TimingJob::Found`], or call [`TimingJob::WeightsNeeded`] when the beat tracker's
-    /// weights are not there yet.
+    /// [`TimingJob::Found`], or call [`TimingJob::DownloadNeeded`] when the tracker executable
+    /// and/or model weights are not there yet.
     FindTiming {
         /// Identity to echo in every result of this search.
         ticket: Ticket,
@@ -177,8 +189,8 @@ pub enum Request {
         /// of the host.
         resources: Vec<(PathBuf, PathBuf, SongResource)>,
     },
-    /// Download the beat tracker's weights, the user having agreed, telling
-    /// [`TimingJob::WeightsProgress`] how far it has got, then find the timing asked for.
+    /// Download the missing tracker binary and/or model weights, the user having agreed, telling
+    /// [`TimingJob::DownloadProgress`] how far it has got, then find the timing asked for.
     DownloadWeights {
         /// Identity of the search waiting for these weights.
         ticket: Ticket,
@@ -224,7 +236,16 @@ pub enum Answer {
         /// Identity of the installation that produced the result.
         ticket: Ticket,
         /// What the installer reported.
-        result: FfmpegJob,
+        result: InstallJob,
+    },
+    /// Progress or result of installing a standalone timing tracker executable.
+    TrackerInstall {
+        /// Identity of the installation that produced the result.
+        ticket: Ticket,
+        /// Tracker being installed.
+        tracker: Tracker,
+        /// What the installer reported.
+        result: InstallJob,
     },
     /// The song in `path` was read, holding `bytes`.
     Opened {
@@ -391,6 +412,20 @@ pub enum Answer {
         /// Binary the user chose.
         path: PathBuf,
     },
+    /// A timing tracker binary was looked for and found at `binary`, or not found at all.
+    TrackerFound {
+        /// Tracker that was probed.
+        tracker: Tracker,
+        /// Where its executable is, if anywhere.
+        binary: Option<PathBuf>,
+    },
+    /// A timing tracker uses the binary at `path` from now on.
+    UsedTrackerPath {
+        /// Tracker the user configured.
+        tracker: Tracker,
+        /// Binary the user chose.
+        path: PathBuf,
+    },
 }
 
 /// Progress and outcome of one automatic timing search.
@@ -405,10 +440,10 @@ pub enum TimingJob {
     },
     /// Share of the search completed, from zero to one.
     FindingProgress(f32),
-    /// Model weights must be downloaded before searching.
-    WeightsNeeded,
-    /// Share of the weights downloaded, from zero to one.
-    WeightsProgress(f32),
+    /// The tracker executable and/or model weights must be downloaded before searching.
+    DownloadNeeded(TimingAssets),
+    /// Share of the binary/weights download completed, from zero to one.
+    DownloadProgress(f32),
     /// The model needs permission to run on the CPU.
     GpuMissing,
 }
@@ -453,9 +488,10 @@ pub enum AudioJob {
     },
 }
 
-/// Progress and outcome of installing an `FFmpeg` binary.
+/// Progress and outcome of installing an external executable (`FFmpeg`, `beatthis-cli`, or
+/// `timingator-cli`).
 #[derive(Debug)]
-pub enum FfmpegJob {
+pub enum InstallJob {
     /// The release could not be installed.
     Failed {
         /// Why installation failed.

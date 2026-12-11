@@ -18,7 +18,7 @@ supplies built on top.
 
 | Stage | What it does | Where |
 |---|---|---|
-| Beats | [Beat This!](https://github.com/CPJKU/beat_this) (Foscarin, Schlüter and Widmer, ISMIR 2024, MIT code and weights) turns a 50 fps log-mel spectrogram into a beat and a downbeat logit a frame; peaks above one half are the beats | `charter-beatthis-burn` |
+| Beats | [Beat This!](https://github.com/CPJKU/beat_this) (Foscarin, Schlüter and Widmer, ISMIR 2024, MIT code and weights) turns a 50 fps log-mel spectrogram into a beat and a downbeat logit a frame; peaks above one half are the beats | external `beatthis-cli` binary |
 | Onsets | Spectral flux peaks, each moved back to where its hit starts: where a 5 ms trailing mean of the rectified audio first climbs a tenth of the way from the quiet before the peak to the peak, as a mapper marks a hit | `charter-audio` |
 | Refinement | The tracker's beats sit a steady few tens of milliseconds from the onsets, so they are first moved by the song's median of that; then each beat moves onto the nearest onset within 30 ms, and a beat without one counts a quarter as much | `charter-autotiming` |
 | Counting | Beats are counted against the song's median gap, so a stretch the tracker followed at half tempo stays on the song's grid, a missed beat counts two and an extra one is dropped | `charter-autotiming` |
@@ -26,21 +26,28 @@ supplies built on top.
 | Fitting | Weighted least squares a line; the tempo snaps to a whole, half or third BPM when the snapped grid stays within 5 ms of the fitted one across the line, and keeps three places otherwise; lines whose beats scatter wider than 20 ms are dropped and their neighbours' grid carries through | `charter-autotiming` |
 | Meter and timing | Bars as long as the downbeats most often are apart; the lines become [sections](format.md#anchors), each an anchor starting a bar | `charter-autotiming`, `charter-document` |
 
-The tracker is a reimplementation in burn, running on the CPU through the flex backend, and loads
-the authors' released `final0.ckpt`. Parity with the reference is pinned by fixtures from
-`crates/charter-beatthis-burn/fixtures/make.py`: a seeded tiny network's logits and a log-mel
-spectrogram, embedded in the tests. On real music the full network finds the reference's beats
-with logits within 4 × 10⁻⁴. Each 30-second chunk runs on a thread of its own, so a four-minute
-song takes about 13 seconds.
+The tracker runs in the standalone `beatthis-cli` executable from
+[cN3rd/beatthis-cli](https://github.com/cN3rd/beatthis-cli) (CPU inference through burn's flex
+backend) and loads the authors' released `final0.ckpt`. Charter decodes and resamples the song to
+mono 22.05 kHz 32-bit float WAV via `charter-audio` and pipes it to
+`beatthis-cli --weights <path> --audio -`, reading a single JSON line
+(`{"beats":[...],"downbeats":[...]}`) from stdout and fitting tempo sections in-process with
+`charter-autotiming`. Cancelling kills the child process immediately. Worker failures, non-zero
+exits and unreadable output fail the search instead of appearing as missing beats.
 
 ## In the editor
 
 Timing › Find timing with Beat This!… finds the open chart's timing and puts it in place as one
-step, saying what it found; Ctrl+Z takes it back. The first time, charter asks before it
-downloads the tracker's weights, 81 MB from the authors' server, into its data folder, where
-they stay after charter checks them against the published SHA-256 checksum; the song itself is
-never sent. The status bar shows the download and the search, which run off the window's thread;
-the host does both, and the window only asks and answers.
+step, saying what it found; Ctrl+Z takes it back. Charter looks for `beatthis-cli` and
+`timingator-cli` at the paths configured in Settings > Sounds first, then beside `charter`, then
+in charter's data folder, then on the `PATH`, just as it finds ffmpeg. Both are probed with
+`--version` (2 s timeout) off the window's thread. On Linux x86_64, macOS arm64 and Windows
+x86_64, charter can download each tool's verified GitHub release (checking `SHA256SUMS.txt` and
+`--version`) from Settings > Sounds or directly when first running automatic timing. The first
+time a model runs, charter asks before downloading the missing executable and/or weights (81 MB
+from `cloud.cp.jku.at`) into its data folder, checking every download's SHA-256 checksum; the song
+itself is never sent. The status bar shows the download and the search, which run off the window's
+thread; the host does both, and the window only asks and answers.
 
 ## How well it does
 
@@ -59,22 +66,27 @@ which is why the refinement learns the lag before it looks for each beat's onset
 
 ## Mapperatorinator's super timing
 
-Timing › Find timing with Mapperatorinator… is the alternative to Beat This!: a Rust port of
-[Mapperatorinator](https://github.com/OliBomby/Mapperatorinator)'s super timing generator in
-`charter-mapperatorinator-burn`. Its V32 model hears 16.4 seconds of audio at a time and writes
-beat, measure and timing point events; twenty passes at shifted offsets are fused into one beat
-grid and then osu! timing points. Its weights are one 416 MB GGUF file, which charter asks before
-downloading into its data folder, checking its published SHA-256 checksum as it does for Beat
-This!. [Mapperatorinator
-port](mapperatorinator.md) describes the port and how it differs from upstream.
+Timing › Find timing with Mapperatorinator… is the alternative to Beat This!: the external
+`timingator-cli` executable from
+[cN3rd/timingator-cli](https://github.com/cN3rd/timingator-cli), a Rust port of
+[Mapperatorinator](https://github.com/OliBomby/Mapperatorinator)'s super timing generator. Its V32
+model hears 16.4 seconds of audio at a time and writes beat, measure and timing point events;
+twenty passes at shifted offsets are fused into one beat grid and then osu! timing points. Its
+weights are one 416 MB GGUF file, which charter asks before downloading into its data folder
+alongside `timingator-cli` if missing, checking published SHA-256 checksums as it does for Beat
+This!. [Mapperatorinator port](mapperatorinator.md) describes the port and how it differs from
+upstream.
 
 The model writes the timing points itself, so charter fits nothing to them: each becomes a
-[section](format.md#anchors), as an imported osu! red line does. It runs on the graphics card
-through burn's wgpu backend, since on the CPU a two-minute song took over fifteen minutes; on a
-laptop RTX 3070 Ti a 3.5-minute song takes about a minute, and 40 seconds more the first time
-while its kernels are tuned. The status bar shows how many of its windows are decoded. When wgpu finds no graphics card,
-or only a software renderer, charter says so and asks whether to run it on the CPU through burn's
-flex backend instead. Super timing turns small differences in its input into different results: the same song
+[section](format.md#anchors), as an imported osu! red line does. Charter resamples the song to
+mono 16 kHz 32-bit float WAV and pipes it to
+`timingator-cli --weights <path> --audio - --device gpu --progress`, streaming NDJSON progress
+lines (`{"progress":{"done":...,"total":...}}`) and the final
+`{"points":[{"offset_us":...,"ms_per_beat":...,"meter":...},...]}` line from stdout. Cancelling
+kills the child process immediately, and the host retains the worker until the child exits rather
+than starting overlapping searches. When wgpu finds no graphics card, or only a software renderer,
+`timingator-cli` exits before reading audio or loading weights and emits `{"no_gpu":true}`, so
+charter asks whether to re-run it with `--device cpu` instead. Super timing turns small differences in its input into different results: the same song
 decoded by symphonia and resampled by rubato, as charter does, or by ffmpeg, as upstream's command
 line does, can come out with different timing points.
 

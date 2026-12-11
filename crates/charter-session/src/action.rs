@@ -196,6 +196,8 @@ pub enum Action {
     AnswerCpu(bool),
     /// Start an `FFmpeg` installation requested from the help dialog.
     InstallFfmpeg,
+    /// Start installing a standalone timing tracker executable requested from Settings.
+    InstallTracker(Tracker),
     /// Commit changes made in the settings form to the persisted model.
     ReplaceSettings(Box<crate::Settings>),
     /// Ask to close the window, prompting when edits are unsaved.
@@ -254,6 +256,8 @@ pub enum Action {
     ChooseSnapshotFolder,
     /// Asks the host to let the user choose an `FFmpeg` binary.
     ChooseFfmpeg,
+    /// Asks the host to let the user choose a standalone timing tracker binary.
+    ChooseTracker(Tracker),
     /// Plays these tones, timed from now in seconds, at the user's volumes.
     Preview(Vec<(f64, charter_audio::Tone)>),
     /// Shows the user a status or refusal message.

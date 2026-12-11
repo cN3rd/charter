@@ -287,7 +287,7 @@ mod tests {
         let declined_ticket = start(&mut session);
         session.timing.report(
             declined_ticket,
-            crate::TimingJob::WeightsNeeded,
+            crate::TimingJob::DownloadNeeded(crate::TimingAssets::Weights),
             None,
             false,
         );
@@ -297,12 +297,15 @@ mod tests {
         let accepted_ticket = start(&mut session);
         session.timing.report(
             accepted_ticket,
-            crate::TimingJob::WeightsNeeded,
+            crate::TimingJob::DownloadNeeded(crate::TimingAssets::Weights),
             None,
             false,
         );
         session.update(Action::AnswerWeights(true));
-        assert_eq!(session.search().phase(), Finding::Downloading(0.0));
+        assert_eq!(
+            session.search().phase(),
+            Finding::Downloading(crate::TimingAssets::Weights, 0.0)
+        );
         assert!(matches!(
             session.take_requests().as_slice(),
             [Request::DownloadWeights { ticket }] if *ticket == accepted_ticket

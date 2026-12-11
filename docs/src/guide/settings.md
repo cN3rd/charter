@@ -65,6 +65,8 @@ There is no separate grid-density setting.
 | Music, Note tick and Metronome volume | One level each. | 0% to 100% |
 | Subdivision volume | The clicks between beats, as a share of the metronome's. | 0% to 100%, 50% to start |
 | FFmpeg binary | The ffmpeg used when exporting Tap Tap Revenge audio. Leave it empty to use the `PATH`, or pick one with Choose FFmpeg. Charter shows the binary it found, or says that none runs. | |
+| Beat This! binary | The external `beatthis-cli` executable used by Timing > Find timing with Beat This!…. Leave it empty to look beside `charter`, in its data folder, and on the `PATH`, pick one with Choose Beat This!, or download a verified GitHub release with Install Beat This!. | |
+| Mapperatorinator binary | The external `timingator-cli` executable used by Timing > Find timing with Mapperatorinator…. Leave it empty to look beside `charter`, in its data folder, and on the `PATH`, pick one with Choose Mapperatorinator, or download a verified GitHub release with Install Mapperatorinator. | |
 
 When no ffmpeg runs at first start, charter offers installation help once; the Install help
 button beside the path stays available while ffmpeg is missing. On Windows it can download a

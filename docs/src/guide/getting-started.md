@@ -23,8 +23,12 @@ Two features need more than that:
   Charter checks the binary set under Settings > Sounds first, then the `PATH`. If neither runs,
   it offers help at first start: a verified release download on Windows or macOS, or a package
   manager command to copy on Linux. Settings can open that help again.
-- A graphics card makes Mapperatorinator, one of the two automatic timing finders, usable.
-  Without one it runs on the processor instead, much more slowly.
+- Automatic timing uses external [`beatthis-cli`](https://github.com/cN3rd/beatthis-cli) and
+  [`timingator-cli`](https://github.com/cN3rd/timingator-cli) executables. On Linux x86_64, macOS
+  arm64 and Windows x86_64, charter can download verified releases automatically on first use or
+  from Settings > Sounds; you can also place them beside `charter`, on the `PATH`, or choose their
+  paths in Settings > Sounds. A graphics card makes Mapperatorinator usable; without one it can
+  run on the processor instead, much more slowly.
 
 To build charter yourself, install Rust, and on Linux `clang`, `mold` and the ALSA headers
 (`libasound2-dev` on Debian and Ubuntu), then run `cargo run --release -p charter-app` in a clone

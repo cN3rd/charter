@@ -46,10 +46,14 @@ pub struct Window {
     open: Option<SongView>,
     /// The title last given to the host's window.
     shown_title: String,
-    /// The host's latest `FFmpeg` binary check, for the settings page.
-    ffmpeg_status: settings::FfmpegStatus,
+    /// The host's latest external binary checks, for the settings page.
+    tools: settings::ToolsStatus,
     /// How the host says to get `FFmpeg`.
     ffmpeg_help: FfmpegHelp,
+    /// How the host says to get `beatthis-cli`.
+    beatthis_help: TrackerHelp,
+    /// How the host says to get `timingator-cli`.
+    mapperatorinator_help: TrackerHelp,
     /// The timing window.
     sync: charter_timing::TimingWindow,
     /// The frame clock this frame, in seconds.
@@ -90,9 +94,7 @@ use charter_session::LoopRegion;
 use charter_session::Note;
 #[cfg(test)]
 use charter_session::Request;
-#[cfg(test)]
-use charter_session::Tracker;
-use charter_session::{Action, Answer, FfmpegHelp, FfmpegOffer, Outcome};
+use charter_session::{Action, Answer, FfmpegHelp, FfmpegOffer, Outcome, Tracker, TrackerHelp};
 use open_song::SongView;
 pub(in crate::window) use state::{ArtworkPreviews, LocalActivity, Modal, Typing, ViewActivities};
 
@@ -131,6 +133,28 @@ impl Window {
         }
     }
 
+    /// This window offering the host's installation help for external timing trackers.
+    #[must_use]
+    pub fn with_tracker_help(
+        self,
+        beatthis_help: TrackerHelp,
+        mapperatorinator_help: TrackerHelp,
+    ) -> Self {
+        Self {
+            beatthis_help,
+            mapperatorinator_help,
+            ..self
+        }
+    }
+
+    /// Host help configured for `tracker`.
+    pub(crate) const fn tracker_help(&self, tracker: Tracker) -> &TrackerHelp {
+        match tracker {
+            Tracker::BeatThis => &self.beatthis_help,
+            Tracker::Mapperatorinator => &self.mapperatorinator_help,
+        }
+    }
+
     /// This window drawing what its own fonts cannot, such as CJK song titles, in `fonts`: each
     /// a name and a font file's bytes, tried in order. The host finds them among the system's.
     #[must_use]
@@ -147,7 +171,7 @@ impl Window {
 
     /// Show whether and where the host found a usable `FFmpeg` binary.
     pub(crate) fn ffmpeg_found(&mut self, binary: Option<PathBuf>, offer: bool) {
-        if matches!(&self.ffmpeg_status, settings::FfmpegStatus::Unknown)
+        if matches!(&self.tools.ffmpeg, settings::FfmpegStatus::Unknown)
             && binary.is_none()
             && offer
         {
@@ -156,7 +180,7 @@ impl Window {
         if binary.is_some() {
             self.activities.set_open(LocalActivity::Ffmpeg, false);
         }
-        self.ffmpeg_status = binary.map_or(
+        self.tools.ffmpeg = binary.map_or(
             settings::FfmpegStatus::Missing,
             settings::FfmpegStatus::Found,
         );
@@ -164,19 +188,39 @@ impl Window {
 
     /// Show the share of an `FFmpeg` release downloaded by the host.
     pub(crate) fn ffmpeg_progress(&mut self, share: f32) {
-        self.ffmpeg_status = settings::FfmpegStatus::Downloading(share.clamp(0.0, 1.0));
+        self.tools.ffmpeg = settings::FfmpegStatus::Downloading(share.clamp(0.0, 1.0));
     }
 
     /// Show why the host could not install `FFmpeg` and allow the help to be reopened.
     fn show_ffmpeg_failed(&mut self) {
         self.activities.set_open(LocalActivity::Ffmpeg, false);
-        self.ffmpeg_status = settings::FfmpegStatus::Missing;
+        self.tools.ffmpeg = settings::FfmpegStatus::Missing;
     }
 
     /// Set the installed release as the chosen path, pending the host's version check.
     fn show_ffmpeg_installed(&mut self) {
         self.activities.set_open(LocalActivity::Ffmpeg, false);
-        self.ffmpeg_status = settings::FfmpegStatus::Unknown;
+        self.tools.ffmpeg = settings::FfmpegStatus::Unknown;
+    }
+
+    /// Show the share of a standalone tracker release downloaded by the host.
+    pub(crate) fn tracker_progress(&mut self, tracker: Tracker, share: f32) {
+        *self.tools.tracker_mut(tracker) =
+            settings::BinaryStatus::Downloading(share.clamp(0.0, 1.0));
+    }
+
+    /// Reset a tracker's install UI after a failure so install help can be reopened.
+    fn show_tracker_install_failed(&mut self, tracker: Tracker) {
+        self.activities
+            .set_open(LocalActivity::InstallTracker(tracker), false);
+        *self.tools.tracker_mut(tracker) = settings::BinaryStatus::Missing;
+    }
+
+    /// Mark a tracker as pending re-probe after installing its release binary.
+    fn show_tracker_installed(&mut self, tracker: Tracker) {
+        self.activities
+            .set_open(LocalActivity::InstallTracker(tracker), false);
+        *self.tools.tracker_mut(tracker) = settings::BinaryStatus::Unknown;
     }
 
     /// A window with no song open.
@@ -197,9 +241,23 @@ impl Window {
             Some(Outcome::SpectrumReady { file, spectrum }) => self.spectrum_ready(&file, spectrum),
             Some(Outcome::TimingFileRead(text)) => self.timing_file_read(&text),
             Some(Outcome::FfmpegFound { binary, offer }) => self.ffmpeg_found(binary, offer),
+            Some(Outcome::TrackerFound { tracker, binary }) => {
+                if binary.is_some() {
+                    self.activities
+                        .set_open(LocalActivity::InstallTracker(tracker), false);
+                }
+                self.tools.set_tracker(tracker, binary);
+            }
             Some(Outcome::FfmpegFailed) => self.show_ffmpeg_failed(),
             Some(Outcome::FfmpegInstalled) => self.show_ffmpeg_installed(),
             Some(Outcome::FfmpegProgress(share)) => self.ffmpeg_progress(share),
+            Some(Outcome::TrackerInstallFailed(tracker)) => {
+                self.show_tracker_install_failed(tracker);
+            }
+            Some(Outcome::TrackerInstalled(tracker)) => self.show_tracker_installed(tracker),
+            Some(Outcome::TrackerInstallProgress { tracker, share }) => {
+                self.tracker_progress(tracker, share);
+            }
             None
             | Some(Outcome::LayerRenamed | Outcome::ChartOpened | Outcome::TimingEdited(_)) => {}
         }
@@ -249,7 +307,7 @@ pub(crate) mod test_support {
     pub(crate) use charter_audio::{Gain, Kit, Tone};
     pub(crate) use charter_session::Saved;
     pub(crate) use charter_session::Sound;
-    pub(crate) use charter_session::{AudioJob, FfmpegJob, TimingJob};
+    pub(crate) use charter_session::{AudioJob, InstallJob, TimingAssets, TimingJob, TrackerHelp};
 
     /// View and model kept side by side for in-memory egui tests.
     #[derive(Debug)]
@@ -311,6 +369,15 @@ pub(crate) mod test_support {
             self.window.ffmpeg_help = ffmpeg_help;
             self
         }
+        pub(crate) fn with_tracker_help(
+            mut self,
+            beatthis: TrackerHelp,
+            mapperatorinator: TrackerHelp,
+        ) -> Self {
+            self.window =
+                std::mem::take(&mut self.window).with_tracker_help(beatthis, mapperatorinator);
+            self
+        }
         pub(crate) fn with_fallback_fonts(mut self, fonts: Vec<(String, Vec<u8>)>) -> Self {
             self.window = std::mem::take(&mut self.window).with_fallback_fonts(fonts);
             self
@@ -352,9 +419,21 @@ pub(crate) mod test_support {
             self.answer(Answer::Timing { ticket, result });
         }
 
-        pub(crate) fn answer_ffmpeg(&mut self, result: FfmpegJob) {
+        pub(crate) fn answer_ffmpeg(&mut self, result: InstallJob) {
             let ticket = self.session.ffmpeg_ticket().expect("install is pending");
             self.answer(Answer::Ffmpeg { ticket, result });
+        }
+
+        pub(crate) fn answer_tracker_install(&mut self, tracker: Tracker, result: InstallJob) {
+            let ticket = self
+                .session
+                .tracker_install_ticket(tracker)
+                .expect("tracker install is pending");
+            self.answer(Answer::TrackerInstall {
+                ticket,
+                tracker,
+                result,
+            });
         }
 
         pub(crate) fn strip(&mut self) -> Option<notefield::Strip<'_>> {

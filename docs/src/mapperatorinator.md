@@ -1,23 +1,27 @@
 ---
 type: Design Note
 title: Mapperatorinator port
-description: What charter-mapperatorinator-burn is, how it times a song, and how it differs from Mapperatorinator's own model and code.
+description: What timingator-cli is, how it times a song, and how it differs from Mapperatorinator's own model and code.
 tags: [timing, machine-learning, osu, burn, draft]
 status: draft
 ---
 
 # Mapperatorinator port
 
-`charter-mapperatorinator-burn` finds a song's osu! timing points from its audio with the timing
-part of [Mapperatorinator](https://github.com/OliBomby/Mapperatorinator), OliBomby's osu! beatmap
+[`timingator-cli`](https://github.com/cN3rd/timingator-cli) finds a song's osu! timing points from
+its audio with the timing part of
+[Mapperatorinator](https://github.com/OliBomby/Mapperatorinator), OliBomby's osu! beatmap
 generator, ported from Python to Rust. It runs Mapperatorinator's V32 model in
 [burn](https://burn.dev), on the graphics card through wgpu or on the CPU through flex, and
-reproduces its super timing generator around it. Timing › Find timing with Mapperatorinator… calls
-it, and [Automatic timing](autotiming.md) says what charter does with the timing points it returns.
+reproduces its super timing generator around it. Timing › Find timing with Mapperatorinator…
+invokes its standalone `timingator-cli` executable, and [Automatic timing](autotiming.md) says
+what charter does with the timing points it returns.
 
-The crate's API is a `Timer` loaded from the model's GGUF file, `Timer::run` over mono samples at
-16 kHz divided by their peak, and `graphics_card` to ask whether wgpu has a card to run on. No burn
-type crosses it, so `charter-app` runs it without depending on burn.
+The crate's library API is a `Timer` loaded from the model's GGUF file, `Timer::run` over mono
+samples at 16 kHz divided by their peak, and `graphics_card` to ask whether wgpu has a card to run
+on. Its standalone `timingator-cli` executable (`--version`, `--weights`, `--audio <wav|->`,
+`--device gpu|cpu`, `--progress`) lets charter invoke it as an external child process without
+linking burn or wgpu, downloading multiplatform releases from GitHub on demand.
 
 ## Timing a song
 
@@ -132,7 +136,6 @@ float32 on a laptop RTX 3070 Ti with upstream's TF32 off. Upstream paths below a
 
 The GGUF file is published at
 [cnf3rd/timingator-v32-f16-gguf](https://huggingface.co/cnf3rd/timingator-v32-f16-gguf); the
-crate's README has its URL and checksum. Charter downloads it on first use, after asking, into its
-data folder. Mapperatorinator is MIT-licensed, and so is the port: `LICENSE` is upstream's licence
-and `NOTICE` lists what comes from where, scipy's peak finding and ggml's block formats included.
-Both ship in every package as `licenses/mapperatorinator-*`.
+`timingator-cli` repository's README has its URL and checksum. Charter downloads it on
+first use, after asking, into its data folder. Mapperatorinator is MIT-licensed, and so is the
+port: `LICENSE` and `NOTICE` ship with `timingator-cli`'s own release packages.

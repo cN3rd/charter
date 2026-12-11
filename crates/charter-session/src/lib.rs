@@ -17,14 +17,17 @@ pub mod settings;
 mod test_support;
 
 pub use action::{Action, Note};
-pub use charter_editor::{playback::LoopRegion, timing_search::Tracker};
+pub use charter_editor::{
+    playback::LoopRegion,
+    timing_search::{TimingAssets, Tracker},
+};
 pub use direction::Direction;
 pub use edit::Edit;
 pub use files::{
     Discard, Files, FormatId, Leaving, Offer, Prompt, Restoring, TagTarget, UNKNOWN_ARTIST,
     UNTITLED,
 };
-pub use host::{Answer, AudioJob, FfmpegJob, Request, Ticket, TimingJob};
+pub use host::{Answer, AudioJob, InstallJob, Request, Ticket, TimingJob};
 pub use playback::{EmbeddedArtwork, Playback, Sounds};
 pub use session::{Clipboard, Clipped, Opened, Outcome, Question, RecoveryPlan, Session};
 pub use settings::{
@@ -70,6 +73,25 @@ pub enum FfmpegOffer {
     Command(String),
     /// No installation action is available.
     Nothing,
+}
+
+/// What the host offers to help install an external timing tracker executable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrackerHelp {
+    /// Instructions shown to the user.
+    pub text: String,
+    /// Whether a prebuilt release can be downloaded through [`Request::InstallTracker`].
+    pub downloadable: bool,
+}
+
+impl Default for TrackerHelp {
+    fn default() -> Self {
+        Self {
+            text: "Install the timing tracker executable and set its path in Settings > Sounds."
+                .to_owned(),
+            downloadable: false,
+        }
+    }
 }
 
 /// An artwork file and its downscaled RGBA preview, independent of the renderer.

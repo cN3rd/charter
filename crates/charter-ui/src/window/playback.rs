@@ -22,8 +22,8 @@ impl Window {
     }
     /// User-facing audio load or timing-discovery status.
     pub(super) fn audio_state(&self, session: &super::Session) -> String {
-        if let crate::settings::FfmpegStatus::Downloading(share) = &self.ffmpeg_status {
-            return format!("Downloading ffmpeg, {:.0}%", share * 100.0);
+        if let Some(downloading) = self.tools.downloading_label() {
+            return downloading;
         }
         let audio = match (session.audio_file(), Self::loaded(session)) {
             (None, _) => AudioState::Missing,

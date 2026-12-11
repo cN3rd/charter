@@ -7,8 +7,8 @@
 use self::activity::TimingReport;
 use self::edit::refused;
 use crate::{
-    Action, Answer, AudioJob, FfmpegJob, Files, Leaving, Playback, Prompt, Request, Settings,
-    Ticket, TimingJob,
+    Action, Answer, AudioJob, Files, InstallJob, Leaving, Playback, Prompt, Request, Settings,
+    Ticket, TimingJob, Tracker,
 };
 use charter_audio::playback::{Analysis, AudioStatus, Loaded, OfFile};
 use charter_document::{LaneIndex, Tick};
@@ -38,12 +38,30 @@ pub enum Outcome {
         /// Whether to offer installation help for the first missing check.
         offer: bool,
     },
+    /// Display a check of a timing tracker binary.
+    TrackerFound {
+        /// Tracker that was probed.
+        tracker: Tracker,
+        /// The usable binary, if one was found.
+        binary: Option<std::path::PathBuf>,
+    },
     /// Reset the installation UI after an unsuccessful download.
     FfmpegFailed,
     /// Reset the installation UI after a successful download.
     FfmpegInstalled,
     /// Show download progress.
     FfmpegProgress(f32),
+    /// Reset a tracker's installation UI after an unsuccessful download.
+    TrackerInstallFailed(Tracker),
+    /// Reset a tracker's installation UI after a successful download.
+    TrackerInstalled(Tracker),
+    /// Show a tracker release's download progress.
+    TrackerInstallProgress {
+        /// Tracker being downloaded.
+        tracker: Tracker,
+        /// Share downloaded, from zero to one.
+        share: f32,
+    },
     /// A layer name edit has finished and its draft needs attention.
     LayerRenamed,
     /// The chart changed and lane key state must be cleared.
@@ -303,8 +321,12 @@ pub struct Session {
     timing: activity::TimingActivity,
     /// Audio source and the only decoder allowed to report its results.
     audio: activity::AudioActivity,
-    /// Current external installer.
-    ffmpeg: activity::FfmpegActivity,
+    /// Current external `FFmpeg` installer.
+    ffmpeg: activity::InstallActivity,
+    /// Current external `beatthis-cli` installer.
+    beatthis_install: activity::InstallActivity,
+    /// Current external `timingator-cli` installer.
+    mapperatorinator_install: activity::InstallActivity,
     /// The user-facing status or refusal message shown over the editor.
     message: Option<String>,
     /// Choices kept by the host between runs.
@@ -329,10 +351,10 @@ impl Session {
     /// All pending user questions; the first owns modal input.
     pub fn questions(&self) -> impl Iterator<Item = Question> + '_ {
         let timing = match self.timing.search().phase() {
-            Finding::Asking => Some(Question::DownloadWeights),
+            Finding::Asking(_) => Some(Question::DownloadWeights),
             Finding::NoGpu => Some(Question::RunOnCpu),
             Finding::Review => Some(Question::ReviewFoundTiming),
-            Finding::Idle | Finding::Downloading(_) | Finding::Running(_) => None,
+            Finding::Idle | Finding::Downloading(..) | Finding::Running(_) => None,
         };
         self.files
             .questions()
@@ -444,6 +466,7 @@ impl Session {
             Action::ChooseArtwork => self.request(Request::ChooseArtwork),
             Action::ChooseSnapshotFolder => self.request(Request::ChooseSnapshotFolder),
             Action::ChooseFfmpeg => self.request(Request::ChooseFfmpeg),
+            Action::ChooseTracker(tracker) => self.request(Request::ChooseTracker { tracker }),
             Action::Preview(clicks) => self.request(Request::Preview {
                 clicks,
                 volumes: self.settings.volumes,
@@ -468,9 +491,22 @@ impl Session {
                     self.request(Request::InstallFfmpeg { ticket });
                 }
             }
+            Action::InstallTracker(tracker) => {
+                if self.tracker_install(tracker).ticket().is_none() {
+                    let ticket = self.mint_ticket();
+                    self.tracker_install_mut(tracker).start(ticket);
+                    self.request(Request::InstallTracker { ticket, tracker });
+                }
+            }
             Action::ReplaceSettings(settings) => {
                 if self.settings.ffmpeg_path != settings.ffmpeg_path {
                     self.ffmpeg.cancel();
+                }
+                if self.settings.beatthis_path != settings.beatthis_path {
+                    self.beatthis_install.cancel();
+                }
+                if self.settings.mapperatorinator_path != settings.mapperatorinator_path {
+                    self.mapperatorinator_install.cancel();
                 }
                 self.settings = *settings;
             }
@@ -732,12 +768,28 @@ impl Session {
                     ticket,
                     matches!(
                         result,
-                        FfmpegJob::Failed { .. } | FfmpegJob::Installed { .. }
+                        InstallJob::Failed { .. } | InstallJob::Installed { .. }
                     ),
                 ) {
                     return None;
                 }
                 return Some(self.answer_ffmpeg(result));
+            }
+            Answer::TrackerInstall {
+                ticket,
+                tracker,
+                result,
+            } => {
+                if !self.tracker_install_mut(tracker).accept(
+                    ticket,
+                    matches!(
+                        result,
+                        InstallJob::Failed { .. } | InstallJob::Installed { .. }
+                    ),
+                ) {
+                    return None;
+                }
+                return Some(self.answer_tracker_install(tracker, result));
             }
             Answer::Opened { path, bytes } => self.open_bytes(&path, &bytes),
             Answer::OpenedDemo => self.open_demo(),
@@ -779,6 +831,7 @@ impl Session {
                 self.playback.stop();
             }
             Answer::UsedFfmpegPath { path } => self.use_ffmpeg_path(&path),
+            Answer::UsedTrackerPath { tracker, path } => self.use_tracker_path(tracker, &path),
             Answer::Saved(result) => self.saved(&result),
             Answer::Playhead(seconds) => self.answer_playhead(seconds),
             Answer::TimingFileFailed { why } => {
@@ -810,6 +863,9 @@ impl Session {
             Answer::FfmpegFound { binary } => {
                 let offer = binary.is_none() && self.offer_ffmpeg_if_new();
                 return Some(Outcome::FfmpegFound { binary, offer });
+            }
+            Answer::TrackerFound { tracker, binary } => {
+                return Some(Outcome::TrackerFound { tracker, binary });
             }
         }
         None
@@ -878,17 +934,52 @@ impl Session {
     }
 
     /// Apply progress or a result from the current `FFmpeg` installation.
-    fn answer_ffmpeg(&mut self, result: FfmpegJob) -> Outcome {
+    fn answer_ffmpeg(&mut self, result: InstallJob) -> Outcome {
         match result {
-            FfmpegJob::Failed { why } => {
+            InstallJob::Failed { why } => {
                 self.message = Some(format!("ffmpeg did not install: {why}"));
                 Outcome::FfmpegFailed
             }
-            FfmpegJob::Installed { path } => {
+            InstallJob::Installed { path } => {
                 self.use_ffmpeg_path(&path);
                 Outcome::FfmpegInstalled
             }
-            FfmpegJob::Progress(share) => Outcome::FfmpegProgress(share),
+            InstallJob::Progress(share) => Outcome::FfmpegProgress(share),
+        }
+    }
+
+    /// Apply progress or a result from a standalone tracker installation.
+    fn answer_tracker_install(&mut self, tracker: Tracker, result: InstallJob) -> Outcome {
+        let name = match tracker {
+            Tracker::BeatThis => "beatthis-cli",
+            Tracker::Mapperatorinator => "timingator-cli",
+        };
+        match result {
+            InstallJob::Failed { why } => {
+                self.message = Some(format!("{name} did not install: {why}"));
+                Outcome::TrackerInstallFailed(tracker)
+            }
+            InstallJob::Installed { path } => {
+                self.use_tracker_path(tracker, &path);
+                Outcome::TrackerInstalled(tracker)
+            }
+            InstallJob::Progress(share) => Outcome::TrackerInstallProgress { tracker, share },
+        }
+    }
+
+    /// The installation activity for `tracker`.
+    const fn tracker_install(&self, tracker: Tracker) -> &activity::InstallActivity {
+        match tracker {
+            Tracker::BeatThis => &self.beatthis_install,
+            Tracker::Mapperatorinator => &self.mapperatorinator_install,
+        }
+    }
+
+    /// Mutable installation activity for `tracker`.
+    const fn tracker_install_mut(&mut self, tracker: Tracker) -> &mut activity::InstallActivity {
+        match tracker {
+            Tracker::BeatThis => &mut self.beatthis_install,
+            Tracker::Mapperatorinator => &mut self.mapperatorinator_install,
         }
     }
 
@@ -1048,6 +1139,12 @@ impl Session {
         self.ffmpeg.ticket()
     }
 
+    /// The standalone tracker installation the host may still report.
+    #[must_use]
+    pub const fn tracker_install_ticket(&self, tracker: Tracker) -> Option<Ticket> {
+        self.tracker_install(tracker).ticket()
+    }
+
     /// The export the host may still report.
     #[must_use]
     pub const fn export_ticket(&self) -> Option<Ticket> {
@@ -1100,6 +1197,13 @@ impl Session {
     pub(crate) fn use_ffmpeg_path(&mut self, path: &std::path::Path) {
         self.ffmpeg.cancel();
         self.settings.ffmpeg_path = path.to_string_lossy().into_owned();
+    }
+
+    /// Remember the host's selected or newly installed standalone tracker binary.
+    pub(crate) fn use_tracker_path(&mut self, tracker: Tracker, path: &std::path::Path) {
+        self.tracker_install_mut(tracker).cancel();
+        self.settings
+            .set_tracker_path(tracker, path.to_string_lossy().into_owned());
     }
 
     /// Mark the first missing `FFmpeg` check as offered to the user.
@@ -1536,9 +1640,12 @@ mod tests {
             charter_document::TicksPerBeat::default(),
             Tracker::BeatThis,
         );
-        session
-            .timing
-            .report(ticket, TimingJob::WeightsNeeded, None, false);
+        session.timing.report(
+            ticket,
+            TimingJob::DownloadNeeded(crate::TimingAssets::Weights),
+            None,
+            false,
+        );
         assert!(matches!(session.question(), Some(Question::NewSong)));
         session.files.before_replace(true, crate::Discard::Close);
         assert!(matches!(session.question(), Some(Question::SaveChanges)));

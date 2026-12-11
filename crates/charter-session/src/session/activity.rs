@@ -60,9 +60,12 @@ impl TimingActivity {
         self.cancel();
     }
 
-    /// Resolve a weights question only while this search is asking it.
+    /// Resolve a download question only while this search is asking it.
     pub(super) fn weights(&mut self, accept: bool) -> Option<Ticket> {
-        if self.search.phase() != charter_editor::timing_search::Finding::Asking {
+        if !matches!(
+            self.search.phase(),
+            charter_editor::timing_search::Finding::Asking(_)
+        ) {
             return None;
         }
         if accept && let Some(ticket) = self.ticket {
@@ -114,12 +117,12 @@ impl TimingActivity {
                 self.search.progress(share);
                 None
             }
-            TimingJob::WeightsNeeded => {
-                self.search.weights_needed();
+            TimingJob::DownloadNeeded(assets) => {
+                self.search.download_needed(assets);
                 None
             }
-            TimingJob::WeightsProgress(share) => {
-                self.search.weights_progress(share);
+            TimingJob::DownloadProgress(share) => {
+                self.search.download_progress(share);
                 None
             }
             TimingJob::GpuMissing => {
@@ -168,11 +171,11 @@ impl AudioActivity {
     }
 }
 
-/// The current installation, independent of timing and audio.
+/// One external binary installation, independent of timing and audio.
 #[derive(Debug, Default)]
-pub(super) struct FfmpegActivity(Option<Ticket>);
+pub(super) struct InstallActivity(Option<Ticket>);
 
-impl FfmpegActivity {
+impl InstallActivity {
     /// The active installer's identity.
     pub(super) const fn ticket(&self) -> Option<Ticket> {
         self.0

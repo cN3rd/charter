@@ -844,13 +844,90 @@ mod tests {
             session
                 .answer(Answer::Ffmpeg {
                     ticket: session.ffmpeg_ticket().unwrap(),
-                    result: crate::FfmpegJob::Failed {
+                    result: crate::InstallJob::Failed {
                         why: "offline".into(),
                     },
                 })
                 .is_some()
         );
         assert_eq!(session.message(), Some("ffmpeg did not install: offline"));
+    }
+
+    #[test]
+    fn tracker_binary_choice_probe_and_install_update_settings_and_outcomes() {
+        let mut session = Session::default();
+        session.update(crate::Action::ChooseTracker(crate::Tracker::BeatThis));
+        assert_eq!(
+            session.take_requests(),
+            [Request::ChooseTracker {
+                tracker: crate::Tracker::BeatThis,
+            }]
+        );
+        let path = PathBuf::from("tools/beatthis-cli");
+        assert!(
+            session
+                .answer(Answer::UsedTrackerPath {
+                    tracker: crate::Tracker::BeatThis,
+                    path: path.clone(),
+                })
+                .is_none()
+        );
+        assert_eq!(
+            session.settings().tracker_path(crate::Tracker::BeatThis),
+            path.to_string_lossy()
+        );
+        let outcome = session.answer(Answer::TrackerFound {
+            tracker: crate::Tracker::Mapperatorinator,
+            binary: Some(PathBuf::from("tools/timingator-cli")),
+        });
+        assert!(matches!(
+            outcome,
+            Some(crate::Outcome::TrackerFound {
+                tracker: crate::Tracker::Mapperatorinator,
+                binary: Some(found),
+            }) if found == Path::new("tools/timingator-cli")
+        ));
+
+        session.update(crate::Action::InstallTracker(crate::Tracker::BeatThis));
+        let ticket = session
+            .tracker_install_ticket(crate::Tracker::BeatThis)
+            .unwrap();
+        assert_eq!(
+            session.take_requests(),
+            [Request::InstallTracker {
+                ticket,
+                tracker: crate::Tracker::BeatThis,
+            }]
+        );
+        assert!(matches!(
+            session.answer(Answer::TrackerInstall {
+                ticket,
+                tracker: crate::Tracker::BeatThis,
+                result: crate::InstallJob::Progress(0.5),
+            }),
+            Some(crate::Outcome::TrackerInstallProgress {
+                tracker: crate::Tracker::BeatThis,
+                share,
+            }) if (share - 0.5).abs() < f32::EPSILON
+        ));
+        assert!(matches!(
+            session.answer(Answer::TrackerInstall {
+                ticket,
+                tracker: crate::Tracker::BeatThis,
+                result: crate::InstallJob::Installed {
+                    path: PathBuf::from("/data/beatthis-cli/beatthis-cli"),
+                },
+            }),
+            Some(crate::Outcome::TrackerInstalled(crate::Tracker::BeatThis))
+        ));
+        assert_eq!(
+            session.settings().beatthis_path,
+            "/data/beatthis-cli/beatthis-cli"
+        );
+        assert_eq!(
+            session.tracker_install_ticket(crate::Tracker::BeatThis),
+            None
+        );
     }
 
     #[test]

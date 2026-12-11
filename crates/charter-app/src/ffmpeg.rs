@@ -1,15 +1,18 @@
 //! Finding the `FFmpeg` binary used when a game export needs converted audio.
 
-use std::io::{self, Read, Seek, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::mpsc::Sender;
 
-use charter_session::{Answer, FfmpegHelp, FfmpegJob, FfmpegOffer, Session, Ticket};
-use sha2::{Digest, Sha256};
+use charter_session::{Answer, FfmpegHelp, FfmpegOffer, InstallJob, Session, Ticket};
 use ureq::ResponseExt;
 
+use crate::binary::{
+    Install, InstallProgress, InstallUpdate, Platform, Probe, ProbeUpdate, activate_staged,
+    cleanup_partials, copy_verified, extract_zip_binary, installed_with_dirs, native_platform,
+    publish_binary, set_executable,
+};
 use crate::report::chain;
 
 /// Probe and installation activities serving the host's `FFmpeg` setting.
@@ -21,227 +24,6 @@ pub(crate) struct Ffmpeg {
     folder: Option<PathBuf>,
     /// Download worker, while one is running.
     install: Install,
-}
-
-/// Resolution of one configured executable, independently of any installation.
-#[derive(Debug, Default)]
-enum Probe {
-    /// No configured path has been resolved yet.
-    #[default]
-    Unchecked,
-    /// Probe of the current selection on a worker.
-    Checking {
-        /// Setting being checked.
-        configured: String,
-        /// Worker's resolved path.
-        work: Receiver<Option<PathBuf>>,
-    },
-    /// The selection has been probed.
-    Checked {
-        /// Setting that was resolved.
-        configured: String,
-        /// Executable that passed the probe, when one was found.
-        binary: Option<PathBuf>,
-    },
-}
-
-/// Installation activity, independent of the configured-path probe.
-#[derive(Debug, Default)]
-enum Install {
-    /// No installation owns the release folder.
-    #[default]
-    Idle,
-    /// Archive download, verification, extraction and activation.
-    Running {
-        /// Request identity.
-        ticket: Ticket,
-        /// Worker's progress and result.
-        work: Receiver<Progress>,
-        /// Cooperative cancellation checked between reads and activation.
-        cancelled: Arc<AtomicBool>,
-    },
-    /// Cancelled worker retained until it stops touching staged files.
-    Stopping {
-        /// Request identity still owned by the worker.
-        ticket: Ticket,
-        /// Worker channel retained to prevent overlapping installs.
-        work: Receiver<Progress>,
-        /// The cancelled worker's own flag.
-        cancelled: Arc<AtomicBool>,
-    },
-}
-
-/// A download worker's progress or outcome.
-#[derive(Debug)]
-enum Progress {
-    /// This share of the archive has arrived.
-    Downloaded(f32),
-    /// Installed binary, or why it could not be installed.
-    Finished(Result<PathBuf, String>),
-}
-
-/// One probe poll, including a stopped worker distinct from no binary being found.
-enum ProbeUpdate {
-    /// No probe is active.
-    Idle,
-    /// Probe worker has not finished.
-    Checking,
-    /// Current selection resolved to an optional validated binary.
-    Resolved(Option<PathBuf>),
-    /// Probe worker exited without a result.
-    Stopped,
-}
-
-impl Probe {
-    /// Begin a probe only when the configured setting has changed, including A→B→A.
-    fn start(
-        &mut self,
-        selected: &str,
-        find: impl FnOnce(&str) -> Option<PathBuf> + Send + 'static,
-    ) -> bool {
-        let current = match self {
-            Self::Unchecked => None,
-            Self::Checking { configured, .. } | Self::Checked { configured, .. } => {
-                Some(configured.as_str())
-            }
-        };
-        if current == Some(selected) {
-            return false;
-        }
-        let configured = selected.to_owned();
-        let chosen = configured.clone();
-        let (send, work) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            drop(send.send(find(&chosen)));
-        });
-        *self = Self::Checking { configured, work };
-        true
-    }
-
-    /// Validated executable for exports, or none while probing and when unavailable.
-    fn binary(&self) -> Option<&Path> {
-        match self {
-            Self::Checked { binary, .. } => binary.as_deref(),
-            Self::Unchecked | Self::Checking { .. } => None,
-        }
-    }
-
-    /// Resolve a probe once, disregarding any superseded worker's result.
-    fn poll(&mut self) -> ProbeUpdate {
-        let Self::Checking { configured, work } = self else {
-            return ProbeUpdate::Idle;
-        };
-        let (result, binary) = match work.try_recv() {
-            Ok(binary) => (ProbeUpdate::Resolved(binary.clone()), binary),
-            Err(TryRecvError::Empty) => return ProbeUpdate::Checking,
-            Err(TryRecvError::Disconnected) => (ProbeUpdate::Stopped, None),
-        };
-        *self = Self::Checked {
-            configured: configured.clone(),
-            binary,
-        };
-        result
-    }
-}
-
-/// One installer poll; only a terminal result releases its active worker.
-enum InstallUpdate {
-    /// No installation owns the release folder.
-    Idle,
-    /// Active worker has no new result yet.
-    Running,
-    /// Download progress from a request.
-    Progress(Ticket, f32),
-    /// Worker completed with a binary or failure.
-    Finished(Ticket, Result<PathBuf, String>),
-}
-
-impl Install {
-    /// The request whose worker still owns the release folder.
-    const fn ticket(&self) -> Option<Ticket> {
-        match self {
-            Self::Idle => None,
-            Self::Running { ticket, .. } | Self::Stopping { ticket, .. } => Some(*ticket),
-        }
-    }
-
-    /// Start a validated source and folder; the host checks conflicts first.
-    fn start(&mut self, ticket: Ticket, source: Source, folder: PathBuf) -> Result<(), String> {
-        if !matches!(self, Self::Idle) {
-            return Err("an ffmpeg installation is already running".into());
-        }
-        let (send, work) = std::sync::mpsc::channel();
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let worker_cancelled = Arc::clone(&cancelled);
-        std::thread::spawn(move || {
-            if worker_cancelled.load(Ordering::Relaxed)
-                || send.send(Progress::Downloaded(0.0)).is_err()
-            {
-                return;
-            }
-            let result = fetch_and_install(&folder, source, &send, &worker_cancelled);
-            if !worker_cancelled.load(Ordering::Relaxed) {
-                drop(send.send(Progress::Finished(result)));
-            }
-        });
-        *self = Self::Running {
-            ticket,
-            work,
-            cancelled,
-        };
-        Ok(())
-    }
-
-    /// Ask the worker to stop and retain it until disconnect to prevent overlapping writes.
-    fn cancel(&mut self) {
-        if let Self::Stopping { cancelled, .. } = self {
-            cancelled.store(true, Ordering::Relaxed);
-        }
-        if matches!(self, Self::Running { .. })
-            && let Self::Running {
-                ticket,
-                work,
-                cancelled,
-            } = std::mem::take(self)
-        {
-            cancelled.store(true, Ordering::Relaxed);
-            *self = Self::Stopping {
-                ticket,
-                work,
-                cancelled,
-            };
-        }
-    }
-
-    /// Consume one worker message; a stopping worker never emits a stale answer.
-    fn poll(&mut self) -> InstallUpdate {
-        let (ticket, work) = match self {
-            Self::Idle => return InstallUpdate::Idle,
-            Self::Running { ticket, work, .. } => (*ticket, work),
-            Self::Stopping { work, .. } => loop {
-                match work.try_recv() {
-                    Ok(_) => {}
-                    Err(TryRecvError::Empty) => return InstallUpdate::Running,
-                    Err(TryRecvError::Disconnected) => {
-                        *self = Self::Idle;
-                        return InstallUpdate::Idle;
-                    }
-                }
-            },
-        };
-        match work.try_recv() {
-            Ok(Progress::Downloaded(share)) => InstallUpdate::Progress(ticket, share),
-            Ok(Progress::Finished(result)) => {
-                *self = Self::Idle;
-                InstallUpdate::Finished(ticket, result)
-            }
-            Err(TryRecvError::Empty) => InstallUpdate::Running,
-            Err(TryRecvError::Disconnected) => {
-                *self = Self::Idle;
-                InstallUpdate::Finished(ticket, Err("the download stopped".to_owned()))
-            }
-        }
-    }
 }
 
 impl Ffmpeg {
@@ -282,7 +64,7 @@ impl Ffmpeg {
         if self.install.ticket().is_some() {
             answers.push(Answer::Ffmpeg {
                 ticket,
-                result: FfmpegJob::Failed {
+                result: InstallJob::Failed {
                     why: "an ffmpeg installation is already running".to_owned(),
                 },
             });
@@ -291,7 +73,7 @@ impl Ffmpeg {
         if self.binary().is_some() {
             answers.push(Answer::Ffmpeg {
                 ticket,
-                result: FfmpegJob::Failed {
+                result: InstallJob::Failed {
                     why: "ffmpeg is already available".to_owned(),
                 },
             });
@@ -300,7 +82,7 @@ impl Ffmpeg {
         let Some(source) = source_for(platform, std::env::consts::ARCH) else {
             answers.push(Answer::Ffmpeg {
                 ticket,
-                result: FfmpegJob::Failed {
+                result: InstallJob::Failed {
                     why: "no ffmpeg download is available for this system".to_owned(),
                 },
             });
@@ -309,22 +91,27 @@ impl Ffmpeg {
         let Some(folder) = self.folder.clone() else {
             answers.push(Answer::Ffmpeg {
                 ticket,
-                result: FfmpegJob::Failed {
+                result: InstallJob::Failed {
                     why: "charter has no data folder to keep ffmpeg in".to_owned(),
                 },
             });
             return;
         };
-        if let Err(why) = self.install.start(ticket, source, folder) {
+        if let Err(why) = self
+            .install
+            .start(ticket, "ffmpeg", move |send, cancelled| {
+                fetch_and_install(&folder, source, send, cancelled)
+            })
+        {
             answers.push(Answer::Ffmpeg {
                 ticket,
-                result: FfmpegJob::Failed { why },
+                result: InstallJob::Failed { why },
             });
             return;
         }
         answers.push(Answer::Ffmpeg {
             ticket,
-            result: FfmpegJob::Progress(0.0),
+            result: InstallJob::Progress(0.0),
         });
     }
 
@@ -359,7 +146,7 @@ impl Ffmpeg {
                     if self.binary().is_none() {
                         answers.push(Answer::Ffmpeg {
                             ticket,
-                            result: FfmpegJob::Progress(share),
+                            result: InstallJob::Progress(share),
                         });
                     }
                 }
@@ -371,7 +158,7 @@ impl Ffmpeg {
                     } else {
                         answers.push(Answer::Ffmpeg {
                             ticket,
-                            result: FfmpegJob::Installed { path },
+                            result: InstallJob::Installed { path },
                         });
                     }
                     return false;
@@ -379,7 +166,7 @@ impl Ffmpeg {
                 InstallUpdate::Finished(ticket, Err(why)) => {
                     answers.push(Answer::Ffmpeg {
                         ticket,
-                        result: FfmpegJob::Failed { why },
+                        result: InstallJob::Failed { why },
                     });
                     return false;
                 }
@@ -390,51 +177,23 @@ impl Ffmpeg {
     }
 }
 
-/// Check whether a candidate executable can print its version.
+/// Check whether a candidate executable can print its `FFmpeg` version.
 fn runs(candidate: &Path) -> bool {
-    let Ok(mut child) = std::process::Command::new(candidate)
-        .arg("-version")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    let started = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) if started.elapsed() < std::time::Duration::from_secs(2) => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            Ok(None) | Err(_) => {
-                drop(child.kill());
-                drop(child.wait());
-                return false;
-            }
-        }
-    }
+    crate::binary::runs(candidate, "-version")
 }
 
 /// Check that a candidate file runs `-version`, preferring the setting over the PATH.
 pub(crate) fn installed(configured: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
     let executable = if cfg!(target_os = "windows") {
         "ffmpeg.exe"
     } else {
         "ffmpeg"
     };
-    resolve_ffmpeg(
-        configured,
-        std::env::split_paths(&path),
-        Path::is_file,
-        runs,
-        executable,
-    )
+    installed_with_dirs(configured, executable, "-version", [])
 }
 
 /// Prefer a working configured binary; otherwise find the first working `FFmpeg` on the PATH.
+#[cfg(test)]
 fn resolve_ffmpeg(
     configured: &str,
     paths: impl IntoIterator<Item = PathBuf>,
@@ -442,16 +201,7 @@ fn resolve_ffmpeg(
     runs: impl Fn(&Path) -> bool,
     executable: &str,
 ) -> Option<PathBuf> {
-    if !configured.is_empty() {
-        let path = Path::new(configured);
-        if exists(path) && runs(path) {
-            return Some(path.to_path_buf());
-        }
-    }
-    paths
-        .into_iter()
-        .map(|folder| folder.join(executable))
-        .find(|path| exists(path) && runs(path))
+    crate::binary::resolve(configured, [], paths, exists, runs, executable)
 }
 
 /// Install command for the first Linux package manager available on the PATH.
@@ -506,32 +256,6 @@ fn help(platform: Platform, command: Option<String>) -> FfmpegHelp {
             offer: command.map_or(FfmpegOffer::Nothing, FfmpegOffer::Command),
         },
         Platform::Other => FfmpegHelp::default(),
-    }
-}
-
-/// The systems charter knows how to help get `FFmpeg` on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Platform {
-    /// A release build downloads into charter's data folder.
-    Windows,
-    /// A release build downloads into charter's data folder.
-    MacOs,
-    /// The distribution's package manager installs it.
-    Linux,
-    /// The user installs it and chooses the binary.
-    Other,
-}
-
-/// Platform this binary was built for.
-pub(crate) const fn native_platform() -> Platform {
-    if cfg!(target_os = "windows") {
-        Platform::Windows
-    } else if cfg!(target_os = "macos") {
-        Platform::MacOs
-    } else if cfg!(target_os = "linux") {
-        Platform::Linux
-    } else {
-        Platform::Other
     }
 }
 
@@ -609,183 +333,34 @@ fn parse_checksum(body: &str) -> Result<String, String> {
     Ok(digest.to_ascii_lowercase())
 }
 
-/// Save an archive as it arrives, refusing an incomplete response or an untrusted checksum.
-fn copy_verified(
-    reader: &mut impl Read,
-    writer: &mut impl Write,
-    expected_sha256: &str,
-    length: Option<u64>,
-    max_bytes: u64,
-    mut check: impl FnMut() -> bool,
-    mut progress: impl FnMut(f32) -> bool,
-) -> Result<(), String> {
-    let mut buffer = vec![0_u8; 1 << 16];
-    let mut hash = Sha256::new();
-    let (mut read, mut told) = (0_u64, 0_u64);
-    loop {
-        if !check() {
-            return Err("ffmpeg download cancelled".into());
-        }
-        let count = reader
-            .read(&mut buffer)
-            .map_err(|why| format!("reading the ffmpeg download: {why}"))?;
-        if count == 0 {
-            break;
-        }
-        read = read.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
-        if read > max_bytes {
-            return Err("the ffmpeg archive is too large".into());
-        }
-        let chunk = buffer.get(..count).unwrap_or_default();
-        writer
-            .write_all(chunk)
-            .map_err(|why| format!("writing the ffmpeg download: {why}"))?;
-        hash.update(chunk);
-        if let Some(length) = length.filter(|length| *length > 0)
-            && read.saturating_mul(100).div_euclid(length) > told
-        {
-            told = read.saturating_mul(100).div_euclid(length);
-            if !progress(download_share(read, length)) {
-                return Err("ffmpeg download cancelled".into());
-            }
-        }
-    }
-    if length.is_some_and(|length| length > 0 && read != length) {
-        return Err("incomplete ffmpeg download".into());
-    }
-    if format!("{:x}", hash.finalize()) != expected_sha256 {
-        return Err("the ffmpeg download checksum does not match the published value".into());
-    }
-    Ok(())
-}
-
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_precision_loss,
-    reason = "download progress is approximate"
-)]
-/// Share of the archive received when its length is known.
-fn download_share(read: u64, length: u64) -> f32 {
-    read as f32 / length as f32
-}
-
 /// Write only this platform's `FFmpeg` entry, never an archive-supplied path.
 fn extract_binary(
     archive: impl Read + Seek,
     output: &mut impl Write,
     source: Source,
 ) -> Result<(), String> {
-    let mut zip = zip::ZipArchive::new(archive)
-        .map_err(|why| format!("the ffmpeg download is not a ZIP: {why}"))?;
     let wanted = match source {
         Source::Windows => "bin/ffmpeg.exe",
         Source::MacArm64 | Source::MacAmd64 => "ffmpeg",
     };
-    let mut found = None;
-    for index in 0..zip.len() {
-        let entry = zip
-            .by_index(index)
-            .map_err(|why| format!("cannot read the ffmpeg ZIP: {why}"))?;
-        let matches = match source {
-            Source::Windows => entry.name().ends_with("/bin/ffmpeg.exe"),
-            Source::MacArm64 | Source::MacAmd64 => entry.name() == "ffmpeg",
-        };
-        if matches {
-            found = Some(index);
-            break;
-        }
-    }
-    let index = found.ok_or_else(|| format!("the ffmpeg ZIP does not contain {wanted}"))?;
-    let mut entry = zip
-        .by_index(index)
-        .map_err(|why| format!("cannot read the ffmpeg binary in the ZIP: {why}"))?;
-    if entry.size() > 512 * 1024 * 1024 {
-        return Err("the ffmpeg binary in the ZIP is too large".into());
-    }
-    let copied = io::copy(&mut entry, output)
-        .map_err(|why| format!("could not extract ffmpeg from the ZIP: {why}"))?;
-    if copied != entry.size() {
-        return Err("the ffmpeg binary in the ZIP is incomplete".into());
-    }
-    Ok(())
-}
-
-/// Discard the archive in either case and the binary partial when installation fails.
-fn cleanup_partials<T>(
-    result: Result<T, String>,
-    archive: &Path,
-    binary_partial: &Path,
-    remove: impl Fn(&Path) -> io::Result<()>,
-) -> Result<T, String> {
-    drop(remove(archive));
-    if result.is_err() {
-        drop(remove(binary_partial));
-    }
-    result
-}
-
-/// Validate before asking the platform to replace any installed executable.
-fn activate_staged(
-    partial: &Path,
-    installed: &Path,
-    validate: impl FnOnce(&Path) -> bool,
-    publish: impl FnOnce(&Path, &Path) -> Result<(), String>,
-) -> Result<(), String> {
-    if !validate(partial) {
-        return Err("the downloaded ffmpeg could not run on this computer".into());
-    }
-    publish(partial, installed)
-}
-
-/// Publish validated bytes, restoring the previous Windows executable if activation fails.
-fn publish_binary(
-    partial: &Path,
-    installed: &Path,
-    #[cfg_attr(
-        not(target_os = "windows"),
-        expect(unused_variables, reason = "only Windows needs a backup directory")
-    )]
-    directory: &Path,
-) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        let backup = directory.join("ffmpeg.previous");
-        let had_old = installed.exists();
-        if had_old {
-            if backup.exists() {
-                return Err(format!(
-                    "{} already exists; keeping the installed ffmpeg untouched",
-                    backup.display()
-                ));
-            }
-            std::fs::rename(installed, &backup)
-                .map_err(|why| format!("{}: {why}", installed.display()))?;
-        }
-        if let Err(why) = std::fs::rename(partial, installed) {
-            if had_old {
-                std::fs::rename(&backup, installed).map_err(|restore| {
-                    format!(
-                        "{}: activation failed: {why}; restoring the previous binary failed: {restore}",
-                        installed.display()
-                    )
-                })?;
-            }
-            return Err(format!("{}: {why}", installed.display()));
-        }
-        if had_old {
-            drop(std::fs::remove_file(&backup));
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    std::fs::rename(partial, installed).map_err(|why| format!("{}: {why}", installed.display()))?;
-    Ok(())
+    extract_zip_binary(
+        archive,
+        output,
+        |name| match source {
+            Source::Windows => name.ends_with("/bin/ffmpeg.exe"),
+            Source::MacArm64 | Source::MacAmd64 => name == "ffmpeg",
+        },
+        512 * 1024 * 1024,
+        wanted,
+        "ffmpeg",
+    )
 }
 
 /// Download, verify and extract only the executable into charter's data folder.
 fn fetch_and_install(
     folder: &Path,
     source: Source,
-    progress: &Sender<Progress>,
+    progress: &Sender<InstallProgress>,
     cancelled: &AtomicBool,
 ) -> Result<PathBuf, String> {
     const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
@@ -832,10 +407,11 @@ fn fetch_and_install(
             &checksum,
             length,
             MAX_ARCHIVE_BYTES,
+            "ffmpeg",
             || !cancelled.load(Ordering::Relaxed),
             |share| {
                 !cancelled.load(Ordering::Relaxed)
-                    && progress.send(Progress::Downloaded(share)).is_ok()
+                    && progress.send(InstallProgress::Downloaded(share)).is_ok()
             },
         )?;
         file.sync_all()
@@ -855,26 +431,22 @@ fn fetch_and_install(
             .map_err(|why| format!("{}: {why}", binary_partial.display()))?;
         drop(executable);
 
-        #[cfg(target_os = "macos")]
-        {
-            use std::os::unix::fs::PermissionsExt;
-
-            let mut permissions = std::fs::metadata(&binary_partial)
-                .map_err(|why| format!("{}: {why}", binary_partial.display()))?
-                .permissions();
-            permissions.set_mode(permissions.mode() | 0o111);
-            std::fs::set_permissions(&binary_partial, permissions)
-                .map_err(|why| format!("{}: {why}", binary_partial.display()))?;
-        }
+        set_executable(&binary_partial)?;
         if cancelled.load(Ordering::Relaxed) {
             return Err("ffmpeg download cancelled".into());
         }
-        activate_staged(&binary_partial, &binary, runs, |partial, installed| {
-            if cancelled.load(Ordering::Relaxed) {
-                return Err("ffmpeg download cancelled".into());
-            }
-            publish_binary(partial, installed, &directory)
-        })?;
+        activate_staged(
+            &binary_partial,
+            &binary,
+            "ffmpeg",
+            runs,
+            |partial, installed| {
+                if cancelled.load(Ordering::Relaxed) {
+                    return Err("ffmpeg download cancelled".into());
+                }
+                publish_binary(partial, installed, "ffmpeg.previous", &directory, "ffmpeg")
+            },
+        )?;
         Ok(binary)
     })();
     cleanup_partials(result, &archive, &binary_partial, |path| {
@@ -884,22 +456,23 @@ fn fetch_and_install(
 
 #[cfg(test)]
 pub(crate) mod test_support {
-    use super::{Ffmpeg, PathBuf, Probe};
+    use super::{Ffmpeg, PathBuf};
 
     pub(crate) fn set_binary(ffmpeg: &mut Ffmpeg, binary: PathBuf) {
-        ffmpeg.probe = Probe::Checked {
-            configured: String::new(),
-            binary: Some(binary),
-        };
+        ffmpeg.probe.set_checked(Some(binary));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
+    use std::io::{self, Cursor};
+    use std::sync::Arc;
+    use std::sync::mpsc::Receiver;
 
     use super::*;
     use crate::disk::{Disk, memory::Memory};
+
+    type Progress = InstallProgress;
 
     fn running(receive: Receiver<Progress>) -> Install {
         Install::Running {
@@ -1246,6 +819,7 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             Some(3),
             512 * 1024 * 1024,
+            "ffmpeg",
             || true,
             |share| {
                 progress.push(share);
@@ -1268,6 +842,7 @@ mod tests {
             "",
             Some(u64::try_from(body.len()).unwrap()),
             u64::try_from(body.len()).unwrap(),
+            "ffmpeg",
             || true,
             |_| false,
         )
@@ -1287,6 +862,7 @@ mod tests {
             "",
             None,
             512 * 1024 * 1024,
+            "ffmpeg",
             || {
                 checkpoints += 1;
                 checkpoints == 1
@@ -1308,6 +884,7 @@ mod tests {
             expected,
             Some(3),
             512 * 1024 * 1024,
+            "ffmpeg",
             || true,
             |_| true,
         )
@@ -1320,6 +897,7 @@ mod tests {
             expected,
             Some(4),
             512 * 1024 * 1024,
+            "ffmpeg",
             || true,
             |_| true,
         )
@@ -1335,6 +913,7 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             Some(3),
             2,
+            "ffmpeg",
             || true,
             |_| true,
         )
@@ -1405,6 +984,7 @@ mod tests {
         let result = activate_staged(
             Path::new("/data/ffmpeg/ffmpeg.partial"),
             Path::new("/data/ffmpeg/ffmpeg"),
+            "ffmpeg",
             |_| false,
             |from, to| {
                 disk.rename(crate::disk::Transfer { from, to })
@@ -1458,7 +1038,7 @@ mod tests {
             &mut start_answers,
         );
         assert!(
-            matches!(start_answers.as_slice(), [Answer::Ffmpeg { result: FfmpegJob::Failed { why }, .. }] if why.contains("already"))
+            matches!(start_answers.as_slice(), [Answer::Ffmpeg { result: InstallJob::Failed { why }, .. }] if why.contains("already"))
         );
         send.send(Progress::Downloaded(0.5)).unwrap();
         let mut answers = Vec::new();
@@ -1506,13 +1086,13 @@ mod tests {
         send.send(Progress::Downloaded(0.4)).unwrap();
         assert!(ffmpeg.update(&mut answers));
         assert!(
-            matches!(answers.as_slice(), [Answer::Ffmpeg { result: FfmpegJob::Progress(share), .. }] if (*share - 0.4).abs() < f32::EPSILON)
+            matches!(answers.as_slice(), [Answer::Ffmpeg { result: InstallJob::Progress(share), .. }] if (*share - 0.4).abs() < f32::EPSILON)
         );
         send.send(Progress::Finished(Err("checksum mismatch".into())))
             .unwrap();
         assert!(!ffmpeg.update(&mut answers));
         assert!(
-            matches!(answers.last(), Some(Answer::Ffmpeg { result: FfmpegJob::Failed { why }, .. }) if why == "checksum mismatch")
+            matches!(answers.last(), Some(Answer::Ffmpeg { result: InstallJob::Failed { why }, .. }) if why == "checksum mismatch")
         );
     }
 

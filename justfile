@@ -13,7 +13,7 @@ default:
 check:
     cargo check --workspace --all-targets
 
-# Run every test, or those the arguments pick (`just test -p charter-core format_chapter`)
+# Run every test, or those the arguments pick (`just test -p charter-document format_chapter`)
 test *args:
     cargo test {{ if args == "" { "--workspace" } else { args } }}
 
@@ -40,7 +40,7 @@ layers-check:
 
 # Run the Kani proofs of every crate Kani can build
 kani:
-    cargo kani --workspace --exclude charter-beatthis-burn --exclude charter-app --exclude charter-mapperatorinator-burn
+    cargo kani --workspace --exclude charter-app
 
 # Build the book into docs/book
 docs:
@@ -118,8 +118,6 @@ dist:
     crates/charter-audio/assets/hitsounds/LICENSE-AUDIO         hit-sounds-LICENSE.txt
     crates/charter-audio/assets/hitsounds/CC0-1.0.txt           hit-sounds-CC0-1.0.txt
     crates/charter-audio/assets/hitsounds/PROVENANCE.md         hit-sounds-PROVENANCE.md
-    crates/charter-mapperatorinator-burn/LICENSE                mapperatorinator-LICENSE.txt
-    crates/charter-mapperatorinator-burn/NOTICE                 mapperatorinator-NOTICE.txt
     END
     {
         echo "# Third-party crates in this build"
@@ -129,7 +127,7 @@ dist:
         echo "| Crate | Version | Licence |"
         echo "|---|---|---|"
         # Workspace crates print their folder, `(/…)` or `(C:\…)`; repeats end `(*)`.
-        cargo tree --locked -q -e normal --target "$target" --prefix none --format '| {p} | {l} |' \
+        cargo tree --locked -q -e normal -p charter-app --target "$target" --prefix none --format '| {p} | {l} |' \
             | sed -E '/ \((\/|[A-Za-z]:)/d; s/ \((\*|proc-macro)\)//g; s/^\| (\S+) v(\S+) /| \1 | \2 /; s/\|  \|$/| see the crate |/' \
             | LC_ALL=C sort -u
     } > "$folder/licenses/THIRD-PARTY.md"

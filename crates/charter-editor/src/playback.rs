@@ -6,7 +6,7 @@ use charter_document::{
     LayerView, Measure, NoteValue, Position, ResolvedTime, Tick, TicksPerBeat, TimingView,
 };
 
-use crate::timing_search::{Finding, TimingSearch, Tracker};
+use crate::timing_search::{Finding, TimingAssets, TimingSearch, Tracker};
 
 /// Load state of the song's chosen audio.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,15 +29,25 @@ pub enum AudioState {
 )]
 pub fn audio_state(search: &TimingSearch, audio: AudioState) -> String {
     match search.phase() {
-        Finding::Downloading(share) => {
-            let name = match search.tracker() {
-                Tracker::BeatThis => "Beat This!",
-                Tracker::Mapperatorinator => "Mapperatorinator",
+        Finding::Downloading(assets, share) => {
+            let (name, binary) = match search.tracker() {
+                Tracker::BeatThis => ("Beat This!", "beatthis-cli"),
+                Tracker::Mapperatorinator => ("Mapperatorinator", "timingator-cli"),
             };
-            format!(
-                "Downloading the {name} weights, {:.0}% (Shift+Esc to stop waiting)",
-                share * 100.0
-            )
+            match assets {
+                TimingAssets::Binary => format!(
+                    "Downloading {binary}, {:.0}% (Shift+Esc to stop waiting)",
+                    share * 100.0
+                ),
+                TimingAssets::Weights => format!(
+                    "Downloading the {name} weights, {:.0}% (Shift+Esc to stop waiting)",
+                    share * 100.0
+                ),
+                TimingAssets::Both => format!(
+                    "Downloading {name}, {:.0}% (Shift+Esc to stop waiting)",
+                    share * 100.0
+                ),
+            }
         }
 
         Finding::Running(None) => "Finding the timing… (Shift+Esc to stop waiting)".to_owned(),
@@ -45,7 +55,7 @@ pub fn audio_state(search: &TimingSearch, audio: AudioState) -> String {
             "Finding the timing, {:.0}% (Shift+Esc to stop waiting)",
             share * 100.0
         ),
-        Finding::Idle | Finding::Asking | Finding::NoGpu | Finding::Review => match audio {
+        Finding::Idle | Finding::Asking(_) | Finding::NoGpu | Finding::Review => match audio {
             AudioState::Missing => "No audio",
             AudioState::Loading => "Audio loading",
             AudioState::Ready => "Audio ready",

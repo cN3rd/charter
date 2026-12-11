@@ -71,7 +71,7 @@ pub(crate) fn show(
     settings: &mut Settings,
     open: &mut bool,
     data_folder: Option<&std::path::Path>,
-    ffmpeg_status: &FfmpegStatus,
+    tools: &ToolsStatus,
 ) -> Option<Asked> {
     let page_id = egui::Id::new("settings page");
     let mut page: Page = ctx.data(|data| data.get_temp(page_id)).unwrap_or_default();
@@ -149,7 +149,7 @@ pub(crate) fn show(
                                     Page::Editing => editing(ui, settings),
                                     Page::Display => display(ui, settings),
                                     Page::Sounds => {
-                                        *asked_preview = sounds(ui, settings, ffmpeg_status);
+                                        *asked_preview = sounds(ui, settings, tools);
                                     }
                                     Page::Autosave => {
                                         *asked_preview = autosave(ui, settings, data_folder);
@@ -422,11 +422,7 @@ fn note_ticks(ui: &mut egui::Ui, settings: &mut Settings) {
 }
 
 /// The sounds page. Says which metronome to preview, when its button was pressed.
-fn sounds(
-    ui: &mut egui::Ui,
-    settings: &mut Settings,
-    ffmpeg_status: &FfmpegStatus,
-) -> Option<Asked> {
+fn sounds(ui: &mut egui::Ui, settings: &mut Settings, tools: &ToolsStatus) -> Option<Asked> {
     note_ticks(ui, settings);
     sound_switches(ui, settings);
     let mut asked = None;
@@ -449,7 +445,7 @@ fn sounds(
         }
         if ui
             .add_enabled(
-                matches!(ffmpeg_status, FfmpegStatus::Missing),
+                matches!(tools.ffmpeg, FfmpegStatus::Missing),
                 egui::Button::new("Install help"),
             )
             .clicked()
@@ -457,7 +453,7 @@ fn sounds(
             asked = Some(Asked::InstallFfmpeg);
         }
     });
-    match ffmpeg_status {
+    match &tools.ffmpeg {
         FfmpegStatus::Unknown => {
             ui.weak("Checking for FFmpeg.");
         }
@@ -471,7 +467,91 @@ fn sounds(
             ui.weak(format!("Found: {}", path.display()));
         }
     }
+    tracker_binary(
+        ui,
+        "Beat This! binary",
+        "Use beatthis-cli beside charter or on the PATH",
+        "Choose Beat This!",
+        "Install Beat This!",
+        "Beat This!",
+        "beatthis-cli",
+        &mut settings.beatthis_path,
+        &tools.beatthis,
+        charter_session::Tracker::BeatThis,
+        &mut asked,
+    );
+    tracker_binary(
+        ui,
+        "Mapperatorinator binary",
+        "Use timingator-cli beside charter or on the PATH",
+        "Choose Mapperatorinator",
+        "Install Mapperatorinator",
+        "Mapperatorinator",
+        "timingator-cli",
+        &mut settings.mapperatorinator_path,
+        &tools.mapperatorinator,
+        charter_session::Tracker::Mapperatorinator,
+        &mut asked,
+    );
     asked
+}
+
+/// Path picker, install button, and live probe status for one standalone timing tracker binary.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "renders one self-contained binary row for Beat This! or Mapperatorinator"
+)]
+fn tracker_binary(
+    ui: &mut egui::Ui,
+    label: &str,
+    hint: &str,
+    choose_label: &str,
+    install_label: &str,
+    name: &str,
+    cli_name: &str,
+    path: &mut String,
+    status: &BinaryStatus,
+    tracker: charter_session::Tracker,
+    asked: &mut Option<Asked>,
+) {
+    ui.add_space(10.0);
+    let caption = ui.label(label);
+    ui.horizontal_wrapped(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(path)
+                .hint_text(hint)
+                .desired_width(150.0),
+        )
+        .labelled_by(caption.id);
+        if ui.button(choose_label).clicked() {
+            *asked = Some(Asked::ChooseTracker(tracker));
+        }
+        if ui
+            .add_enabled(
+                matches!(status, BinaryStatus::Missing),
+                egui::Button::new(install_label),
+            )
+            .clicked()
+        {
+            *asked = Some(Asked::InstallTracker(tracker));
+        }
+    });
+    match status {
+        BinaryStatus::Unknown => {
+            ui.weak(format!("Checking for {name}."));
+        }
+        BinaryStatus::Missing => {
+            ui.weak(format!(
+                "{name} not found at the configured path, beside charter, or on the PATH."
+            ));
+        }
+        BinaryStatus::Downloading(share) => {
+            ui.weak(format!("Downloading {cli_name}, {:.0}%", share * 100.0));
+        }
+        BinaryStatus::Found(found) => {
+            ui.weak(format!("Found: {}", found.display()));
+        }
+    }
 }
 
 /// The sounds page's boolean rows.
@@ -758,7 +838,7 @@ mod tests {
             .with_size(egui::vec2(1000.0, 700.0))
             .build_ui_state(
                 |ui, (settings, open): &mut (Settings, bool)| {
-                    show(ui.ctx(), settings, open, None, &FfmpegStatus::default());
+                    show(ui.ctx(), settings, open, None, &ToolsStatus::default());
                 },
                 (Settings::default(), true),
             );
@@ -810,7 +890,7 @@ mod tests {
             .with_size(egui::vec2(400.0, 300.0))
             .build_ui_state(
                 |ui, (settings, open): &mut (Settings, bool)| {
-                    show(ui.ctx(), settings, open, None, &FfmpegStatus::default());
+                    show(ui.ctx(), settings, open, None, &ToolsStatus::default());
                 },
                 (Settings::default(), true),
             );
@@ -830,7 +910,7 @@ mod tests {
     fn settings_window() -> Harness<'static, (Settings, bool)> {
         let mut harness = Harness::builder().build_ui_state(
             |ui, (settings, open): &mut (Settings, bool)| {
-                show(ui.ctx(), settings, open, None, &FfmpegStatus::default());
+                show(ui.ctx(), settings, open, None, &ToolsStatus::default());
             },
             (Settings::default(), true),
         );
@@ -952,7 +1032,7 @@ mod tests {
     fn choosing_an_ffmpeg_binary_asks_the_host_for_a_file() {
         let mut harness = Harness::builder().build_ui_state(
             |ui, (settings, open, asked): &mut (Settings, bool, Option<Asked>)| {
-                *asked = show(ui.ctx(), settings, open, None, &FfmpegStatus::default()).or(*asked);
+                *asked = show(ui.ctx(), settings, open, None, &ToolsStatus::default()).or(*asked);
             },
             (Settings::default(), true, None),
         );
@@ -975,7 +1055,7 @@ mod tests {
                     settings,
                     open,
                     Some(std::path::Path::new("/data/charter")),
-                    &FfmpegStatus::default(),
+                    &ToolsStatus::default(),
                 );
             },
             (Settings::default(), true, None),
@@ -1001,7 +1081,7 @@ mod tests {
     fn sound_preview_and_calibration_buttons_ask_for_their_distinct_actions() {
         let mut harness = Harness::builder().build_ui_state(
             |ui, (settings, open, asked): &mut (Settings, bool, Option<Asked>)| {
-                *asked = show(ui.ctx(), settings, open, None, &FfmpegStatus::default()).or(*asked);
+                *asked = show(ui.ctx(), settings, open, None, &ToolsStatus::default()).or(*asked);
             },
             (Settings::default(), true, None),
         );
@@ -1039,7 +1119,7 @@ mod tests {
         };
         let mut harness = Harness::builder().build_ui_state(
             |ui, (settings, open): &mut (Settings, bool)| {
-                show(ui.ctx(), settings, open, None, &FfmpegStatus::default());
+                show(ui.ctx(), settings, open, None, &ToolsStatus::default());
             },
             (changed.clone(), true),
         );
@@ -1105,7 +1185,7 @@ mod tests {
     fn restoring_defaults_keeps_the_two_calibrations() {
         let mut harness = Harness::builder().build_ui_state(
             |ui, (settings, open): &mut (Settings, bool)| {
-                show(ui.ctx(), settings, open, None, &FfmpegStatus::default());
+                show(ui.ctx(), settings, open, None, &ToolsStatus::default());
             },
             (
                 Settings {
@@ -1135,7 +1215,7 @@ mod tests {
     fn restoring_defaults_does_not_repeat_the_first_startup_ffmpeg_offer() {
         let mut harness = Harness::builder().build_ui_state(
             |ui, (settings, open): &mut (Settings, bool)| {
-                show(ui.ctx(), settings, open, None, &FfmpegStatus::default());
+                show(ui.ctx(), settings, open, None, &ToolsStatus::default());
             },
             (
                 Settings {

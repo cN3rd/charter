@@ -365,6 +365,7 @@ impl<D: Disk + 'static> eframe::App for Host<D> {
             .service
             .ffmpeg
             .refresh_async(&self.session, ffmpeg::installed)
+            | self.service.finder.refresh_async(&self.session)
         {
             ui.ctx().request_repaint();
         }
@@ -380,6 +381,7 @@ impl<D: Disk + 'static> eframe::App for Host<D> {
             .service
             .ffmpeg
             .refresh_async(&self.session, ffmpeg::installed)
+            | self.service.finder.refresh_async(&self.session)
         {
             ui.ctx().request_repaint();
         }
@@ -441,6 +443,17 @@ impl<D: Disk> Host<D> {
         {
             self.service.ffmpeg.cancel();
         }
+        for tracker in [
+            charter_session::Tracker::BeatThis,
+            charter_session::Tracker::Mapperatorinator,
+        ] {
+            if self.service.finder.install_ticket(tracker).is_some()
+                && self.service.finder.install_ticket(tracker)
+                    != self.session.tracker_install_ticket(tracker)
+            {
+                self.service.finder.cancel_install(tracker);
+            }
+        }
     }
 
     /// Deliver fully formed answers from native services through the model and view.
@@ -495,6 +508,11 @@ impl<D: Disk> Service<D> {
             Request::ChooseFfmpeg => {
                 if let Some(path) = rfd::FileDialog::new().pick_file() {
                     answers.push(Answer::UsedFfmpegPath { path });
+                }
+            }
+            Request::ChooseTracker { tracker } => {
+                if let Some(path) = rfd::FileDialog::new().pick_file() {
+                    answers.push(Answer::UsedTrackerPath { tracker, path });
                 }
             }
             Request::ChooseTimingFile => {
@@ -571,13 +589,22 @@ impl<D: Disk> Service<D> {
                     ticks_per_beat,
                     onsets,
                     tracker,
+                    session.settings().tracker_path(tracker).to_owned(),
                     answers,
                 );
             }
             Request::DownloadWeights { ticket } => self.finder.download(ticket, answers),
             Request::InstallFfmpeg { ticket } => {
                 self.ffmpeg
-                    .start(ticket, ffmpeg::native_platform(), answers);
+                    .start(ticket, crate::binary::native_platform(), answers);
+            }
+            Request::InstallTracker { ticket, tracker } => {
+                self.finder.install_tracker(
+                    ticket,
+                    tracker,
+                    crate::binary::native_platform(),
+                    answers,
+                );
             }
             Request::FindTimingOnCpu { ticket } => self.finder.find_on_cpu(ticket, answers),
             Request::LoadAudio { ticket, file } => {
@@ -1102,7 +1129,7 @@ mod tests {
             let current = *ticket;
             session.answer(Answer::Ffmpeg {
                 ticket: current,
-                result: charter_session::FfmpegJob::Failed {
+                result: charter_session::InstallJob::Failed {
                     why: "offline".to_owned(),
                 },
             });

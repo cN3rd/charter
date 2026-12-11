@@ -36,6 +36,42 @@ impl Window {
             self.answer(session, answer);
         }
     }
+    /// Handle a one-shot button request emitted by the settings window.
+    fn apply_settings_ask(&mut self, session: &mut super::Session, asked: settings::Asked) {
+        match asked {
+            settings::Asked::ChooseSnapshotFolder => {
+                self.apply(session, Action::ChooseSnapshotFolder);
+            }
+            settings::Asked::ChooseFfmpeg => self.apply(session, Action::ChooseFfmpeg),
+            settings::Asked::ChooseTracker(tracker) => {
+                self.apply(session, Action::ChooseTracker(tracker));
+            }
+            settings::Asked::InstallFfmpeg => {
+                if matches!(&self.tools.ffmpeg, settings::FfmpegStatus::Missing) {
+                    self.activities.set_open(LocalActivity::Ffmpeg, true);
+                }
+            }
+            settings::Asked::InstallTracker(tracker) => {
+                if matches!(self.tools.tracker(tracker), settings::BinaryStatus::Missing) {
+                    self.activities
+                        .set_open(LocalActivity::InstallTracker(tracker), true);
+                }
+            }
+            settings::Asked::Calibrate => self.calibration.set_open(true),
+            settings::Asked::Preview(preview_kit) => {
+                let clicks = (0..4_u8).map(|beat| {
+                    let tone = if beat == 0 {
+                        charter_audio::Tone::Accent(preview_kit)
+                    } else {
+                        charter_audio::Tone::Beat(preview_kit)
+                    };
+                    (f64::from(beat) * 0.5, tone)
+                });
+                self.apply(session, Action::Preview(clicks.collect()));
+            }
+        }
+    }
+
     /// Draws modal questions and answers their choices.
     #[expect(
         clippy::too_many_lines,
@@ -56,10 +92,24 @@ impl Window {
                         ui.ctx().copy_text(command.clone());
                     }
                     if answer == panels::FfmpegAnswer::Download
-                        && matches!(&self.ffmpeg_status, settings::FfmpegStatus::Missing)
+                        && matches!(&self.tools.ffmpeg, settings::FfmpegStatus::Missing)
                     {
                         self.apply(session, Action::InstallFfmpeg);
                         self.ffmpeg_progress(0.0);
+                    }
+                }
+            }
+            Some(Modal::Local(LocalActivity::InstallTracker(tracker))) => {
+                if let Some(answer) =
+                    panels::ask_to_install_tracker(ui, tracker, self.tracker_help(tracker))
+                {
+                    self.activities
+                        .set_open(LocalActivity::InstallTracker(tracker), false);
+                    if answer == panels::FfmpegAnswer::Download
+                        && matches!(self.tools.tracker(tracker), settings::BinaryStatus::Missing)
+                    {
+                        self.apply(session, Action::InstallTracker(tracker));
+                        self.tracker_progress(tracker, 0.0);
                     }
                 }
             }
@@ -122,8 +172,16 @@ impl Window {
                 self.review_found_timing(session, ui);
             }
             Some(Modal::Question(charter_session::Question::DownloadWeights)) => {
+                let assets = match session.search().phase() {
+                    Finding::Asking(assets) => assets,
+                    Finding::Idle
+                    | Finding::Downloading(..)
+                    | Finding::NoGpu
+                    | Finding::Running(_)
+                    | Finding::Review => charter_session::TimingAssets::Weights,
+                };
                 if let Some(download) =
-                    panels::ask_to_download_weights(ui, session.search().tracker())
+                    panels::ask_to_download_weights(ui, session.search().tracker(), assets)
                 {
                     self.apply(
                         session,
@@ -293,7 +351,9 @@ impl Window {
                     ui,
                     session.song(),
                     (&audio_state, session.playback().is_playing()),
-                    matches!(&self.ffmpeg_status, settings::FfmpegStatus::Downloading(_))
+                    self.tools
+                        .downloading_label()
+                        .is_some()
                         .then_some(audio_state.as_str()),
                     &mut actions,
                 );
@@ -425,26 +485,15 @@ impl Window {
                 .files()
                 .data_folder()
                 .map(std::path::PathBuf::as_path),
-            &self.ffmpeg_status,
+            &self.tools,
         );
         self.activities
             .set_open(LocalActivity::Settings, settings_open);
         if &settings != session.settings() {
             self.apply(session, Action::ReplaceSettings(Box::new(settings)));
         }
-        if asked == Some(settings::Asked::ChooseSnapshotFolder) {
-            self.apply(session, Action::ChooseSnapshotFolder);
-        }
-        if asked == Some(settings::Asked::ChooseFfmpeg) {
-            self.apply(session, Action::ChooseFfmpeg);
-        }
-        if asked == Some(settings::Asked::InstallFfmpeg)
-            && matches!(&self.ffmpeg_status, settings::FfmpegStatus::Missing)
-        {
-            self.activities.set_open(LocalActivity::Ffmpeg, true);
-        }
-        if asked == Some(settings::Asked::Calibrate) {
-            self.calibration.set_open(true);
+        if let Some(asked) = asked {
+            self.apply_settings_ask(session, asked);
         }
         let kit = session.settings().metronome_sound;
         let time = (self.frame_time, kit, Self::calibration_beat(session));
@@ -463,17 +512,6 @@ impl Window {
         }
         if let Some(clicks) = preview {
             self.apply(session, Action::Preview(clicks));
-        }
-        if let Some(settings::Asked::Preview(preview_kit)) = asked {
-            let clicks = (0..4_u8).map(|beat| {
-                let tone = if beat == 0 {
-                    charter_audio::Tone::Accent(preview_kit)
-                } else {
-                    charter_audio::Tone::Beat(preview_kit)
-                };
-                (f64::from(beat) * 0.5, tone)
-            });
-            self.apply(session, Action::Preview(clicks.collect()));
         }
         import::show(
             ui.ctx(),
@@ -755,6 +793,119 @@ mod tests {
     }
 
     #[test]
+    fn choosing_and_probing_tracker_binaries_update_settings_and_status() {
+        let mut harness = editable_demo();
+        harness.state_mut().answer(Answer::TrackerFound {
+            tracker: Tracker::BeatThis,
+            binary: Some("/tools/beatthis-cli".into()),
+        });
+        harness.state_mut().answer(Answer::TrackerFound {
+            tracker: Tracker::Mapperatorinator,
+            binary: None,
+        });
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+        harness.run();
+        harness.get_by_label("Sounds").click();
+        harness.run();
+        harness.get_by_label("Choose Beat This!").scroll_to_me();
+        harness.run();
+        assert!(
+            harness
+                .query_by_label("Found: /tools/beatthis-cli")
+                .is_some()
+        );
+        harness.get_by_label("Choose Beat This!").click();
+        harness.run();
+        assert_eq!(
+            harness.state_mut().take_requests(),
+            [Request::ChooseTracker {
+                tracker: Tracker::BeatThis,
+            }]
+        );
+        harness.state_mut().answer(Answer::UsedTrackerPath {
+            tracker: Tracker::BeatThis,
+            path: "/custom/beatthis-cli".into(),
+        });
+        harness.run();
+        assert_eq!(
+            harness.state().settings().beatthis_path,
+            "/custom/beatthis-cli"
+        );
+        harness
+            .get_by_label("Choose Mapperatorinator")
+            .scroll_to_me();
+        harness.run();
+        assert!(
+            harness
+                .query_by_label(
+                    "Mapperatorinator not found at the configured path, beside charter, or on the PATH."
+                )
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn installing_a_missing_tracker_from_settings_shows_progress_and_saves_its_path() {
+        let mut app = Editor::new(PLUGINS).with_tracker_help(
+            TrackerHelp {
+                text: "Download beatthis-cli from github.com/cN3rd/beatthis-cli?".into(),
+                downloadable: true,
+            },
+            TrackerHelp::default(),
+        );
+        app.answer(Answer::TrackerFound {
+            tracker: Tracker::BeatThis,
+            binary: None,
+        });
+        let mut harness = window(app);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+        harness.run();
+        harness.get_by_label("Sounds").click();
+        harness.run();
+        harness.get_by_label("Install Beat This!").scroll_to_me();
+        harness.run();
+        harness.get_by_label("Install Beat This!").click();
+        harness.run();
+        assert!(harness.query_by_label("Install beatthis-cli?").is_some());
+        harness.get_by_label("Download").click();
+        harness.run();
+        assert!(matches!(
+            harness.state_mut().take_requests().as_slice(),
+            [Request::InstallTracker {
+                tracker: Tracker::BeatThis,
+                ..
+            }]
+        ));
+        harness
+            .state_mut()
+            .answer_tracker_install(Tracker::BeatThis, InstallJob::Progress(0.42));
+        harness.run();
+        assert_eq!(
+            harness
+                .query_all_by_label("Downloading beatthis-cli, 42%")
+                .count(),
+            2
+        );
+        harness.state_mut().answer_tracker_install(
+            Tracker::BeatThis,
+            InstallJob::Installed {
+                path: "/data/beatthis-cli/beatthis-cli".into(),
+            },
+        );
+        harness.run();
+        assert_eq!(
+            harness.state().settings().beatthis_path,
+            "/data/beatthis-cli/beatthis-cli"
+        );
+        assert_eq!(
+            harness
+                .query_all_by_label("Downloading beatthis-cli, 42%")
+                .count(),
+            0
+        );
+    }
+
+    #[test]
     fn missing_ffmpeg_is_offered_once_even_when_the_user_declines() {
         let mut first = Editor::new(PLUGINS).with_ffmpeg_help(FfmpegHelp {
             text: String::new(),
@@ -872,7 +1023,7 @@ mod tests {
         harness.get_by_label("Download").click();
         harness.run();
         harness.state_mut().ffmpeg_progress(0.8);
-        harness.state_mut().answer_ffmpeg(FfmpegJob::Failed {
+        harness.state_mut().answer_ffmpeg(InstallJob::Failed {
             why: "checksum mismatch".into(),
         });
         harness.run();
@@ -902,7 +1053,7 @@ mod tests {
         let mut harness = window(app);
         harness.state_mut().apply(Action::InstallFfmpeg);
         harness.state_mut().ffmpeg_progress(1.0);
-        harness.state_mut().answer_ffmpeg(FfmpegJob::Installed {
+        harness.state_mut().answer_ffmpeg(InstallJob::Installed {
             path: "/data/ffmpeg/ffmpeg".into(),
         });
         harness.run();

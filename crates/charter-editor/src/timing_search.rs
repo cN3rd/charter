@@ -6,7 +6,7 @@ use charter_document::TicksPerBeat;
 use charter_document::Timing;
 
 /// The model chosen to find a song's timing.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Tracker {
     /// Beat This! tracks beats on the CPU.
     #[default]
@@ -15,16 +15,27 @@ pub enum Tracker {
     Mapperatorinator,
 }
 
+/// Which external artifacts must be downloaded before a timing search can run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimingAssets {
+    /// Only the standalone tracker CLI binary is missing.
+    Binary,
+    /// Only the model weights are missing.
+    Weights,
+    /// Both the standalone tracker CLI binary and its model weights are missing.
+    Both,
+}
+
 /// Progress the window can show for the current search.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Finding {
     /// No search pending.
     #[default]
     Idle,
-    /// Waiting for approval to download weights.
-    Asking,
-    /// Downloaded share of the weights.
-    Downloading(f32),
+    /// Waiting for approval to download the missing binary and/or weights.
+    Asking(TimingAssets),
+    /// Downloaded share of the missing binary and/or weights.
+    Downloading(TimingAssets, f32),
     /// Waiting for approval to use the CPU.
     NoGpu,
     /// Share of the search completed, if known.
@@ -67,10 +78,10 @@ impl Source {
 /// Progress within a live search, never an idle state or a completed review.
 #[derive(Debug)]
 enum Progress {
-    /// Waiting for approval to download weights.
-    Asking,
-    /// Downloaded share of the weights.
-    Downloading(f32),
+    /// Waiting for approval to download the missing binary and/or weights.
+    Asking(TimingAssets),
+    /// Downloaded share of the missing binary and/or weights.
+    Downloading(TimingAssets, f32),
     /// Waiting for approval to use the CPU.
     NoGpu,
     /// Share of the search completed, if known.
@@ -115,8 +126,8 @@ impl TimingSearch {
         match &self.phase {
             SearchPhase::Idle => Finding::Idle,
             SearchPhase::Finding { progress, .. } => match progress {
-                Progress::Asking => Finding::Asking,
-                Progress::Downloading(share) => Finding::Downloading(*share),
+                Progress::Asking(assets) => Finding::Asking(*assets),
+                Progress::Downloading(assets, share) => Finding::Downloading(*assets, *share),
                 Progress::NoGpu => Finding::NoGpu,
                 Progress::Running(share) => Finding::Running(*share),
             },
@@ -159,10 +170,10 @@ impl TimingSearch {
         }
     }
 
-    /// Ask whether to download the model weights.
-    pub const fn weights_needed(&mut self) {
+    /// Ask whether to download the missing binary and/or model weights.
+    pub const fn download_needed(&mut self, assets: TimingAssets) {
         if let SearchPhase::Finding { progress, .. } = &mut self.phase {
-            *progress = Progress::Asking;
+            *progress = Progress::Asking(assets);
         }
     }
 
@@ -173,10 +184,14 @@ impl TimingSearch {
         }
     }
 
-    /// Show weight download progress.
-    pub const fn weights_progress(&mut self, share: f32) {
+    /// Show binary/weight download progress.
+    pub const fn download_progress(&mut self, share: f32) {
         if let SearchPhase::Finding { progress, .. } = &mut self.phase {
-            *progress = Progress::Downloading(share.clamp(0.0, 1.0));
+            let assets = match *progress {
+                Progress::Asking(assets) | Progress::Downloading(assets, _) => assets,
+                Progress::NoGpu | Progress::Running(_) => TimingAssets::Weights,
+            };
+            *progress = Progress::Downloading(assets, share.clamp(0.0, 1.0));
         }
     }
 
@@ -187,9 +202,9 @@ impl TimingSearch {
         }
     }
 
-    /// Accept the user's choice to download weights.
+    /// Accept the user's choice to download the needed binary and/or weights.
     pub const fn download(&mut self) {
-        self.weights_progress(0.0);
+        self.download_progress(0.0);
     }
 
     /// Accept the user's choice to run on the CPU.
@@ -339,7 +354,7 @@ mod tests {
         let mut search = TimingSearch::default();
         let resolution = TicksPerBeat::default();
         search.start(file(), resolution, Tracker::BeatThis);
-        search.weights_progress(0.5);
+        search.download_progress(0.5);
         search.cancel();
         assert_eq!(search.phase(), Finding::Idle);
         assert!(search.start(file(), resolution, Tracker::Mapperatorinator));
@@ -351,16 +366,22 @@ mod tests {
     fn cancelling_a_weights_or_cpu_question_allows_another_search() {
         let mut search = TimingSearch::default();
         let resolution = TicksPerBeat::default();
-        for phase in [Finding::Asking, Finding::NoGpu] {
+        for assets in [
+            TimingAssets::Binary,
+            TimingAssets::Weights,
+            TimingAssets::Both,
+        ] {
             assert!(search.start(file(), resolution, Tracker::BeatThis));
-            if phase == Finding::Asking {
-                search.weights_needed();
-            } else {
-                search.gpu_missing();
-            }
+            search.download_needed(assets);
+            assert_eq!(search.phase(), Finding::Asking(assets));
             search.cancel();
             assert_eq!(search.phase(), Finding::Idle);
         }
+        assert!(search.start(file(), resolution, Tracker::BeatThis));
+        search.gpu_missing();
+        assert_eq!(search.phase(), Finding::NoGpu);
+        search.cancel();
+        assert_eq!(search.phase(), Finding::Idle);
     }
 
     #[test]

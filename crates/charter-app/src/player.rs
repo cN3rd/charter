@@ -343,6 +343,7 @@ impl Player {
             | Request::DecodeArtwork { .. }
             | Request::ReadArtwork { .. }
             | Request::ChooseTimingFile
+            | Request::ChooseTracker { .. }
             | Request::ChooseImport { .. }
             | Request::ChooseExport { .. }
             | Request::WriteExport { .. }
@@ -351,6 +352,7 @@ impl Player {
             | Request::LoadAudio { .. }
             | Request::DownloadWeights { .. }
             | Request::InstallFfmpeg { .. }
+            | Request::InstallTracker { .. }
             | Request::FindTimingOnCpu { .. } => {}
         }
     }

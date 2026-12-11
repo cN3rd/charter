@@ -231,7 +231,7 @@ fn m4a_command(
     transfer: Transfer<'_>,
     conversion: M4aConversion,
 ) -> std::process::Command {
-    let mut command = std::process::Command::new(ffmpeg);
+    let mut command = crate::binary::background_command(ffmpeg);
     command
         .args(["-nostdin", "-v", "error", "-y", "-i"])
         .arg(transfer.from)

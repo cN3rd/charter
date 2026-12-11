@@ -623,7 +623,9 @@ mod tests {
         let mut harness = playable();
         find_from_the_menu(&mut harness);
         harness.state_mut().take_requests();
-        harness.state_mut().answer_timing(TimingJob::WeightsNeeded);
+        harness
+            .state_mut()
+            .answer_timing(TimingJob::DownloadNeeded(TimingAssets::Weights));
         harness.run();
         assert!(harness.query_by_label_contains("81 MB").is_some());
         harness.get_by_label("Cancel").click();
@@ -637,8 +639,12 @@ mod tests {
 
         find_from_the_menu(&mut harness);
         harness.state_mut().take_requests();
-        harness.state_mut().answer_timing(TimingJob::WeightsNeeded);
+        harness
+            .state_mut()
+            .answer_timing(TimingJob::DownloadNeeded(TimingAssets::Both));
         harness.run();
+        assert!(harness.query_by_label_contains("beatthis-cli").is_some());
+        assert!(harness.query_by_label_contains("81 MB").is_some());
         harness.get_by_label("Download").click();
         harness.run();
         assert!(matches!(
@@ -647,7 +653,7 @@ mod tests {
         ));
         harness
             .state_mut()
-            .answer_timing(TimingJob::WeightsProgress(0.42));
+            .answer_timing(TimingJob::DownloadProgress(0.42));
         harness.run();
         assert!(harness.query_by_label_contains("42%").is_some());
     }
@@ -674,14 +680,16 @@ mod tests {
             }] if file == &PathBuf::from("/songs/a.ogg")
                 && *ticks_per_beat == charter_document::TicksPerBeat::default()
         ));
-        harness.state_mut().answer_timing(TimingJob::WeightsNeeded);
+        harness
+            .state_mut()
+            .answer_timing(TimingJob::DownloadNeeded(TimingAssets::Weights));
         harness.run();
         assert!(harness.query_by_label_contains("416 MB").is_some());
         harness.get_by_label("Download").click();
         harness.run();
         harness
             .state_mut()
-            .answer_timing(TimingJob::WeightsProgress(0.5));
+            .answer_timing(TimingJob::DownloadProgress(0.5));
         harness.run();
         assert!(
             harness
@@ -872,7 +880,9 @@ mod tests {
             panic!("expected timing request");
         };
         let ticket = *requested;
-        harness.state_mut().answer_timing(TimingJob::WeightsNeeded);
+        harness
+            .state_mut()
+            .answer_timing(TimingJob::DownloadNeeded(TimingAssets::Weights));
         harness.run();
         harness.get_by_label("Download").click();
         harness.run();
@@ -882,7 +892,7 @@ mod tests {
         ));
         harness
             .state_mut()
-            .answer_timing(TimingJob::WeightsProgress(0.42));
+            .answer_timing(TimingJob::DownloadProgress(0.42));
         harness.run();
         assert!(
             harness
@@ -893,7 +903,7 @@ mod tests {
         harness.run();
         harness.state_mut().answer(Answer::Timing {
             ticket,
-            result: TimingJob::WeightsProgress(0.8),
+            result: TimingJob::DownloadProgress(0.8),
         });
         harness.run();
         assert!(harness.query_by_label_contains("Downloading the").is_none());
@@ -1567,7 +1577,7 @@ mod tests {
         let unrelated = empty.session.ffmpeg_ticket().unwrap();
         empty.answer(Answer::Timing {
             ticket: unrelated,
-            result: TimingJob::WeightsNeeded,
+            result: TimingJob::DownloadNeeded(TimingAssets::Weights),
         });
         empty.answer(Answer::Timing {
             ticket: unrelated,

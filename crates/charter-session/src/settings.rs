@@ -299,6 +299,10 @@ pub struct Settings {
     pub ffmpeg_path: String,
     /// Whether the first-startup `FFmpeg` help has already been offered.
     pub ffmpeg_offered: bool,
+    /// Beat This! binary to try before looking beside charter or on the PATH; empty to search automatically.
+    pub beatthis_path: String,
+    /// Mapperatorinator binary to try before looking beside charter or on the PATH; empty to search automatically.
+    pub mapperatorinator_path: String,
     /// How much later than it plays a sound is heard, in milliseconds, as the calibration's flash
     /// set it: the cursor takes it off the playhead to show what is heard.
     pub audio_latency_ms: LatencyMs,
@@ -343,6 +347,8 @@ impl Default for Settings {
             keep_pitch: true,
             ffmpeg_path: String::new(),
             ffmpeg_offered: false,
+            beatthis_path: String::new(),
+            mapperatorinator_path: String::new(),
             audio_latency_ms: LatencyMs::default(),
             input_latency_ms: LatencyMs::default(),
         }
@@ -421,6 +427,23 @@ impl Settings {
             }
         }
         serde_json::from_value(Value::Object(taken)).unwrap_or_default()
+    }
+
+    /// Configured executable path for `tracker`, or empty to search beside charter and on `PATH`.
+    #[must_use]
+    pub fn tracker_path(&self, tracker: crate::Tracker) -> &str {
+        match tracker {
+            crate::Tracker::BeatThis => &self.beatthis_path,
+            crate::Tracker::Mapperatorinator => &self.mapperatorinator_path,
+        }
+    }
+
+    /// Update the configured executable path for `tracker`.
+    pub fn set_tracker_path(&mut self, tracker: crate::Tracker, path: String) {
+        match tracker {
+            crate::Tracker::BeatThis => self.beatthis_path = path,
+            crate::Tracker::Mapperatorinator => self.mapperatorinator_path = path,
+        }
     }
 
     /// How long a changed song waits between snapshots, in seconds; none when snapshots are off.
@@ -567,6 +590,8 @@ mod tests {
             keep_pitch: false,
             ffmpeg_path: String::new(),
             ffmpeg_offered: false,
+            beatthis_path: String::new(),
+            mapperatorinator_path: String::new(),
             audio_latency_ms: 12.0.into(),
             input_latency_ms: 20.0.into(),
         };
@@ -703,6 +728,28 @@ mod tests {
         let chosen = Settings::from_kept(r#"{"ffmpeg_path":"/tools/ffmpeg"}"#);
         let stored: Value = serde_json::from_str(&chosen.to_kept()).unwrap();
         assert_eq!(stored["ffmpeg_path"], "/tools/ffmpeg");
+    }
+
+    #[test]
+    fn tracker_paths_are_empty_by_default_and_kept_when_chosen() {
+        let defaults: Value = serde_json::from_str(&Settings::default().to_kept()).unwrap();
+        assert!(defaults.get("beatthis_path").is_none());
+        assert!(defaults.get("mapperatorinator_path").is_none());
+
+        let chosen = Settings::from_kept(
+            r#"{"beatthis_path":"/tools/beatthis-cli","mapperatorinator_path":"/tools/timingator-cli"}"#,
+        );
+        assert_eq!(
+            chosen.tracker_path(crate::Tracker::BeatThis),
+            "/tools/beatthis-cli"
+        );
+        assert_eq!(
+            chosen.tracker_path(crate::Tracker::Mapperatorinator),
+            "/tools/timingator-cli"
+        );
+        let stored: Value = serde_json::from_str(&chosen.to_kept()).unwrap();
+        assert_eq!(stored["beatthis_path"], "/tools/beatthis-cli");
+        assert_eq!(stored["mapperatorinator_path"], "/tools/timingator-cli");
     }
 
     #[test]

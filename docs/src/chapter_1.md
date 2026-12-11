@@ -114,13 +114,15 @@ timing window closes while the key is held.
 `charter-app` is the host and owns the session beside the window. It takes the session's requests
 before polling workers and after each frame, serving them with real I/O: files through a `Disk`
 trait, dialogs with rfd,
-audio with kira, export conversion with ffmpeg, timing searches and recovery writes. Every result
+audio with kira, export conversion with ffmpeg, timing searches through external
+`beatthis-cli` and `timingator-cli` subprocesses (with multiplatform GitHub release installs), and
+recovery writes. Every result
 comes back as an `Answer` dispatched through the session, so host services are also tested
 without a window. The host also drives autosave and snapshot deadlines and reports crashes.
 Timing searches, audio preparation and ffmpeg installs keep the session-issued ticket with their
 receivers. Their answers pair that ticket with a result specific to the job kind; an untagged
-worker result cannot reach the session. Superseded answers are ignored. Timing cancellation
-stops before the next batch and retains the old worker until it exits.
+worker result cannot reach the session. Superseded answers are ignored. Timing cancellation kills
+the running tracker subprocess immediately and retains the worker until the child exits.
 Exports also carry tickets and run one at a time on an owned worker. The recovery host asks for
 an immutable `RecoveryPlan`; planning advances deadline bookkeeping without exposing a mutable
 song. Only an answer acknowledging the same song generation and revision marks a recovery write
@@ -145,11 +147,12 @@ answer. Missing text uses the last locally copied notes. A superseded reply cann
 another song or cause a second paste after a manual Ctrl+V. Ordinary egui paste events remain
 manual input, rather than being guessed to belong to a pending request.
 
-Automatic timing has two trackers. `charter-beatthis-burn` runs the Beat This! model on the CPU,
-and `charter-autotiming` turns its beats and downbeats into a tempo map.
-`charter-mapperatorinator-burn` is a port of Mapperatorinator's super timing, which finds osu!
-timing points directly on the graphics card, behind an API of its own, so the rest of the
-workspace does not depend on burn.
+Automatic timing has two external CLI trackers (published at `cN3rd/beatthis-cli` and
+`cN3rd/timingator-cli`, so charter has no burn dependency). `beatthis-cli` runs the Beat This!
+model on the CPU and emits beats as JSON, which `charter-autotiming` turns into a tempo map.
+`timingator-cli` runs Mapperatorinator's super timing on the graphics card (or CPU) and streams
+progress and osu! timing points as NDJSON. Charter can download verified multiplatform releases
+for both into its data folder on demand.
 
 The timing window lives in `charter-timing`: rows and anchors map beats to the audio, and edits are
 returned as editor commands instead of bypassing the song model.

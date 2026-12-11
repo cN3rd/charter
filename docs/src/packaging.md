@@ -30,7 +30,6 @@ publishes a prerelease.
 | `licenses/Inter-OFL.txt` | the Inter font's licence |
 | `licenses/metronome-sounds-*` | the click sounds' licence, CC0 text and provenance |
 | `licenses/hit-sounds-*` | the note-tick hit sounds' licence, CC0 text and provenance |
-| `licenses/mapperatorinator-*` | Mapperatorinator's MIT licence and what the port takes from where |
 | `licenses/THIRD-PARTY.md` | every crate linked into the binary, with its version and licence |
 | `BUILD.txt` | the source commit, CI build tag when present, target and toolchain versions |
 
@@ -106,10 +105,20 @@ Each archive is checked against its published SHA-256 checksum before the binary
 These downloads happen only after the user agrees; the archives and binaries are not part of a
 charter package. On Linux the helper suggests an available system package manager's command.
 
-The Beat This! weights, `final0.ckpt` at 81 MB, and Mapperatorinator's, 416 MB, are left out on
-purpose: they are needed only by [automatic timing](./autotiming.md). The first time Timing ›
-"Find timing with Beat This!…" or "Find timing with Mapperatorinator…" runs, charter asks before
-downloading its model's weights into its data folder: Beat This!'s from the authors' server as
-`beat_this-final0.ckpt`, Mapperatorinator's from Hugging Face as `timingator-v32-f16.gguf`. The folder is eframe's storage directory for charter, the same one that
+The automatic timing executables (`beatthis-cli` from
+[cN3rd/beatthis-cli](https://github.com/cN3rd/beatthis-cli) and `timingator-cli` from
+[cN3rd/timingator-cli](https://github.com/cN3rd/timingator-cli)) and their model weights
+(`final0.ckpt` at 81 MB and `timingator-v32-f16.gguf` at 416 MB) are not packaged with charter
+either: they are needed only by [automatic timing](./autotiming.md). Charter probes for
+`beatthis-cli` and `timingator-cli` off the window's thread (configured path under Settings >
+Sounds first, then beside the `charter` binary, then charter's data folder, then the `PATH`, with
+a two-second `--version` check). On Linux x86_64 (`.tar.gz`), macOS arm64 (`.tar.gz`), and Windows
+x86_64 (`.zip`), charter can download each tool's latest GitHub release into
+`<data>/beatthis-cli/` or `<data>/timingator-cli/`, verifying the archive against the release's
+`SHA256SUMS.txt` and validating `--version` before activation — either from Settings > Sounds or
+automatically after asking on the first Timing › "Find timing with Beat This!…" or
+"Find timing with Mapperatorinator…" run. Weights download on first use after asking as well:
+Beat This!'s from the authors' server as `beat_this-final0.ckpt`, Mapperatorinator's from Hugging
+Face as `timingator-v32-f16.gguf`. The folder is eframe's storage directory for charter, the same one that
 holds the settings and the crash-recovery file; on Linux that is `~/.local/share/charter`
 (or under `$XDG_DATA_HOME`), and on Windows `%APPDATA%\charter\data`.

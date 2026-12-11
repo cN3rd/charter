@@ -11,12 +11,10 @@ workspace = true
 [dependencies]
 charter-audio.workspace = true
 charter-autotiming.workspace = true
-charter-beatthis-burn.workspace = true
 charter-document.workspace = true
 charter-plugin.workspace = true
 charter-editor.workspace = true
 charter-session.workspace = true
-charter-mapperatorinator-burn.workspace = true
 charter-osu-mania.workspace = true
 charter-stepmania.workspace = true
 charter-ttr.workspace = true
@@ -24,10 +22,12 @@ charter-ui.workspace = true
 color-eyre.workspace = true
 eframe = { workspace = true, features = ["persistence"] }
 egui-winit.workspace = true
+flate2.workspace = true
 image.workspace = true
 kira.workspace = true
 rfd.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 system-fonts.workspace = true
 timestretch.workspace = true

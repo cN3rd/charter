@@ -50,9 +50,13 @@ impl Window {
                 Outcome::SpectrumReady { .. }
                 | Outcome::TimingFileRead(_)
                 | Outcome::FfmpegFound { .. }
+                | Outcome::TrackerFound { .. }
                 | Outcome::FfmpegFailed
                 | Outcome::FfmpegInstalled
-                | Outcome::FfmpegProgress(_),
+                | Outcome::FfmpegProgress(_)
+                | Outcome::TrackerInstallFailed(_)
+                | Outcome::TrackerInstalled(_)
+                | Outcome::TrackerInstallProgress { .. },
             ) => {}
         }
         self.apply_cursor_action(&view_action);
