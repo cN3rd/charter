@@ -17,6 +17,10 @@ check:
 test *args:
     cargo test {{ if args == "" { "--workspace" } else { args } }}
 
+# Measure editing and headless drawing in release mode, without timing gates
+performance:
+    cargo run --release --locked -p charter-ui --example performance
+
 # Lint everything
 clippy:
     cargo clippy --workspace --all-targets -- -D warnings

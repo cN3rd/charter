@@ -37,7 +37,42 @@ Grade: **asserted**. Earlier research is explicit that these came from an intern
 and that whether they produce the intended subjective feel requires user testing that was never
 done.
 
-No rendering benchmark was run either. The relevant spike, waveform and spectrogram at 60 fps with
-tens of thousands of line segments, was identified and left unrun. It is therefore not established
-that these targets are achievable on the candidate stack, let alone sufficient. See
-[waveform rendering](waveform-rendering.md) and [GUI framework](gui-framework.md).
+## Repeatable CPU measurements
+
+Run `just performance` to measure editing and headless drawing in release mode. The harness
+builds a 12,000-note chart spanning five minutes at 120 BPM, with synthetic waveform and onset
+analysis loaded. Setup is outside the timers. Five warmup iterations precede 30 samples of
+each edit and its undo, and at least 120 frames at 1280 by 800 pixels.
+
+Frames run first without a worker, then with one scoped CPU worker repeatedly calculating
+`Peaks::of`, `Spectrum::of` and `onsets` over the same five-minute, 44.1 kHz stereo track.
+The worker completes one pass before warmup. Completions during warmup are discarded; timed
+sampling continues until both 120 frames and another completed analysis pass have been observed.
+The output reports the actual frame and pass counts, and a disconnected worker fails the run.
+The worker is stopped and joined before returning. No model weights, files or audio device are
+needed. Analysis outputs are consumed on the worker, not uploaded into the view.
+
+A Linux run on an Intel Core i9-12900H on 2026-10-30 produced:
+
+| Operation | Median | p95 |
+|---|---|---|
+| Toggle one note | 1.70 ms | 2.24 ms |
+| Undo toggle | 1.33 ms | 1.91 ms |
+| Paste 32 notes | 1.29 ms | 1.71 ms |
+| Undo paste | 1.30 ms | 1.71 ms |
+| Change BPM, keeping notes on beats | 1.28 ms | 1.62 ms |
+| Undo BPM change | 1.25 ms | 1.76 ms |
+| Headless frame, no worker (120 samples) | 4.68 ms | 5.12 ms |
+| Headless frame, concurrent audio analysis (180 samples) | 3.14 ms | 3.71 ms |
+
+One full analysis pass completed during the concurrent run's timed frames. The lower concurrent
+times are not evidence that analysis makes drawing faster: these sequential runs do not control
+CPU frequency, core placement or cache warming, and their sample counts differ.
+
+These are observations, not acceptance thresholds. Frames include egui layout, painting and
+tessellation, but not GPU rendering or presentation. The concurrent workload exercises real audio
+DSP, not decoding, neural timing inference, texture uploads or device playback. This does not
+establish low-end hardware performance, input latency, playhead jitter or performance while
+finding timing. In particular, the
+[waveform and spectrogram rendering spike](waveform-rendering.md) remains incomplete. See also
+[GUI framework](gui-framework.md).
