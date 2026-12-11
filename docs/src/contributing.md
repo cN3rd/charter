@@ -54,6 +54,13 @@ The human submitter remains responsible whether they or an agent runs the commit
 DCO `Signed-off-by` trailers and cryptographic signatures are optional; neither replaces AI
 disclosure, review or licence compliance.
 
+## Local iteration
+
+Use `bacon` for continuous workspace checks, or `bacon crates/charter-document` to check only
+the crate being edited and its dependencies. Press `c` for strict all-target clippy and `t` for
+tests. `bacon crates/charter-editor test -- resizing` runs matching tests on changes.
+Bacon reuses Cargo's incremental builds; it does not replace the full `just ci` gate.
+
 ## Agent commit workflow
 
 When asked to prepare or create commits:

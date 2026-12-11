@@ -1,0 +1,11 @@
+default_job = "check"
+
+[jobs.check]
+command = ["cargo", "check", "--locked", "--all-targets"]
+
+[jobs.clippy-all]
+command = ["cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"]
+
+[jobs.test]
+command = ["cargo", "test", "--locked"]
+need_stdout = true
