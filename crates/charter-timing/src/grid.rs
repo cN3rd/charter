@@ -7,7 +7,7 @@
 #[cfg(kani)]
 use std::num::NonZeroU16;
 
-use charter_core::{Measure, NoteValue, ResolvedTime, Tick, Ticks, TicksPerBeat, Timing, Valid};
+use charter_document::{Measure, NoteValue, ResolvedTime, Tick, Ticks, TicksPerBeat, TimingView};
 
 /// The resolutions offered, as the fraction of a whole note between lines: keys 1 to 0.
 pub const RESOLUTIONS: [NoteValue; 10] = [
@@ -90,7 +90,7 @@ impl Grid {
 
     /// The line of this grid nearest `tick`, in the measure holding it or on the next downbeat.
     #[must_use]
-    pub fn nearest(self, timing: Valid<'_, Timing>, tick: Tick) -> Tick {
+    pub fn nearest(self, timing: TimingView<'_>, tick: Tick) -> Tick {
         self.around(timing, tick).map_or(tick, |(below, above)| {
             let (from, to) = (below.offset_to(tick).get(), tick.offset_to(above).get());
             if to < from { above } else { below }
@@ -100,7 +100,7 @@ impl Grid {
     /// The line of this grid nearest in the audio to `seconds`, and the lines on either side of
     /// the moment, from which a step's length in time follows.
     #[must_use]
-    pub fn nearest_in_time(self, timing: Valid<'_, Timing>, seconds: f64) -> Option<Near> {
+    pub fn nearest_in_time(self, timing: TimingView<'_>, seconds: f64) -> Option<Near> {
         let at = ResolvedTime::from_seconds(seconds)?;
         let tick = timing.latest_tick_by(at);
         let (below, above) = self.around(timing, tick)?;
@@ -121,7 +121,7 @@ impl Grid {
     /// The line `steps` lines after the one at or before `tick`, or before it for a negative
     /// count, across measures.
     #[must_use]
-    pub fn stepped(self, timing: Valid<'_, Timing>, tick: Tick, steps: i32) -> Tick {
+    pub fn stepped(self, timing: TimingView<'_>, tick: Tick, steps: i32) -> Tick {
         let mut at = self.around(timing, tick).map_or(tick, |(below, _)| below);
         let forward = steps > 0;
         for _ in 0..steps.unsigned_abs() {
@@ -141,7 +141,7 @@ impl Grid {
     }
 
     /// The line at or before `tick` and the one after it.
-    fn around(self, timing: Valid<'_, Timing>, tick: Tick) -> Option<(Tick, Tick)> {
+    fn around(self, timing: TimingView<'_>, tick: Tick) -> Option<(Tick, Tick)> {
         let resolution = timing_resolution(timing);
         let measure = timing.measures_from(tick).next()?;
         let lines = self.lines(&measure, resolution);
@@ -171,13 +171,13 @@ pub struct Near {
 }
 
 /// The resolution `timing` counts ticks at.
-const fn timing_resolution(timing: Valid<'_, Timing>) -> TicksPerBeat {
+const fn timing_resolution(timing: TimingView<'_>) -> TicksPerBeat {
     timing.ticks_per_beat()
 }
 
 #[cfg(test)]
 mod tests {
-    use charter_core::ValidDocument;
+    use charter_document::ValidDocument;
     use proptest::prelude::*;
 
     use super::*;

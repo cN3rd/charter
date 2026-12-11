@@ -1,14 +1,22 @@
-//! What a ruleset plugin tells the editor about its game.
+//! Game-neutral ruleset plugin contract over the validated chart document.
 
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt::Debug;
 use std::num::NonZeroU32;
 
-use crate::document::{Metadata, Object, Timing};
-use crate::json::ValidDocument;
-use crate::path::FileName;
-use crate::unit::LaneCount;
+use charter_document::{DocumentView, FileName, LaneCount, ValidDocument};
+use charter_document::{Metadata, Object, Timing};
+
+/// Typed plugin words.
+mod vocabulary;
+
+#[expect(
+    clippy::pub_use,
+    clippy::useless_attribute,
+    reason = "vocabularies belong to the flat plugin contract"
+)]
+pub use vocabulary::{Spelled, Vocabulary, first_owned};
 
 /// A lane layout every chart of a new song gets, such as StepMania's `dance-single`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -229,7 +237,7 @@ pub trait RulesetPlugin: Debug {
     /// # Errors
     ///
     /// Returns the first thing the game cannot represent, and where it is.
-    fn check(&self, document: &ValidDocument) -> Result<(), Box<dyn Error + Send + Sync>>;
+    fn check(&self, document: DocumentView<'_>) -> Result<(), Box<dyn Error + Send + Sync>>;
 
     /// The game's name as its players know it.
     fn name(&self) -> &str {
@@ -354,7 +362,7 @@ pub trait RulesetPlugin: Debug {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::path::ResourcePath;
+    use charter_document::{Extensions, ResourcePath};
 
     #[derive(Debug)]
     struct Checks;
@@ -368,7 +376,7 @@ mod tests {
             "checks"
         }
 
-        fn check(&self, _: &ValidDocument) -> Result<(), Box<dyn Error + Send + Sync>> {
+        fn check(&self, _: DocumentView<'_>) -> Result<(), Box<dyn Error + Send + Sync>> {
             Ok(())
         }
     }
@@ -384,7 +392,7 @@ mod tests {
                 preview: None,
                 artwork: None,
                 genre: None,
-                ext: crate::Extensions::new(),
+                ext: Extensions::new(),
             },
             layout: 0,
             charts: vec![NewChart::named("Easy")],
@@ -426,9 +434,9 @@ mod tests {
     fn a_plugin_that_only_checks_offers_no_optional_editor_actions() {
         let plugin: &dyn RulesetPlugin = &Checks;
         assert_eq!(plugin.id(), "checks");
-        plugin.check(&ValidDocument::from_json(
+        plugin.check(ValidDocument::from_json(
             br#"{"format_version":1,"ruleset":{"id":"checks","version":"1"},"metadata":{"title":"t","artist":"a","audio":"a.ogg"},"timing":{"anchors":[{"tick":0,"seconds":0}],"tempo":120,"events":[]}}"#
-        ).unwrap()).unwrap();
+        ).unwrap().view()).unwrap();
         assert_eq!(plugin.layout_kind(), "Lanes");
         assert!(plugin.text_settings().is_empty());
         assert!(plugin.note_changes().is_empty());

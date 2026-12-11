@@ -73,6 +73,7 @@ Worth recovering the original plugin decision document before treating any of th
 
 ## Draft position
 
-Built-in plugins are the same trait surface compiled in. `charter-core` defines `RulesetPlugin`,
+Built-in plugins are the same trait surface compiled in. `charter-plugin` defines `RulesetPlugin`
+over `charter-document`;
 each ruleset crate implements it, and `charter-app` registers the built-in ones. The editor asks it
 whether a song, and each edit to it, is valid for the game. Nothing loads a plugin at runtime.

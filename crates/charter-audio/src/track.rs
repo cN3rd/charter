@@ -194,7 +194,7 @@ impl Track {
     #[must_use]
     pub fn from_frames(rate: u32, frames: Vec<[f32; 2]>) -> Self {
         let rate = SampleRate::new(rate.min(MAX_RATE))
-            .unwrap_or(SampleRate(NonZeroU32::MIN.saturating_add(44_099)));
+            .unwrap_or(const { SampleRate::new(44_100).expect("44.1 kHz is a valid sample rate") });
         Self {
             rate,
             frames: frames.into(),

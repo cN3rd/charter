@@ -227,7 +227,7 @@ impl Recovery {
     pub(crate) fn recover(
         &mut self,
         disk: &impl Disk,
-        plugins: &'static [&'static dyn charter_core::RulesetPlugin],
+        plugins: &'static [&'static dyn charter_plugin::RulesetPlugin],
     ) -> Result<Option<charter_editor::recovery::Kept>, String> {
         let Some(path) = &self.path else {
             return Ok(None);
@@ -404,7 +404,7 @@ impl Recovery {
 mod tests {
     use super::*;
     use crate::disk::memory::Memory;
-    use charter_core::RulesetPlugin;
+    use charter_plugin::RulesetPlugin;
     use std::num::NonZeroU32;
     use std::path::Path;
 
@@ -502,15 +502,9 @@ mod tests {
             recovery.keep(&mut session, 1.0, 0, &disk, &mut answers),
             None
         );
-        let metadata = charter_core::Metadata {
+        let metadata = charter_document::Metadata {
             title: "After".to_owned(),
-            ..session
-                .song()
-                .unwrap()
-                .document()
-                .document()
-                .metadata
-                .clone()
+            ..session.song().unwrap().document().metadata.clone()
         };
         session.update(charter_session::Action::SetMetadata(Box::new(metadata)));
         assert_eq!(
@@ -525,15 +519,9 @@ mod tests {
         assert!(!disk.exists(Path::new("/data/recovery.json")));
         let mut resumed = Session::new(PLUGINS);
         resumed.answer(Answer::OpenedDemo);
-        let resumed_metadata = charter_core::Metadata {
+        let resumed_metadata = charter_document::Metadata {
             title: "After".to_owned(),
-            ..resumed
-                .song()
-                .unwrap()
-                .document()
-                .document()
-                .metadata
-                .clone()
+            ..resumed.song().unwrap().document().metadata.clone()
         };
         resumed.update(charter_session::Action::SetMetadata(Box::new(
             resumed_metadata,
@@ -554,15 +542,9 @@ mod tests {
     fn session_recovery_emits_failed_answer_when_autosave_has_no_folder() {
         let mut session = Session::new(PLUGINS);
         session.answer(Answer::OpenedDemo);
-        let metadata = charter_core::Metadata {
+        let metadata = charter_document::Metadata {
             title: "Changed".to_owned(),
-            ..session
-                .song()
-                .unwrap()
-                .document()
-                .document()
-                .metadata
-                .clone()
+            ..session.song().unwrap().document().metadata.clone()
         };
         session.update(charter_session::Action::SetMetadata(Box::new(metadata)));
         let mut recovery = Recovery::new(None);
@@ -801,9 +783,9 @@ mod tests {
         let mut open = edited(Some("four.json"));
         open.song
             .toggle(
-                charter_core::Tick::new(1),
-                charter_core::LaneIndex::new(3),
-                charter_core::Kind::Tap,
+                charter_document::Tick::new(1),
+                charter_document::LaneIndex::new(3),
+                charter_document::Kind::Tap,
             )
             .unwrap();
         let settings = Settings {
@@ -824,10 +806,10 @@ mod tests {
         let kept = charter_editor::recovery::read(&saved, PLUGINS).unwrap();
         assert_eq!(kept.path.as_deref(), Some(Path::new("four.json")));
         assert_eq!(kept.song.document().document().metadata.title, "Four");
-        assert!(
-            kept.song
-                .starts_at(charter_core::Tick::new(1), charter_core::LaneIndex::new(3))
-        );
+        assert!(kept.song.starts_at(
+            charter_document::Tick::new(1),
+            charter_document::LaneIndex::new(3)
+        ));
         assert_eq!(
             keep(&mut recovery, &mut open, None, &settings, 90.0, &disk).0,
             None

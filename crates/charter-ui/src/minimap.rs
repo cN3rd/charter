@@ -2,7 +2,7 @@
 //! and its sections across, with a box over the stretch the notefield shows. A click or a drag on
 //! it moves the cursor there.
 
-use charter_core::{Kind, LayerView, MarkerKind, Position, ResolvedTime};
+use charter_document::{Kind, LayerView, MarkerKind, Position, ResolvedTime};
 use charter_editor::Song;
 use egui::{Rect, Sense, Stroke, StrokeKind, Ui};
 
@@ -157,7 +157,7 @@ pub(crate) fn show(
 
 #[cfg(test)]
 mod tests {
-    use charter_core::{Tick, ValidDocument};
+    use charter_document::{Tick, ValidDocument};
     use egui::pos2;
     use egui_kittest::Harness;
     use serde_json::json;

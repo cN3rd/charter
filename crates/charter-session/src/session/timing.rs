@@ -3,7 +3,7 @@
 use super::Session;
 use super::edit::refused;
 use crate::{Request, Tracker};
-use charter_core::{Origin, Tick};
+use charter_document::{Origin, Tick};
 
 impl Session {
     /// Continue or decline the offered weights download.
@@ -25,7 +25,7 @@ impl Session {
         let open = self.opened().and_then(|open| {
             open.editing
                 .audio_file()
-                .map(|file| (file, open.editing.song.document().document().ticks_per_beat))
+                .map(|file| (file, open.editing.song.document().ticks_per_beat))
         });
         match self.timing.decide(
             use_it,
@@ -57,7 +57,7 @@ impl Session {
         let Some((file, ticks_per_beat)) = self.opened().and_then(|open| {
             open.editing
                 .audio_file()
-                .map(|file| (file, open.editing.song.document().document().ticks_per_beat))
+                .map(|file| (file, open.editing.song.document().ticks_per_beat))
         }) else {
             self.message = Some("Finding the timing needs the song's audio".to_owned());
             return;
@@ -98,7 +98,7 @@ fn found_message(song: &charter_editor::Song) -> String {
     let bpm = timing
         .bpm_at(first.tick)
         .map_or_else(String::new, |bpm| format!("{bpm} BPM "));
-    let seconds = charter_core::ResolvedTime::from(first.seconds).seconds();
+    let seconds = f64::from(first.seconds);
     let total_ms = (seconds.abs() * 1000.0).round();
     let sign = if seconds < 0.0 && total_ms > 0.0 {
         "-"
@@ -130,19 +130,16 @@ mod tests {
     fn timing_handler_returns_the_edit_result_without_a_later_answer() {
         let mut session = Session::new(PLUGINS);
         session.install(OpenSong::new(Song::new(demo::song(), PLUGINS), None, None));
-        let bpm = charter_core::Bpm::try_from(137.0).unwrap();
+        let bpm = charter_document::Bpm::try_from(137.0).unwrap();
         assert!(matches!(
             session.update(Action::Timing(crate::Edit::TailBpm { bpm, merge: false })),
             Some(Outcome::TimingEdited(None))
         ));
-        assert_eq!(
-            session.song().unwrap().document().document().timing.tempo,
-            bpm
-        );
+        assert_eq!(session.song().unwrap().document().timing.tempo, bpm);
         assert!(matches!(
             session.update(Action::Timing(crate::Edit::Sync {
                 tick: Tick::new(0),
-                seconds: charter_core::ResolvedTime::from_seconds(1000.0).unwrap(),
+                seconds: charter_document::ResolvedTime::from_seconds(1000.0).unwrap(),
             })),
             Some(Outcome::TimingEdited(Some(_)))
         ));
@@ -160,7 +157,7 @@ mod tests {
         for action in [
             Action::Place {
                 tick: Tick::new(1920),
-                lane: charter_core::LaneIndex::new(0),
+                lane: charter_document::LaneIndex::new(0),
                 note: crate::Note::Tap,
             },
             Action::SetSection("Verse".to_owned()),
@@ -187,15 +184,7 @@ mod tests {
         let mut session = Session::new(PLUGINS);
         session.install(OpenSong::new(Song::new(demo::song(), PLUGINS), None, None));
         assert!(session.update(Action::ToggleBookmark).is_none());
-        assert!(
-            !session
-                .song()
-                .unwrap()
-                .document()
-                .document()
-                .markers
-                .is_empty()
-        );
+        assert!(!session.song().unwrap().document().markers.is_empty());
         assert!(session.update(Action::NudgeBpm(1.0)).is_none());
         assert_eq!(
             session
@@ -218,10 +207,10 @@ mod tests {
             None,
             Some(file.clone()),
         ));
-        let original = session.song().unwrap().document().document().timing.clone();
-        let resolution = session.song().unwrap().document().document().ticks_per_beat;
+        let original = session.song().unwrap().document().timing.clone();
+        let resolution = session.song().unwrap().document().ticks_per_beat;
         let mut found = original.clone();
-        found.tempo = charter_core::Bpm::try_from(120.0).unwrap();
+        found.tempo = charter_document::Bpm::try_from(120.0).unwrap();
         let next_ticket = session.mint_ticket();
         assert!(
             session
@@ -235,10 +224,7 @@ mod tests {
             true,
         );
         session.update(Action::ReviewFoundTiming(false));
-        assert_eq!(
-            session.song().unwrap().document().document().timing,
-            original
-        );
+        assert_eq!(session.song().unwrap().document().timing, original);
         let ticket = session.mint_ticket();
         assert!(
             session
@@ -252,18 +238,18 @@ mod tests {
             true,
         );
         session.update(Action::ReviewFoundTiming(true));
-        assert_eq!(session.song().unwrap().document().document().timing, found);
+        assert_eq!(session.song().unwrap().document().timing, found);
     }
 
     #[test]
     fn found_message_carries_rounded_milliseconds_into_the_next_minute() {
         for (seconds, expected) in [(59.9999, "01:00.000"), (-59.9999, "-01:00.000")] {
-            let mut document = demo::song().document().clone();
-            document.timing.anchors = vec![charter_core::Anchor {
+            let mut document = demo::song().into_document();
+            document.timing.anchors = vec![charter_document::Anchor {
                 tick: Tick::new(0),
                 seconds: Origin::try_from(seconds).unwrap(),
             }];
-            let valid = charter_core::ValidDocument::new(document).unwrap();
+            let valid = charter_document::ValidDocument::new(document).unwrap();
             let song = Song::new(valid, PLUGINS);
             let message = found_message(&song);
             assert!(message.contains(expected), "{seconds}: {message}");
@@ -277,7 +263,7 @@ mod tests {
         session.install(OpenSong::new(Song::new(demo::song(), PLUGINS), None, None));
         let edit = crate::Edit::Sync {
             tick: Tick::new(0),
-            seconds: charter_core::ResolvedTime::from_seconds(1000.0).unwrap(),
+            seconds: charter_document::ResolvedTime::from_seconds(1000.0).unwrap(),
         };
         assert!(matches!(
             session.update(Action::Timing(edit)),
@@ -293,7 +279,7 @@ mod tests {
             assert!(state.timing.begin(
                 ticket,
                 std::path::PathBuf::from("a.ogg"),
-                charter_core::TicksPerBeat::default(),
+                charter_document::TicksPerBeat::default(),
                 Tracker::default(),
             ));
             ticket

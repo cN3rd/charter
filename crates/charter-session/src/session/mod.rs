@@ -11,12 +11,13 @@ use crate::{
     Ticket, TimingJob,
 };
 use charter_audio::playback::{Analysis, AudioStatus, Loaded, OfFile};
-use charter_core::{LaneIndex, ResolvedTime, RulesetPlugin, Tick};
+use charter_document::{LaneIndex, Tick};
 use charter_editor::editing::{fresh_timing, nudge_bpm, pattern};
 use charter_editor::file_flow::SaveLocation;
 use charter_editor::playback::{Mode, Rate};
 use charter_editor::timing_search::{Finding, SearchResult, TimingSearch};
 use charter_editor::{DeadlineAction, LayerIndex, OpenSong, Selecting, Step};
+use charter_plugin::RulesetPlugin;
 
 /// View-only work produced by a model update or host answer.
 #[derive(Debug)]
@@ -90,14 +91,14 @@ pub enum Question {
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Clipped {
     /// Notes stored under a key distinct from ordinary clipboard text.
-    pub charter_notes: Vec<charter_core::Object>,
+    pub charter_notes: Vec<charter_document::Object>,
 }
 
 /// Copied notes and text waiting to be sent to the host clipboard.
 #[derive(Debug, Default)]
 pub struct Clipboard {
     /// The notes copied last, their ticks counted from the earliest's.
-    pub clip: Vec<charter_core::Object>,
+    pub clip: Vec<charter_document::Object>,
     /// Text to put on the system clipboard this frame.
     pub out: Option<String>,
 }
@@ -184,7 +185,7 @@ struct HeldNote {
     /// Beat-grid tick where the tap was placed.
     start: Tick,
     /// Audio moment at key down; absent outside playback.
-    pressed_at: Option<ResolvedTime>,
+    pressed_at: Option<charter_document::ResolvedTime>,
 }
 
 /// Editing state carried across lane-key actions and playhead answers.
@@ -226,7 +227,12 @@ impl Typing {
     }
 
     /// Remember a newly placed tap until its lane key comes up.
-    fn hold(&mut self, lane: LaneIndex, start: Tick, pressed_at: Option<ResolvedTime>) {
+    fn hold(
+        &mut self,
+        lane: LaneIndex,
+        start: Tick,
+        pressed_at: Option<charter_document::ResolvedTime>,
+    ) {
         self.held.push(HeldNote {
             lane,
             start,
@@ -265,7 +271,7 @@ impl Typing {
     fn grow(
         &self,
         song: &mut charter_editor::Song,
-        now: ResolvedTime,
+        now: charter_document::ResolvedTime,
         lane: Option<LaneIndex>,
     ) -> Option<String> {
         let active = self
@@ -314,7 +320,7 @@ pub struct Session {
     /// Notes and outgoing text for the platform clipboard.
     clipboard: Clipboard,
     /// The timing window's grid, which a gridded metronome follows; beats until it is set.
-    timing_grid: Option<charter_core::NoteValue>,
+    timing_grid: Option<charter_document::NoteValue>,
     /// Whether files dropped on the window never arrive, so messages offer choosing instead.
     no_drops: bool,
 }
@@ -814,7 +820,7 @@ impl Session {
         let open = self.open.as_ref().and_then(|open| {
             open.editing
                 .audio_file()
-                .map(|file| (file, open.editing.song.document().document().ticks_per_beat))
+                .map(|file| (file, open.editing.song.document().ticks_per_beat))
         });
         match self.timing.report(
             ticket,
@@ -1066,7 +1072,7 @@ impl Session {
 
     /// The timing window's grid, once the view has reported one.
     #[must_use]
-    pub const fn timing_grid(&self) -> Option<charter_core::NoteValue> {
+    pub const fn timing_grid(&self) -> Option<charter_document::NoteValue> {
         self.timing_grid
     }
 
@@ -1489,14 +1495,14 @@ mod tests {
             None,
             Some(file.clone()),
         ));
-        let resolution = charter_core::TicksPerBeat::default();
+        let resolution = charter_document::TicksPerBeat::default();
         let ticket = session.mint_ticket();
         assert!(
             session
                 .timing
                 .begin(ticket, file.clone(), resolution, Tracker::BeatThis)
         );
-        let found = demo::song().document().timing.clone();
+        let found = demo::song().timing.clone();
         session.timing.report(
             ticket,
             TimingJob::Found(Ok(found)),
@@ -1527,7 +1533,7 @@ mod tests {
         session.timing.begin(
             ticket,
             PathBuf::from("song.ogg"),
-            charter_core::TicksPerBeat::default(),
+            charter_document::TicksPerBeat::default(),
             Tracker::BeatThis,
         );
         session

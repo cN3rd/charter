@@ -20,7 +20,7 @@ mod pointer;
 pub mod rows;
 
 use charter_audio::{Onset, Peaks};
-use charter_core::{Bpm, ResolvedTime, Tick, TimeShift, Timing, Valid};
+use charter_document::{Bpm, ResolvedTime, Tick, TimeShift, Timing, TimingView};
 use charter_editor::{Pin, Refusal, Scale, Song};
 use charter_session::Edit;
 use charter_style as style;
@@ -415,7 +415,7 @@ struct Cache {
 /// Everything a frame of the window works from.
 pub(crate) struct Frame<'a> {
     /// Validated timing map for this frame.
-    timing: Valid<'a, Timing>,
+    timing: TimingView<'a>,
     /// Anchors of the current map, in tick order.
     pins: &'a [Pin],
     /// Tempo after the last anchor.
@@ -521,7 +521,7 @@ impl TimingWindow {
 
     /// Takes that `edit` was refused for `why`: the anchor it ran into pulses, and the status
     /// line says so.
-    pub fn refused(&mut self, edit: &Edit, why: &Refusal, timing: Valid<'_, Timing>, now: f64) {
+    pub fn refused(&mut self, edit: &Edit, why: &Refusal, timing: TimingView<'_>, now: f64) {
         let reason = match why {
             Refusal::Crosses(tick) => {
                 self.pulse = Some((*tick, now));
@@ -942,7 +942,8 @@ fn proptest_config() -> proptest::test_runner::Config {
 #[cfg(test)]
 pub(crate) mod test_support {
 
-    use charter_core::{RulesetPlugin, ValidDocument};
+    use charter_document::ValidDocument;
+    use charter_plugin::RulesetPlugin;
     use egui::{Modifiers, vec2};
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
@@ -962,7 +963,10 @@ pub(crate) mod test_support {
             "test"
         }
 
-        fn check(&self, _: &ValidDocument) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        fn check(
+            &self,
+            _: charter_document::DocumentView<'_>,
+        ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             Ok(())
         }
     }
@@ -1078,7 +1082,7 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use charter_audio::Onset;
-    use charter_core::{Bpm, Tick, ValidDocument};
+    use charter_document::{Bpm, Tick, ValidDocument};
     use charter_editor::Song;
     use egui::{Key, Modifiers};
 
@@ -1237,7 +1241,7 @@ mod tests {
         state.window.focus = Some(Tick::new(960));
         state.window.nudge(0.001, 1.0, &mut state.commands);
         let mut changed = (*state.song.timing()).clone();
-        changed.anchors[1].seconds = charter_core::Origin::try_from(0.501).unwrap();
+        changed.anchors[1].seconds = charter_document::Origin::try_from(0.501).unwrap();
         state.song.replace_timing(changed).unwrap();
         state.song.undo().unwrap();
         harness.run();
@@ -1258,7 +1262,7 @@ mod tests {
         state.window.nudge(0.001, 1.01, &mut state.commands);
         for seconds in [0.501, 0.502] {
             let mut changed = (*state.song.timing()).clone();
-            changed.anchors[1].seconds = charter_core::Origin::try_from(seconds).unwrap();
+            changed.anchors[1].seconds = charter_document::Origin::try_from(seconds).unwrap();
             state.song.replace_timing(changed).unwrap();
         }
         harness.run();

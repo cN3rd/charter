@@ -2,7 +2,7 @@ use super::{
     Action, HELP, NEW_SONG, OPEN, REDO, SAVE, SAVE_AS, SETTINGS, Song, Step, Tick, UNDO, Ui, Zoom,
     egui,
 };
-use charter_core::LaneOffset;
+use charter_document::LaneOffset;
 use egui::AtomExt as _;
 
 /// The menu bar. `recent` is the songs opened before, the latest first.

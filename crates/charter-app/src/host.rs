@@ -2,7 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use charter_core::{FileName, SongResource};
+use charter_document::FileName;
+use charter_plugin::SongResource;
 use charter_session::{Action, Answer, Request, Saved, Session, Ticket};
 use charter_ui::Window;
 
@@ -894,7 +895,7 @@ impl<D: Disk> Service<D> {
     /// Offer a previous run's recoverable work or report why it cannot be read.
     pub(crate) fn recover(
         &mut self,
-        plugins: &'static [&'static dyn charter_core::RulesetPlugin],
+        plugins: &'static [&'static dyn charter_plugin::RulesetPlugin],
         answers: &mut Vec<Answer>,
     ) {
         match self.recovery.recover(&self.disk, plugins) {

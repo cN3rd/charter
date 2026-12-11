@@ -1,7 +1,9 @@
 //! Timing points: every tick of a timing that holds events or an anchor, a tempo anchor and a meter at one tick
 //! making one point, as osu! lists them. The song panel edits the point in effect at the cursor.
 
-use charter_core::{Bpm, Extensions, ResolvedTime, Tick, TimeSignature, TimingEvent, TimingKind};
+use charter_document::{
+    Bpm, Extensions, ResolvedTime, Tick, TimeSignature, TimingEvent, TimingKind,
+};
 
 use crate::song::{Refusal, Song};
 
@@ -39,7 +41,7 @@ impl Song {
         }
         let later = at - self.timing().time_at(tick);
         let start = self.timing().time_at(Tick::new(0)) + later;
-        let offset = charter_core::Origin::nearest(start.seconds())
+        let offset = charter_document::Origin::nearest(start.seconds())
             .map_err(|_invalid_offset| Refusal::NotWhole)?;
         self.set_offset(offset)
     }
@@ -221,8 +223,8 @@ mod tests {
         for tick in [1440, 2160] {
             song.toggle(
                 Tick::new(tick),
-                charter_core::LaneIndex::new(0),
-                charter_core::Kind::Tap,
+                charter_document::LaneIndex::new(0),
+                charter_document::Kind::Tap,
             )
             .unwrap();
         }

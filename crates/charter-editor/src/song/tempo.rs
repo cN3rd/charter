@@ -22,7 +22,7 @@ enum TempoShift<'a> {
     /// Timed ticks after `start` are stretched until `next`; ticks after it move together.
     Stretch {
         /// Timing map whose pauses and warps decide what stretches.
-        timing: Valid<'a, Timing>,
+        timing: TimingView<'a>,
         /// Tick count in one beat.
         resolution: TicksPerBeat,
         /// Floating-point copy of `resolution`.
@@ -64,7 +64,7 @@ impl TempoShift<'_> {
                 if tick <= start {
                     return Ok(tick);
                 }
-                let span = TimedSpan::between(timing, start, tick).ok_or(Refusal::NotWhole)?;
+                let span = timing.span_parts(start, tick).ok_or(Refusal::NotWhole)?;
                 let timed = span.timed_beats(resolution) * per_beat;
                 let warped = tick_delta_as_f64(tick, start) - timed;
                 moved(start, rounded_tick_delta(timed * ratio + warped))
@@ -125,7 +125,7 @@ impl Song {
                 index,
                 Anchor {
                     tick: at,
-                    seconds: charter_core::Origin::nearest(seconds)
+                    seconds: charter_document::Origin::nearest(seconds)
                         .map_err(|_invalid_origin| Refusal::NotWhole)?,
                 },
             );
@@ -174,8 +174,8 @@ impl Song {
     fn on_beats(&self, from: &Anchor, next: &Anchor, bpm: Bpm) -> Result<TempoShift<'_>, Refusal> {
         let resolution = self.timing().ticks_per_beat();
         let per_beat = f64::from(u16::from(resolution));
-        let apart = charter_core::ResolvedTime::from(next.seconds).seconds()
-            - charter_core::ResolvedTime::from(from.seconds).seconds();
+        let apart = charter_document::ResolvedTime::from(next.seconds).seconds()
+            - charter_document::ResolvedTime::from(from.seconds).seconds();
         // Only the pauses and warps before the new end count, and the end depends on them, so
         // it is found again until it settles; each pass can only drop events, so it soon does.
         let mut to = i64::from(next.tick);
@@ -184,8 +184,10 @@ impl Song {
                 i32::try_from(to.min(i64::from(next.tick)))
                     .map_err(|_out_of_range| Refusal::NotWhole)?,
             );
-            let span =
-                TimedSpan::between(self.timing(), from.tick, end).ok_or(Refusal::NotWhole)?;
+            let span = self
+                .timing()
+                .span_parts(from.tick, end)
+                .ok_or(Refusal::NotWhole)?;
             let timed = span.timed_beats(resolution) * per_beat;
             let warped = tick_delta_as_f64(end, from.tick) - timed;
             let beats = (apart - span.paused_seconds()) * f64::from(bpm) / 60.0;
@@ -312,7 +314,7 @@ impl Song {
         let index = new.anchors.partition_point(|anchor| anchor.tick <= at);
         let change = Anchor {
             tick: at,
-            seconds: charter_core::Origin::nearest(self.timing().time_at(at).seconds())
+            seconds: charter_document::Origin::nearest(self.timing().time_at(at).seconds())
                 .map_err(|_invalid_origin| Refusal::NotWhole)?,
         };
         new.anchors.insert(index, change);
@@ -387,18 +389,18 @@ impl Song {
     /// # Errors
     ///
     /// Refuses on a read-only song.
-    pub fn set_offset(&mut self, offset: charter_core::Origin) -> Result<(), Refusal> {
+    pub fn set_offset(&mut self, offset: charter_document::Origin) -> Result<(), Refusal> {
         let (own, timing) = self.edited_timing();
         let current = self.timing().time_at(Tick::new(0)).seconds();
-        let wanted = charter_core::ResolvedTime::from(offset).seconds();
+        let wanted = charter_document::ResolvedTime::from(offset).seconds();
         let delta = wanted - current;
         if delta.abs() <= 1e-9 {
             return Ok(());
         }
         let mut new = timing.clone();
         for anchor in &mut new.anchors {
-            let seconds = charter_core::ResolvedTime::from(anchor.seconds).seconds() + delta;
-            anchor.seconds = charter_core::Origin::nearest(seconds)
+            let seconds = charter_document::ResolvedTime::from(anchor.seconds).seconds() + delta;
+            anchor.seconds = charter_document::Origin::nearest(seconds)
                 .map_err(|_invalid_origin| Refusal::NotWhole)?;
         }
         self.retime(own, new)
@@ -457,51 +459,6 @@ impl Song {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-/// Timed ticks and pauses in a stretch of timing, with warps left out of the timed ticks.
-pub struct TimedSpan {
-    /// Ticks through which the tempo advances, excluding any warp.
-    timed_ticks: f64,
-    /// Seconds added by stops or delays in the span.
-    paused_seconds: f64,
-}
-
-impl TimedSpan {
-    /// The span between two ticks of a validated timing.
-    #[must_use]
-    pub fn between(timing: Valid<'_, Timing>, from: Tick, to: Tick) -> Option<Self> {
-        let (timed_ticks, paused_seconds) = timing.span_parts(from, to)?;
-        Some(Self {
-            timed_ticks,
-            paused_seconds,
-        })
-    }
-
-    /// What share of the timed ticks in `whole` this span holds.
-    #[must_use]
-    pub fn fraction_of(self, whole: Self) -> Option<f64> {
-        (whole.timed_ticks > 0.0).then_some(self.timed_ticks / whole.timed_ticks)
-    }
-
-    /// Seconds spent stopped or delayed in this span.
-    #[must_use]
-    pub const fn paused_seconds(self) -> f64 {
-        self.paused_seconds
-    }
-
-    /// Beats whose tempo advances through this span.
-    #[must_use]
-    pub fn timed_beats(self, ticks_per_beat: TicksPerBeat) -> f64 {
-        self.timed_ticks / f64::from(u16::from(ticks_per_beat))
-    }
-
-    /// Seconds this span takes when its timed ticks run at `bpm`.
-    #[must_use]
-    pub fn at_bpm(self, bpm: Bpm, ticks_per_beat: TicksPerBeat) -> f64 {
-        self.paused_seconds + self.timed_beats(ticks_per_beat) * 60.0 / f64::from(bpm)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -541,6 +498,7 @@ mod tests {
         events.extend(
             song.document()
                 .document()
+                .clone()
                 .timing
                 .events
                 .iter()
@@ -561,10 +519,7 @@ mod tests {
     #[test]
     fn a_timed_span_does_not_run_backwards() {
         let song = timed(&json!([bpm_event(0, 120.0)]), None);
-        assert_eq!(
-            TimedSpan::between(song.timing(), Tick::new(960), Tick::new(0)),
-            None
-        );
+        assert_eq!(song.timing().span_parts(Tick::new(960), Tick::new(0)), None);
     }
 
     #[test]
@@ -576,8 +531,11 @@ mod tests {
             { "tick": 2880, "kind": { "warp": 480 } }
         ]);
         let song = timed(&events, None);
-        let span =
-            |from, to| TimedSpan::between(song.timing(), Tick::new(from), Tick::new(to)).unwrap();
+        let span = |from, to| {
+            song.timing()
+                .span_parts(Tick::new(from), Tick::new(to))
+                .unwrap()
+        };
         let near = |value: f64, want: f64| (value - want).abs() < 1e-9;
         let resolution = TicksPerBeat::default();
         let whole = span(0, 3840);
@@ -756,7 +714,7 @@ mod tests {
         }))
         .unwrap();
         song.replace_timing(new.clone()).unwrap();
-        assert_eq!(song.document().document().timing, new);
+        assert_eq!(*song.timing(), new);
         song.replace_timing(new).unwrap();
         song.undo().unwrap();
         assert_eq!(song_events(&song), events);
@@ -867,7 +825,7 @@ mod tests {
     #[test]
     fn the_offset_moves_tick_zero_in_the_audio_as_one_step() {
         let mut song = timed(&json!([bpm_event(0, 120.0)]), None);
-        song.set_offset(charter_core::Origin::try_from(1.25).unwrap())
+        song.set_offset(charter_document::Origin::try_from(1.25).unwrap())
             .unwrap();
         assert_eq!(offset(&song), json!(1.25));
         song.undo().unwrap();
@@ -878,7 +836,7 @@ mod tests {
     fn a_new_offset_replaces_one_already_set() {
         let mut song = timed(&json!([bpm_event(0, 120.0)]), None);
         for seconds in [1.25, 0.5] {
-            song.set_offset(charter_core::Origin::try_from(seconds).unwrap())
+            song.set_offset(charter_document::Origin::try_from(seconds).unwrap())
                 .unwrap();
         }
         assert_eq!(offset(&song), json!(0.5));
@@ -889,7 +847,7 @@ mod tests {
         let own = json!([bpm_event(0, 100.0)]);
         let mut song = timed(&json!([bpm_event(0, 120.0)]), Some(&own));
         song.open_chart(chart_index(1));
-        song.set_offset(charter_core::Origin::try_from(-0.5).unwrap())
+        song.set_offset(charter_document::Origin::try_from(-0.5).unwrap())
             .unwrap();
         assert_eq!(offset(&song), json!(0.0));
         let chart = &song.document().document().charts[1];

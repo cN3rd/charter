@@ -561,7 +561,7 @@ inverted spans stop being representable.
 ```
 Kind = Tap | Hold | Roll | Mine | Lift | Fake | Other(Key)   // "tap", "psk.flick"
 Ease = Linear | Step | In | Out | InOut | Other(Key)         // "in_out", "arcaea.si"
-Key  { namespace: Namespace, name: Name }                    // "psk.flick"
+Key  { text, namespace_length }                             // "psk.flick"
 ```
 
 Note kinds, easings and [marker kinds](#markers) each have a closed shared vocabulary, and every
@@ -574,14 +574,22 @@ other value is a `Key` owned by the plugin of its namespace:
 The vocabulary grows only with `format_version`. Rulesets should reuse it rather than reinvent it.
 
 A `Key` is written `<namespace>.<name>` and split at the first `.` when read: the namespace
-matches `[a-z][a-z0-9_]*` and the name is the non-empty rest, so a name may contain dots and a
+contains 1 to 255 ASCII bytes matching `[a-z][a-z0-9_]*` and the name is the non-empty rest, so a name may contain dots and a
 namespace never does. Extension keys and `other` names are always keys.
 
-Text exists only in the file. Code matches `Kind::Hold` instead of comparing strings, so a
-misspelled `Kind::Hodl` fails to compile where `kind == "hodl"` compiled and never matched, and a
-key's namespace is a field rather than something found again by splitting. `Other` holds a parsed
-`Key`, so a plugin turns the keys in its own namespace into its own closed enum at its boundary and
-fails loudly on anything else.
+Code matches `Kind::Hold` instead of comparing shared-word strings, so a
+misspelled `Kind::Hodl` fails to compile where `kind == "hodl"` compiled and never matched. A key
+is one compact string, split at its first dot when its namespace or name is read.
+Every vocabulary field holds a parsed `Key`. A plugin declares the words in its
+namespace once, with `charter_plugin::vocabulary!`, as a closed enum it matches exhaustively;
+reading a key yields one of its words, an unknown word of its namespace, which it rejects, or a
+foreign word, which it leaves for the plugin that owns it. Where a plugin defines no words at
+all, such as among properties, `charter_plugin::first_owned` finds the key of its namespace it
+rejects.
+
+The document model stores those keys directly, the same in memory as in a file. Keys no plugin
+reads, such as those of plugins not yet written, are kept the same way and written back
+unchanged.
 
 The enums fix spelling, not meaning, which stays with the ruleset. The core never evaluates a
 curve, for instance: drawing a path and hit-testing it both require knowing how the playfield

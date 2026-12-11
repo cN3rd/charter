@@ -7,7 +7,9 @@
 use std::num::NonZeroU16;
 
 use crate::document::{Anchor, Extensions, Timing, TimingEvent, TimingKind};
-use crate::unit::{BeatLength, Bpm, Origin, ResolvedTime, Tick, TicksPerBeat, TimeSignature};
+use crate::unit::{
+    BeatLength, Bpm, Origin, ResolvedTime, Tick, TickOffset, TicksPerBeat, TimeSignature,
+};
 
 /// A stretch of constant tempo from `start` into the audio, a beat of `beat` seconds,
 /// `meter` beats to a bar starting on its first beat.
@@ -61,125 +63,91 @@ pub fn sectioned(
     let per_beat = f64::from(u16::from(ticks_per_beat));
     let mut sorted = sections.to_vec();
     sorted.sort_by(|a, b| a.start.seconds().total_cmp(&b.start.seconds()));
-    let mut kept: Vec<(i64, Section)> = Vec::new();
+    let mut kept: Vec<(Tick, Section)> = Vec::new();
     let mut merged = 0_usize;
     for section in sorted {
         let Some(&(tick, last)) = kept.last() else {
-            kept.push((0, section));
+            kept.push((Tick::new(0), section));
             continue;
         };
-        let distance = ((section.start.seconds() - last.start.seconds()) / last.beat.seconds()
-            * per_beat)
-            .round();
-        if !distance.is_finite()
-            || distance < i64_bound_to_f64(i64::MIN)
-            || distance >= i64_bound_to_f64(i64::MAX)
-        {
-            return Err(out_of_range("a section's tick"));
-        }
-        let apart = rounded_tick(distance);
-        let next_tick = tick
-            .checked_add(apart)
+        let beats = (section.start.seconds() - last.start.seconds()) / last.beat.seconds();
+        let next_tick = tick_after(tick, (beats * per_beat).round())
             .ok_or_else(|| out_of_range("a section's tick"))?;
         // Two sections on one tick: the later one is the one that plays.
-        if next_tick
-            == kept
-                .last()
-                .map_or(i64::MIN, |(previous_tick, _)| *previous_tick)
-        {
+        if next_tick == tick {
             merged = merged.saturating_add(1);
             kept.pop();
         }
         kept.push((next_tick, section));
     }
-    let first = kept.first().ok_or(SectionError::Empty)?.1;
-    let mut tempo = bpm(first.beat)?;
+    let mut tempo = None;
     let mut anchors = Vec::with_capacity(kept.len());
     let mut events = Vec::new();
-    let four = NonZeroU16::new(4).unwrap_or(NonZeroU16::MIN);
+    let four = const { NonZeroU16::new(4).expect("four is nonzero") };
     let (mut measure_from, mut meter) = (0, four);
     let resolution_ticks = i64::from(ticks_per_beat.get());
     for &(tick, section) in &kept {
-        tempo = bpm(section.beat)?;
+        tempo = Some(bpm(section.beat)?);
         anchors.push(Anchor {
-            tick: tick_of(tick)?,
-            seconds: micro(section.start.seconds())
-                .and_then(|seconds| Origin::try_from(seconds).ok())
+            tick,
+            seconds: Origin::nearest(section.start.seconds())
+                .ok()
                 .ok_or_else(|| out_of_range(format!("{} s", section.start.seconds())))?,
         });
         let measure = std::num::NonZeroI64::from(meter)
             .get()
             .saturating_mul(resolution_ticks);
-        let mid_measure = tick.saturating_sub(measure_from).rem_euclid(measure.max(1)) != 0;
+        let at = i64::from(tick);
+        let mid_measure = at.saturating_sub(measure_from).rem_euclid(measure) != 0;
         if section.meter != meter || mid_measure {
             let signature = TimeSignature {
                 numerator: section.meter,
                 denominator: four,
             };
             events.push(TimingEvent {
-                tick: tick_of(tick)?,
+                tick,
                 kind: TimingKind::TimeSignature(signature),
                 ext: Extensions::new(),
             });
-            (measure_from, meter) = (tick, section.meter);
+            (measure_from, meter) = (at, section.meter);
         }
     }
     Ok(Sectioned {
         timing: Timing {
             anchors,
-            tempo,
+            tempo: tempo.ok_or(SectionError::Empty)?,
             events,
         },
-        kept: kept
-            .into_iter()
-            .map(|(tick, section)| Ok((tick_of(tick)?, section)))
-            .collect::<Result<_, SectionError>>()?,
+        kept,
         merged,
     })
 }
 
-/// The tempo of `beat`, to six places.
-fn bpm(beat: BeatLength) -> Result<Bpm, SectionError> {
-    micro(beat.bpm())
-        .and_then(|bpm| Bpm::try_from(bpm).ok())
-        .ok_or_else(|| out_of_range(format!("a beat of {} s is no tempo", beat.seconds())))
+/// The tick `distance` whole ticks after `tick`, when it is one.
+fn tick_after(tick: Tick, distance: f64) -> Option<Tick> {
+    let within = distance.is_finite()
+        && distance >= f64::from(i32::MIN) * 2.0
+        && distance <= f64::from(i32::MAX) * 2.0;
+    within
+        .then(|| tick.checked_offset(TickOffset::new(rounded_tick(distance))))
+        .flatten()
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "the range error already names the offending tick"
-)]
-/// A grid tick in the chart's `i32` range, or a range error.
-fn tick_of(tick: i64) -> Result<Tick, SectionError> {
-    i32::try_from(tick)
-        .map(Tick::new)
-        .map_err(|_| out_of_range(format!("tick {tick} is past the song's end")))
+/// The tempo of `beat`, to six places.
+fn bpm(beat: BeatLength) -> Result<Bpm, SectionError> {
+    Bpm::nearest(beat.bpm())
+        .ok()
+        .ok_or_else(|| out_of_range(format!("a beat of {} s is no tempo", beat.seconds())))
 }
 
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
-    reason = "caller checked finite i64 bounds"
+    reason = "the caller checked the value is a finite whole number of ticks within twice the i32 range"
 )]
-/// Nearest whole tick after the caller checks the `i64` bounds.
+/// A whole number of ticks the caller has bounded, as an integer.
 const fn rounded_tick(value: f64) -> i64 {
     value as i64
-}
-
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_precision_loss,
-    reason = "i64 bound comparison is conservative at the upper edge"
-)]
-/// Float bound for comparing a calculated tick before integer conversion.
-const fn i64_bound_to_f64(value: i64) -> f64 {
-    value as f64
-}
-
-/// `value` to six places, the finest the format holds.
-fn micro(value: f64) -> Option<f64> {
-    let rounded = (value * 1e6).round() / 1e6;
-    rounded.is_finite().then_some(rounded)
 }
 
 /// Section error naming the value that cannot fit the chart format.
@@ -205,13 +173,7 @@ mod tests {
             .timing
             .anchors
             .iter()
-            .map(|anchor| {
-                let tick = serde_json::to_value(anchor.tick).unwrap().as_i64().unwrap();
-                (
-                    i32::try_from(tick).unwrap(),
-                    ResolvedTime::from(anchor.seconds).seconds(),
-                )
-            })
+            .map(|anchor| (anchor.tick.get(), f64::from(anchor.seconds)))
             .collect()
     }
 

@@ -898,7 +898,7 @@ mod tests {
         harness.run();
         harness.state_mut().apply(Action::TogglePlay);
         harness.state_mut().take_requests();
-        let bpm = charter_core::Bpm::try_from(100.0).unwrap();
+        let bpm = charter_document::Bpm::try_from(100.0).unwrap();
         let edit = charter_session::Edit::SetBpmAt {
             tick: Tick::new(0),
             bpm,

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use charter_audio::{Clicks, Track};
-use charter_core::ResolvedTime;
+use charter_document::ResolvedTime;
 use charter_session::{Answer, LoopRegion, Request, Ticket};
 use kira::sound::PlaybackState;
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle, StaticSoundSettings};

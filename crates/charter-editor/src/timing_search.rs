@@ -2,7 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use charter_core::{TicksPerBeat, Timing};
+use charter_document::TicksPerBeat;
+use charter_document::Timing;
 
 /// The model chosen to find a song's timing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -320,7 +321,7 @@ mod tests {
     }
 
     fn timing() -> Timing {
-        crate::demo::song().document().timing.clone()
+        crate::demo::song().timing.clone()
     }
 
     #[test]

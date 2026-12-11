@@ -22,13 +22,18 @@ use std::num::NonZeroU32;
 
 use serde_json::Value;
 
-use charter_core::{
-    Anchor, Bpm, Chart as CoreChart, CurrentFormat, Difficulties, DifficultyPreset, Document,
-    ExportedSong, Extensions, FileName, ImportedSong, InvalidValue, Key, Kind, LaneCount,
-    LaneIndex, Layout, Location, Marker, Metadata, Name, Namespace, NewSong, NoteChange, Object,
-    Origin, Position, Ruleset, RulesetPlugin, SettingScope, Settings, Shape, SongFormat,
-    SongResource, Stream, TextSetting, Tick, Ticks, TicksPerBeat, TimeSignature, Timing,
-    TimingEvent, TimingKind, ValidDocument,
+use charter_document::{
+    Anchor, Bpm, CurrentFormat, DocumentView, FileName, Key, LaneCount, LaneIndex, Location, Name,
+    Namespace, Origin, PathError, Position, Ruleset, Settings, ShapeSpan, Stream, Tick, Ticks,
+    TicksPerBeat, TimeSignature, ValidDocument,
+};
+use charter_document::{
+    Chart as CoreChart, Document, Extensions, Kind, Marker, Metadata, Object, Shape, Timing,
+    TimingEvent, TimingKind,
+};
+use charter_plugin::{
+    Difficulties, DifficultyPreset, ExportedSong, ImportedSong, Layout, NewSong, NoteChange,
+    RulesetPlugin, SettingScope, SongFormat, SongResource, Spelled, TextSetting, Vocabulary,
 };
 
 /// The ruleset namespace.
@@ -114,7 +119,7 @@ pub struct Chart {
     /// The theme this level plays in, over the song's.
     ///
     /// ```
-    /// # use charter_core::{Bpm, Name};
+    /// # use charter_document::{Bpm, Name};
     /// # use charter_ttr::{Chart, Lanes, Tempo};
     /// let theme = Name::new("TTRDJ").unwrap();
     /// let _ = Chart {
@@ -372,12 +377,9 @@ pub enum Error {
         /// Column count, if specified.
         lanes: Option<LaneCount>,
     },
-    /// Invalid format-level value.
-    #[error(transparent)]
-    Value(#[from] InvalidValue),
     /// Invalid chart document.
     #[error(transparent)]
-    Document(#[from] charter_core::Error),
+    Document(#[from] charter_document::Error),
 }
 
 impl Song {
@@ -484,17 +486,18 @@ impl Song {
     }
 
     /// Validates and writes this song using only Tap Tap Revenge data.
+    #[expect(
+        clippy::expect_used,
+        clippy::unwrap_in_result,
+        reason = "the built-in ruleset id is a valid namespace"
+    )]
     fn build(&self) -> Result<ValidDocument, Error> {
-        let charts = self
-            .charts
-            .iter()
-            .map(Chart::to_core)
-            .collect::<Result<_, _>>()?;
+        let charts = self.charts.iter().map(Chart::to_core).collect();
         let doc = Document {
             format_version: CurrentFormat,
             ticks_per_beat: self.ticks_per_beat,
             ruleset: Ruleset {
-                id: Namespace::new(ID)?,
+                id: Namespace::new(ID).expect("built-in ruleset id is a valid namespace"),
                 version: VERSION.to_owned(),
             },
             settings: themed(self.theme.as_ref()),
@@ -563,16 +566,16 @@ const fn lanes(n: u16) -> LaneCount {
     }
 }
 
-/// Ruleset key for a directional shake.
-const SHAKE: &str = "shake";
-/// Ruleset key for a directional slice.
-const SLICE: &str = "slice";
-/// Ruleset key for a tap spanning every lane.
-const MEGA_TAP: &str = "mega_tap";
-
-/// This ruleset's kind called `name`.
-fn own(name: &str) -> Result<Kind, InvalidValue> {
-    Ok(Kind::Other(Key::new(Namespace::new(ID)?, Name::new(name)?)))
+charter_plugin::vocabulary! {
+    /// Tap Tap Revenge's own note kinds.
+    enum Word in ID {
+        /// A directional shake.
+        Shake => "shake",
+        /// A directional slice.
+        Slice => "slice",
+        /// A tap spanning every lane.
+        MegaTap => "mega_tap",
+    }
 }
 
 /// One-lane position starting at `index`.
@@ -603,9 +606,9 @@ impl Tempo {
 
 impl Chart {
     /// Writes the chart's settings, optional tempo override and placed notes.
-    fn to_core(&self) -> Result<CoreChart, InvalidValue> {
+    fn to_core(&self) -> CoreChart {
         let lanes = self.lanes;
-        Ok(CoreChart {
+        CoreChart {
             name: self.name.clone(),
             lanes: Some(lanes.width()),
             settings: {
@@ -622,23 +625,23 @@ impl Chart {
                 .notes
                 .iter()
                 .map(|note| note.to_object(lanes))
-                .collect::<Result<_, _>>()?,
+                .collect(),
             ext: Extensions::new(),
-        })
+        }
     }
 }
 
 impl Note {
     /// Writes a note with its position derived from `lanes`.
-    fn to_object(self, lanes: Lanes) -> Result<Object, InvalidValue> {
+    fn to_object(self, lanes: Lanes) -> Object {
         let (kind, shape) = match self.kind {
             NoteKind::Tap { .. } => (Kind::Tap, Shape::Instant),
             NoteKind::Hold { duration, .. } => (Kind::Hold, Shape::Sustain { duration }),
-            NoteKind::Shake(_) => (own(SHAKE)?, Shape::Instant),
-            NoteKind::Slice(_) => (own(SLICE)?, Shape::Instant),
-            NoteKind::MegaTap => (own(MEGA_TAP)?, Shape::Instant),
+            NoteKind::Shake(_) => (Kind::Other(Word::Shake.key()), Shape::Instant),
+            NoteKind::Slice(_) => (Kind::Other(Word::Slice.key()), Shape::Instant),
+            NoteKind::MegaTap => (Kind::Other(Word::MegaTap.key()), Shape::Instant),
         };
-        Ok(Object {
+        Object {
             tick: self.tick,
             position: lanes.position(self.kind),
             kind,
@@ -648,7 +651,7 @@ impl Note {
             sample: None,
             children: Vec::new(),
             ext: Extensions::new(),
-        })
+        }
     }
 }
 
@@ -656,6 +659,14 @@ impl TryFrom<&ValidDocument> for Song {
     type Error = Error;
 
     fn try_from(valid: &ValidDocument) -> Result<Self, Error> {
+        Self::try_from(valid.view())
+    }
+}
+
+impl TryFrom<DocumentView<'_>> for Song {
+    type Error = Error;
+
+    fn try_from(valid: DocumentView<'_>) -> Result<Self, Error> {
         let doc = valid.document();
         if doc.ruleset.id.as_str() != ID {
             return Err(Error::WrongRuleset(doc.ruleset.id.clone()));
@@ -665,7 +676,7 @@ impl TryFrom<&ValidDocument> for Song {
             Location::Settings,
         )?;
         let theme = named(doc.settings.get(THEME), Location::Settings)?;
-        reject_own_keys(&doc.metadata.ext, Location::MetadataExt)?;
+        reject_own_keys(doc.metadata.ext.iter(), Location::MetadataExt)?;
         if !doc.samples.is_empty() {
             return Err(Error::Unsupported {
                 at: Location::Samples,
@@ -789,7 +800,7 @@ impl RulesetPlugin for Plugin {
 
     fn check(
         &self,
-        document: &ValidDocument,
+        document: DocumentView<'_>,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Song::try_from(document)?;
         Ok(())
@@ -1021,7 +1032,7 @@ fn track_folder(
     track: &exchange::Track,
     audio: Option<std::time::Duration>,
     report: &mut exchange::Report,
-) -> Result<ExportedSong, InvalidValue> {
+) -> Result<ExportedSong, PathError> {
     let metadata = song.metadata();
     let extension = |path: &str| {
         std::path::Path::new(path)
@@ -1100,14 +1111,14 @@ fn read_chart(c: usize, chart: &CoreChart) -> Result<Chart, Error> {
                 }
             })?),
         };
-    reject_own_keys(&chart.ext, Location::ChartExt(c))?;
+    reject_own_keys(chart.ext.iter(), Location::ChartExt(c))?;
     let notes: Vec<Note> = chart
         .objects
         .iter()
         .enumerate()
         .map(|(j, object)| {
             let object_at = Location::Object { chart: c, index: j };
-            reject_own_keys(&object.ext, object_at)?;
+            reject_own_keys(object.ext.iter(), object_at)?;
             if !object.children.is_empty() {
                 return Err(Error::Unsupported {
                     at: object_at,
@@ -1122,10 +1133,11 @@ fn read_chart(c: usize, chart: &CoreChart) -> Result<Chart, Error> {
             })
         })
         .collect::<Result<_, Error>>()?;
-    let tempo = match &chart.timing {
-        Some(timing) => Some(read_tempo(timing, Stream::Chart(c))?),
-        None => None,
-    };
+    let tempo = chart
+        .timing
+        .as_ref()
+        .map(|timing| read_tempo(timing, Stream::Chart(c)))
+        .transpose()?;
     Ok(Chart {
         lanes,
         name: chart.name.clone(),
@@ -1166,26 +1178,28 @@ fn read_note(object: &Object, lanes: Lanes) -> Option<NoteKind> {
         candidates
             .iter()
             .copied()
-            .find(|&kind| lanes.position(kind) == object.position)
+            .find(|&candidate| lanes.position(candidate) == object.position)
     };
     let single_lane = match object.position {
         Position::Lane { index, width } if width == LaneCount::ONE => Some(index),
         Position::Lane { .. } | Position::Plane { .. } => None,
     };
-    match (&object.kind, &object.shape) {
-        (Kind::Tap, Shape::Instant) => single_lane.map(|lane| NoteKind::Tap { lane }),
-        (Kind::Hold, &Shape::Sustain { duration }) => {
+    match (&object.kind, object.shape.span()) {
+        (Kind::Tap, ShapeSpan::Instant) => single_lane.map(|lane| NoteKind::Tap { lane }),
+        (Kind::Hold, ShapeSpan::Sustain(duration)) => {
             single_lane.map(|lane| NoteKind::Hold { lane, duration })
         }
-        (Kind::Other(key), Shape::Instant) if key.is_owned_by(ID) => match key.name().as_str() {
-            SHAKE => placed(&[
+        (Kind::Other(key), ShapeSpan::Instant) => match Word::parse(key) {
+            Spelled::Known(Word::Shake) => placed(&[
                 NoteKind::Shake(Shake::Left),
                 NoteKind::Shake(Shake::Right),
                 NoteKind::Shake(Shake::Down),
             ]),
-            SLICE => placed(&[NoteKind::Slice(Side::Left), NoteKind::Slice(Side::Right)]),
-            MEGA_TAP => placed(&[NoteKind::MegaTap]),
-            _ => None,
+            Spelled::Known(Word::Slice) => {
+                placed(&[NoteKind::Slice(Side::Left), NoteKind::Slice(Side::Right)])
+            }
+            Spelled::Known(Word::MegaTap) => placed(&[NoteKind::MegaTap]),
+            Spelled::Unknown | Spelled::Foreign => None,
         },
         _ => None,
     }
@@ -1196,20 +1210,9 @@ fn read_tempo(timing: &Timing, stream: Stream) -> Result<Tempo, Error> {
     let mut changes = Vec::with_capacity(timing.events.len());
     for (index, event) in timing.events.iter().enumerate() {
         let at = Location::Event { stream, index };
-        reject_own_keys(&event.ext, at)?;
-        let unsupported = |what| Error::Unsupported { at, what };
-        let kind = match &event.kind {
-            TimingKind::TimeSignature(meter) => TempoKind::TimeSignature(*meter),
-            TimingKind::Stop(_) => return Err(unsupported("stops")),
-            TimingKind::Delay(_) => return Err(unsupported("delays")),
-            TimingKind::Warp(_) => return Err(unsupported("warps")),
-            TimingKind::Other { name, .. } if name.is_owned_by(ID) => {
-                return Err(Error::UnknownKey {
-                    at,
-                    key: name.clone(),
-                });
-            }
-            TimingKind::Other { .. } => continue,
+        reject_own_keys(event.ext.iter(), at)?;
+        let Some(kind) = tempo_change(&event.kind, at)? else {
+            continue;
         };
         changes.push(TempoChange {
             tick: event.tick,
@@ -1221,6 +1224,25 @@ fn read_tempo(timing: &Timing, stream: Stream) -> Result<Tempo, Error> {
         tempo: timing.tempo,
         changes,
     })
+}
+
+/// Interpret one timing change without ownership or representation-specific logic.
+fn tempo_change(kind: &TimingKind, at: Location) -> Result<Option<TempoKind>, Error> {
+    let unsupported = |what| Error::Unsupported { at, what };
+    let kind = match kind {
+        &TimingKind::TimeSignature(meter) => TempoKind::TimeSignature(meter),
+        TimingKind::Stop(_) => return Err(unsupported("stops")),
+        TimingKind::Delay(_) => return Err(unsupported("delays")),
+        TimingKind::Warp(_) => return Err(unsupported("warps")),
+        TimingKind::Other { name, .. } if name.is_owned_by(ID) => {
+            return Err(Error::UnknownKey {
+                at,
+                key: name.clone(),
+            });
+        }
+        TimingKind::Other { .. } => return Ok(None),
+    };
+    Ok(Some(kind))
 }
 
 /// Settings holding `theme` as the theme, if there is one.
@@ -1263,14 +1285,12 @@ fn reject_keys<'a>(mut keys: impl Iterator<Item = &'a String>, at: Location) -> 
 
 /// Fails on a key in this ruleset's namespace, which defines none; other plugins' keys are
 /// theirs to read.
-fn reject_own_keys(ext: &Extensions, at: Location) -> Result<(), Error> {
-    match ext.keys().find(|key| key.is_owned_by(ID)) {
-        Some(key) => Err(Error::UnknownKey {
-            at,
-            key: key.clone(),
-        }),
-        None => Ok(()),
-    }
+fn reject_own_keys<'a>(
+    properties: impl Iterator<Item = (&'a Key, &'a Value)>,
+    at: Location,
+) -> Result<(), Error> {
+    charter_plugin::first_owned(properties.map(|(key, _)| key), ID)
+        .map_or(Ok(()), |key| Err(Error::UnknownKey { at, key }))
 }
 
 /// `object` remade as the note `pick` names, keeping whatever else it carries. None when the
@@ -1291,7 +1311,7 @@ fn changed_to(
         kind: pick(lane, width, index),
     };
     // What else the note carries, such as another plugin's data, stays with it.
-    let changed = note.to_object(lanes).ok()?;
+    let changed = note.to_object(lanes);
     Some(Object {
         layer: object.layer.clone(),
         sample: object.sample.clone(),
@@ -1337,7 +1357,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use charter_core::ValidDocument;
+    use charter_document::ValidDocument;
     use serde_json::{Value, json};
 
     /// A one-chart, three-lane ttr document holding `objects`.
@@ -1364,20 +1384,18 @@ mod tests {
         reason = "the displayed arrow is the visible contract"
     )]
     fn custom_gestures_have_distinct_glyphs_even_on_the_same_lane() {
-        let shake: Object = serde_json::from_value(lane_object(0, 0, 1, "ttr.shake")).unwrap();
-        let slice: Object = serde_json::from_value(lane_object(0, 0, 1, "ttr.slice")).unwrap();
-        let mega: Object = serde_json::from_value(lane_object(0, 0, 3, "ttr.mega_tap")).unwrap();
         let lanes = LaneCount::new(3).unwrap();
-        assert_eq!(Plugin.note_glyph(&shake, lanes), Some("←"));
-        assert_eq!(Plugin.note_glyph(&slice, lanes), Some("L"));
-        assert_eq!(Plugin.note_glyph(&mega, lanes), Some("M"));
-        assert_eq!(
-            Plugin.note_glyph(
-                &serde_json::from_value(lane_object(0, 0, 1, "tap")).unwrap(),
-                lanes
-            ),
-            None
-        );
+        let glyph = |kind, width| {
+            let valid = ValidDocument::from_json(
+                &serde_json::to_vec(&document(json!([lane_object(0, 0, width, kind)]))).unwrap(),
+            )
+            .unwrap();
+            Plugin.note_glyph(&valid.charts[0].objects[0], lanes)
+        };
+        assert_eq!(glyph("ttr.shake", 1), Some("←"));
+        assert_eq!(glyph("ttr.slice", 1), Some("L"));
+        assert_eq!(glyph("ttr.mega_tap", 3), Some("M"));
+        assert_eq!(glyph("tap", 1), None);
     }
 
     #[expect(
@@ -1429,12 +1447,12 @@ mod tests {
             |value: &Value| ValidDocument::from_json(&serde_json::to_vec(value).unwrap()).unwrap();
         assert_eq!(Plugin.id(), ID);
         let song = valid(&document(json!([lane_object(0, 1, 1, "tap")])));
-        Plugin.check(&song).unwrap();
+        Plugin.check(song.view()).unwrap();
         let plane = json!([{ "tick": 0, "position": { "plane": { "x": 0.5, "y": 0.5 } },
                              "kind": "tap", "shape": "instant" }]);
         let not_a_song = valid(&document(plane));
         assert_eq!(
-            Plugin.check(&not_a_song).unwrap_err().to_string(),
+            Plugin.check(not_a_song.view()).unwrap_err().to_string(),
             Song::try_from(&not_a_song).unwrap_err().to_string()
         );
     }
@@ -1884,7 +1902,7 @@ mod tests {
             metadata: Metadata {
                 title: "t".to_owned(),
                 artist: "a".to_owned(),
-                audio: charter_core::ResourcePath::new("audio.ogg").unwrap(),
+                audio: charter_document::ResourcePath::new("audio.ogg").unwrap(),
                 preview: None,
                 artwork: None,
                 genre: None,
@@ -1893,7 +1911,7 @@ mod tests {
             layout,
             charts: charts
                 .iter()
-                .map(|&name| charter_core::NewChart::named(name))
+                .map(|&name| charter_plugin::NewChart::named(name))
                 .collect(),
         }
     }
@@ -1902,7 +1920,7 @@ mod tests {
         NewSong {
             charts: charts
                 .iter()
-                .map(|&(name, level)| charter_core::NewChart {
+                .map(|&(name, level)| charter_plugin::NewChart {
                     name: name.to_owned(),
                     level: Some(level),
                 })
@@ -2048,7 +2066,7 @@ mod tests {
                     lane: LaneIndex::new(lane),
                 },
             };
-            note.to_object(lanes).unwrap()
+            note.to_object(lanes)
         };
         let changed = |to: fn(&Object, LaneCount) -> Option<Object>, lane: u16| {
             let object = to(&tap(lane), lanes.width()).unwrap();
@@ -2071,7 +2089,7 @@ mod tests {
         );
         assert_eq!(Plugin.note_changes().len(), 4);
         let mut carrying = tap(1);
-        carrying.layer = Some(charter_core::LayerName::new("Kick").unwrap());
+        carrying.layer = Some(charter_document::LayerName::new("Kick").unwrap());
         carrying
             .ext
             .insert("swing.accent".parse().unwrap(), serde_json::json!(true));
@@ -2091,7 +2109,7 @@ mod tests {
     #[test]
     fn a_new_song_has_the_lanes_and_charts_asked_for_and_no_notes() {
         let document = Plugin.new_song(&new_song(2, &["Easy", "Extreme"])).unwrap();
-        Plugin.check(&document).unwrap();
+        Plugin.check(document.view()).unwrap();
         let song = Song::try_from(&document).unwrap();
         assert_eq!(song.charts()[0].lanes, Lanes::Five);
         let names: Vec<_> = song
@@ -2128,10 +2146,12 @@ mod tests {
     /// Each chart's notes as their ticks, kinds and positions.
     fn placed(document: &ValidDocument) -> Vec<Vec<(i64, Kind, Position)>> {
         document
-            .charts()
+            .charts
+            .iter()
             .map(|chart| {
                 chart
-                    .objects()
+                    .objects
+                    .iter()
                     .map(|object| (i64::from(object.tick), object.kind.clone(), object.position))
                     .collect()
             })
@@ -2141,11 +2161,14 @@ mod tests {
     /// Each chart's notes as their moments to the microsecond, kinds and positions.
     fn heard(document: &ValidDocument) -> Vec<Vec<(i64, Kind, Position)>> {
         document
-            .charts()
-            .map(|chart| {
-                let timing = chart.timing();
+            .charts
+            .iter()
+            .enumerate()
+            .map(|(index, chart)| {
+                let timing = document.chart_timing(index).unwrap();
                 chart
-                    .objects()
+                    .objects
+                    .iter()
                     .map(|object| {
                         let seconds = timing.time_at(object.tick).seconds();
                         #[expect(
@@ -2201,24 +2224,15 @@ mod tests {
         let track = Plugin.export_song(TRACK, &song, None).unwrap().bytes;
         let tour = Plugin.import_song(1, &track, &BTreeMap::new()).unwrap();
         let kinds = |document: &ValidDocument| -> Vec<String> {
-            let chart = document.charts().nth(1).unwrap();
-            chart
-                .objects()
-                .map(|object| format!("{:?}", object.kind))
+            document.charts[1]
+                .objects
+                .iter()
+                .map(|object| object.kind.to_string())
                 .collect()
-        };
-        let named = |name: &str| {
-            format!("Other(Key {{ namespace: Namespace(\"ttr\"), name: Name({name:?}) }})")
         };
         assert_eq!(
             kinds(&tour.document),
-            [
-                "Tap".to_owned(),
-                "Hold".to_owned(),
-                named("slice"),
-                named("slice"),
-                named("mega_tap")
-            ]
+            ["tap", "hold", "ttr.slice", "ttr.slice", "ttr.mega_tap"]
         );
         let tour_track = Plugin
             .export_song(1, &tour.document, Some(Duration::from_secs(60)))
@@ -2293,10 +2307,11 @@ mod tests {
         let three = Plugin
             .import_song(TRACK, &exported.bytes, &BTreeMap::new())
             .unwrap();
-        let chart = three.document.charts().next().unwrap();
+        let chart = &three.document.charts[0];
         assert_eq!(chart.lanes, LaneCount::new(3));
         let kinds: Vec<String> = chart
-            .objects()
+            .objects
+            .iter()
             .map(|object| format!("{:?}", object.kind))
             .collect();
         assert!(kinds[0].contains("shake"), "{kinds:?}");
@@ -2399,9 +2414,10 @@ mod tests {
         let imported = Plugin
             .import_song(4, &reloaded.bytes, &BTreeMap::new())
             .unwrap();
-        let extreme = imported.document.charts().nth(1).unwrap();
+        let extreme = &imported.document.charts[1];
         let kinds: Vec<String> = extreme
-            .objects()
+            .objects
+            .iter()
             .map(|object| format!("{:?}", object.kind))
             .collect();
         assert_eq!(kinds.len(), 3);
@@ -2426,7 +2442,7 @@ mod tests {
                 .collect();
             assert_eq!(names, ["Easy", "Extreme"]);
             assert_eq!(back.metadata().title, "t");
-            Plugin.check(&imported.document).unwrap();
+            Plugin.check(imported.document.view()).unwrap();
         }
         let midi = Plugin.export_song(MIDI, &song, None).unwrap();
         assert_eq!(
@@ -2454,7 +2470,7 @@ mod tests {
     #[test]
     fn a_meter_a_format_cannot_hold_is_reported() {
         let with_meter = |beats: u16| {
-            let mut value = serde_json::to_value(exchangeable().document()).unwrap();
+            let mut value = serde_json::to_value(exchangeable().document().clone()).unwrap();
             value["timing"]["events"] =
                 json!([{ "tick": 0, "kind": { "time_signature": [beats, 4] } }]);
             ValidDocument::from_json(&serde_json::to_vec(&value).unwrap()).unwrap()

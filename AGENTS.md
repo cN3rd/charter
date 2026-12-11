@@ -31,7 +31,7 @@ Before changing files or investigating bugs, read the
 `just` lists every recipe; run `git submodule update --init` once after cloning. **`just ci`** is
 the pre-commit gate: fmt-check, clippy with `-D warnings`, the tests, and the book and its checks.
 
-- `just check` is the fast loop; `just test -p charter-core format_chapter` runs a subset.
+- `just check` is the fast loop; `just test -p charter-document format_chapter` runs a subset.
 - `just run [song]` starts the editor; `just dist` writes reproducible packages into `dist/`.
 - `just kani` runs the Kani proofs, minus the three crates linking burn, which Kani can't build.
   It needs `cargo install --locked kani-verifier && cargo kani setup` once.
@@ -63,7 +63,7 @@ floats, and one proof mixing division, multiplication and rounding never finishe
 
 - **Newtype anything with a unit**: ticks, beats, measures, seconds, samples, pixels, scroll
   offsets. Swapping two silently is the classic charting-tool bug. See
-  `crates/charter-core/src/unit.rs`, where each rejected mix-up is a `compile_fail` doctest beside
+  `crates/charter-document/src/unit.rs`, where each rejected mix-up is a `compile_fail` doctest beside
   a passing twin one line apart (stable rustdoc doesn't check *which* error fires).
 - **Chart files are untrusted.** Format crates parse bytes into already-valid domain types; no
   downstream code handles a possibly-malformed `Chart`, and no parser panics on hostile input.
@@ -85,7 +85,9 @@ floats, and one proof mixing division, multiplication and rounding never finishe
 
 | Path | Role |
 |---|---|
-| `crates/charter-core` | the chart format: data model, JSON I/O, validation, tick↔time, identifiers, grid, sections; `RulesetPlugin`, the surface plugins implement |
+| `crates/charter-primitives` | generic exact decimals, decimal errors and validated-string representation; domain predicates and errors belong in the consuming crate |
+| `crates/charter-document` | the chart format: data model, JSON I/O, validation, tick↔time, identifiers, grid and sections |
+| `crates/charter-plugin` | `RulesetPlugin` and the import/export and editing vocabulary plugins implement |
 | `crates/charter-editor` | editing a song without drawing it: cursor, snaps, plugin-checked note edits and playback placement, selection, undo, playback modes, speed and file identity decisions, automatic timing search state, unsaved-change file flow, recent-file decisions, import/export format choices and plans, song-file and artwork-byte/history bookkeeping and autosave format. `song/` is one file per concern |
 | `crates/charter-audio` | DSP and audio results: decode via `symphonia-wrap`, waveform peaks, onsets, spectrum, resampling, tags, metronome clicks, per-file analysis and loading status. No device |
 | `crates/charter-session` | the model: a headless `Session` holding the open song, file flows, playback, analysis, timing search, artwork, clipboard, settings and pending host requests. `update(Action)` and `answer(Answer)` apply commands and return a typed `Outcome` for the view; request draining flushes staged work and recovery planning advances deadlines without exposing mutable song access. No egui |
@@ -96,10 +98,10 @@ floats, and one proof mixing division, multiplication and rounding never finishe
 | `crates/charter-timing` | the timing window in egui: audio a measure per row, anchors pinning beats to audio; returns session timing edits as commands |
 | `crates/charter-ui` | the view in egui: `Window` borrows the `Session` to draw, turns input into actions, and keeps only drawing state (notefield, drafts, textures, held keys, open windows); hosts the timing window |
 | `crates/charter-app` | thin host binary: owns `Session` beside `Window`, registers plugins, serves requests (`std::fs`, rfd, kira, time-stretch, ffmpeg, timing search, recovery writes) and dispatches their `Answer`s; settings in eframe storage, autosave deadlines, crash reports (color-eyre). File I/O behind a `Disk` trait, tested in memory |
-| `plugins/{stepmania,ttr,osu-mania}` | ruleset plugins: typed game models over `charter-core` with a `Plugin` the editor validates through |
+| `plugins/{stepmania,ttr,osu-mania}` | ruleset plugins: typed game models over `charter-document`, implementing `charter-plugin` |
 | `third-party/symphonia-wrap` | build-time facade over `symphonia`, `dylib` + `rlib` |
 
-Keep dependency direction one-way: **data → DSP → session → UI → app** (the session vocabulary
+Keep dependency direction one-way: **primitives → document → plugin → editor → session → UI → app** (the session vocabulary
 depends on data and audio, while timing/UI depend on session), with plugins written against the same
 public surface a third-party plugin would use. Ask before inventing a crate boundary.
 

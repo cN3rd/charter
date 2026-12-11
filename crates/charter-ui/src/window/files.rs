@@ -185,10 +185,10 @@ mod tests {
         };
         harness.key_press(egui::Key::CloseBracket);
         harness.run();
-        assert_eq!(first(&harness), charter_core::Kind::Hold);
+        assert_eq!(first(&harness), charter_document::Kind::Hold);
         harness.key_press(egui::Key::OpenBracket);
         harness.run();
-        assert_eq!(first(&harness), charter_core::Kind::Tap);
+        assert_eq!(first(&harness), charter_document::Kind::Tap);
     }
     #[test]
     fn clicking_the_minimap_moves_the_cursor_there_and_the_setting_hides_it() {
@@ -241,10 +241,10 @@ mod tests {
     #[test]
     fn a_games_settings_show_as_fields_for_the_song_and_its_open_chart() {
         const TTR: &[&dyn RulesetPlugin] = &[&charter_ttr::Plugin];
-        let draft = charter_core::NewSong {
-            metadata: charter_stepmania::demo::song().document().metadata.clone(),
+        let draft = charter_plugin::NewSong {
+            metadata: charter_stepmania::demo::song().metadata.clone(),
             layout: 0,
-            charts: vec![charter_core::NewChart::named("Extreme")],
+            charts: vec![charter_plugin::NewChart::named("Extreme")],
         };
         let song = charter_ttr::Plugin.new_song(&draft).unwrap();
         let mut app = Editor::new(TTR);
@@ -1295,7 +1295,7 @@ mod tests {
     #[test]
     fn the_notefield_identifies_an_empty_chart_without_lanes() {
         let mut document =
-            serde_json::to_value(charter_stepmania::demo::song().document()).unwrap();
+            serde_json::to_value(charter_stepmania::demo::song().document().clone()).unwrap();
         document["charts"][0]["objects"] = serde_json::json!([]);
         document["charts"][0]["lanes"] = serde_json::Value::Null;
         let mut app = Editor::new(&[]).with_settings(Settings {

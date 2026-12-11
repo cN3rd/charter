@@ -3,9 +3,9 @@
 
 use std::path::PathBuf;
 
-use charter_core::{
-    Difficulties, Extensions, Metadata, NewChart, NewSong, ResourcePath, RulesetPlugin,
-};
+use charter_document::ResourcePath;
+use charter_document::{Extensions, Metadata};
+use charter_plugin::{Difficulties, NewChart, NewSong, RulesetPlugin};
 use egui::{RichText, Ui};
 
 use crate::style;
@@ -747,7 +747,7 @@ mod tests {
 
         fn check(
             &self,
-            _: &charter_core::ValidDocument,
+            _: charter_document::DocumentView<'_>,
         ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             Ok(())
         }

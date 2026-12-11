@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
 use charter_audio::{Onset, Track};
-use charter_core::{BeatLength, ResolvedTime, Section, TicksPerBeat, Timing};
+use charter_document::Timing;
+use charter_document::{BeatLength, ResolvedTime, Section, TicksPerBeat};
 use charter_session::{Answer, Ticket, TimingJob, Tracker};
 use sha2::{Digest, Sha256};
 
@@ -655,13 +656,13 @@ fn mapperatorinator(
         return Err("timing search cancelled".into());
     }
     let sections = sections(&points)?;
-    charter_core::sectioned(&sections, ticks_per_beat)
+    charter_document::sectioned(&sections, ticks_per_beat)
         .map(|made| made.timing)
         .map_err(|why| match why {
-            charter_core::SectionError::Empty => {
+            charter_document::SectionError::Empty => {
                 "the model found no timing in the audio".to_owned()
             }
-            charter_core::SectionError::OutOfRange(_) => why.to_string(),
+            charter_document::SectionError::OutOfRange(_) => why.to_string(),
         })
 }
 
@@ -1339,11 +1340,11 @@ mod tests {
             ..Finder::default()
         };
         let timing = Timing {
-            anchors: vec![charter_core::Anchor {
-                tick: charter_core::Tick::new(0),
-                seconds: charter_core::Origin::try_from(3.0).unwrap(),
+            anchors: vec![charter_document::Anchor {
+                tick: charter_document::Tick::new(0),
+                seconds: charter_document::Origin::try_from(3.0).unwrap(),
             }],
-            tempo: charter_core::Bpm::try_from(132.0).unwrap(),
+            tempo: charter_document::Bpm::try_from(132.0).unwrap(),
             events: vec![],
         };
         send.send(Progress::Found(Ok(timing.clone()))).unwrap();

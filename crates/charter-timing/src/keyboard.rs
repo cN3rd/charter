@@ -442,7 +442,7 @@ pub(crate) fn nudge_notches(events: &[egui::Event]) -> Option<(i32, bool)> {
 #[cfg(test)]
 mod tests {
     use charter_audio::Onset;
-    use charter_core::{Bpm, Tick};
+    use charter_document::{Bpm, Tick};
     use charter_editor::Song;
     use egui::{Key, Modifiers, vec2};
 

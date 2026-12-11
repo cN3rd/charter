@@ -1,10 +1,11 @@
 use super::entry::{entry_sized, shown};
 use super::layers::{layer_menu, layers};
 use super::{
-    Action, ChartIndex, LayerIndex, Metadata, ResolvedTime, ResourcePath, SettingScope, Song, Ui,
-    egui, fields, icon, style, table,
+    Action, ChartIndex, LayerIndex, ResolvedTime, ResourcePath, SettingScope, Song, Ui, egui,
+    fields, icon, style, table,
 };
-use charter_core::LayerName;
+use charter_document::LayerName;
+use charter_document::Metadata;
 
 /// The song panel's Song and Charts sections. `artwork` is the song's artwork to preview, or why
 /// there is none to show, when the song names some.
@@ -320,11 +321,11 @@ fn preview_rows(
                 return Ok(changed(metadata, |new| new.preview = None));
             }
             let new_start = crate::timing_panel::moment(typed)
-                .and_then(|at| charter_core::AudioTime::nearest(at).ok())
+                .and_then(|at| charter_document::AudioTime::nearest(at).ok())
                 .ok_or_else(|| format!("{typed} is not a time in the audio, such as 00:45.000"))?;
             Ok(changed(metadata, |new| {
                 let length_seconds = new.preview.and_then(|preview| preview.length_seconds);
-                new.preview = Some(charter_core::Preview {
+                new.preview = Some(charter_document::Preview {
                     start_seconds: new_start,
                     length_seconds,
                 });
@@ -357,7 +358,7 @@ fn preview_rows(
                 let read = |typed: &str| {
                     if typed.is_empty() {
                         return Ok(changed(metadata, |new| {
-                            new.preview = Some(charter_core::Preview {
+                            new.preview = Some(charter_document::Preview {
                                 length_seconds: None,
                                 ..preview
                             });
@@ -366,10 +367,10 @@ fn preview_rows(
                     let new_length = typed
                         .parse::<f64>()
                         .ok()
-                        .and_then(|seconds| charter_core::Seconds::try_from(seconds).ok())
+                        .and_then(|seconds| charter_document::Seconds::try_from(seconds).ok())
                         .ok_or_else(|| format!("{typed} is not a length in seconds"))?;
                     Ok(changed(metadata, |new| {
-                        new.preview = Some(charter_core::Preview {
+                        new.preview = Some(charter_document::Preview {
                             length_seconds: Some(new_length),
                             ..preview
                         });
@@ -436,7 +437,7 @@ pub(crate) fn details(ui: &mut Ui, song: &Song) {
 
 #[cfg(test)]
 mod tests {
-    use charter_core::RulesetPlugin;
+    use charter_plugin::RulesetPlugin;
     use egui::accesskit::{Role, Toggled};
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
@@ -514,10 +515,10 @@ mod tests {
     /// A Tap Tap Revenge song of one chart called `name`, of the standard `level` if any.
     fn ttr_song(name: &str, level: Option<usize>) -> Song {
         let document = charter_ttr::Plugin
-            .new_song(&charter_core::NewSong {
-                metadata: charter_stepmania::demo::song().document().metadata.clone(),
+            .new_song(&charter_plugin::NewSong {
+                metadata: charter_stepmania::demo::song().metadata.clone(),
                 layout: 0,
-                charts: vec![charter_core::NewChart {
+                charts: vec![charter_plugin::NewChart {
                     name: name.to_owned(),
                     level,
                 }],
@@ -683,10 +684,10 @@ mod tests {
             .position(|layout| layout.name == "dance-double")
             .unwrap();
         let song = game
-            .new_song(&charter_core::NewSong {
-                metadata: charter_stepmania::demo::song().document().metadata.clone(),
+            .new_song(&charter_plugin::NewSong {
+                metadata: charter_stepmania::demo::song().metadata.clone(),
                 layout,
-                charts: vec![charter_core::NewChart::named("Hard")],
+                charts: vec![charter_plugin::NewChart::named("Hard")],
             })
             .unwrap();
         let mut app = crate::window::test_support::Editor::new(PLUGINS);
@@ -729,7 +730,8 @@ mod tests {
     }
 
     fn editable_panel() -> Harness<'static, (Song, SongDrafts, Vec<Action>, Option<String>)> {
-        let mut value = serde_json::to_value(charter_stepmania::demo::song().document()).unwrap();
+        let mut value =
+            serde_json::to_value(charter_stepmania::demo::song().document().clone()).unwrap();
         value["metadata"]["preview"] =
             serde_json::json!({"start_seconds": 1.0, "length_seconds": 2.0});
         let song = Song::open(
@@ -1508,10 +1510,10 @@ mod tests {
             ("Chart theme", SettingScope::Chart),
         ] {
             let document = charter_ttr::Plugin
-                .new_song(&charter_core::NewSong {
-                    metadata: charter_stepmania::demo::song().document().metadata.clone(),
+                .new_song(&charter_plugin::NewSong {
+                    metadata: charter_stepmania::demo::song().metadata.clone(),
                     layout: 0,
-                    charts: vec![charter_core::NewChart::named("Easy")],
+                    charts: vec![charter_plugin::NewChart::named("Easy")],
                 })
                 .unwrap();
             let song = Song::open(&document.to_json().unwrap(), &[&charter_ttr::Plugin]).unwrap();

@@ -3,7 +3,9 @@ members = [
     "crates/charter-audio",
     "crates/charter-autotiming",
     "crates/charter-beatthis-burn",
-    "crates/charter-core",
+    "crates/charter-document",
+    "crates/charter-plugin",
+    "crates/charter-primitives",
     "crates/charter-editor",
     "crates/charter-session",
     "crates/charter-mapperatorinator-burn",
@@ -28,7 +30,9 @@ rust-version = "1.95"
 charter-audio = { path = "crates/charter-audio" }
 charter-autotiming = { path = "crates/charter-autotiming" }
 charter-beatthis-burn = { path = "crates/charter-beatthis-burn" }
-charter-core = { path = "crates/charter-core" }
+charter-document = { path = "crates/charter-document" }
+charter-plugin = { path = "crates/charter-plugin" }
+charter-primitives = { path = "crates/charter-primitives" }
 charter-editor = { path = "crates/charter-editor" }
 charter-session = { path = "crates/charter-session" }
 charter-mapperatorinator-burn = { path = "crates/charter-mapperatorinator-burn" }

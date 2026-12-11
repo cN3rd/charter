@@ -1,7 +1,7 @@
 //! Messages from the view to the editor update loop.
 
 use crate::Tracker;
-use charter_core::{
+use charter_document::{
     Kind, LaneIndex, LaneOffset, MarkerKey, NoteValue, ResolvedTime, Tick, TickOffset,
 };
 use charter_editor::{ChartIndex, LayerIndex, NoteAt, Selecting, Step};
@@ -41,13 +41,13 @@ pub enum Action {
     /// Select the notes on this row.
     SelectLayer(LayerIndex),
     /// Set the view of this row.
-    SetLayerView(LayerIndex, charter_core::LayerView),
+    SetLayerView(LayerIndex, charter_document::LayerView),
     /// Solo this row, or restore the preceding views.
     SoloLayer(LayerIndex),
     /// Set the lock on this row.
     SetLayerLocked(LayerIndex, bool),
     /// Set the palette colour of this row.
-    RecolourLayer(LayerIndex, charter_core::LayerColour),
+    RecolourLayer(LayerIndex, charter_document::LayerColour),
     /// Give this row a new name.
     RenameLayer(LayerIndex, String),
     /// Drag a row to a new position.
@@ -169,7 +169,7 @@ pub enum Action {
     /// Moves the selected notes to the snap's nearest lines.
     Quantize,
     /// Makes the selected notes what the song's game makes them by the change named.
-    ChangeNotes(charter_core::ChangeIndex),
+    ChangeNotes(charter_plugin::ChangeIndex),
     /// Places taps from the cursor on, one `per_beat`th of a beat apart, on the lanes `steps`
     /// counts from `lane`, wrapping past the last.
     Pattern {
@@ -225,7 +225,7 @@ pub enum Action {
         /// Ruleset plugin selected by the form.
         ruleset: String,
         /// Metadata, layout and charts submitted by the user.
-        song: Box<charter_core::NewSong>,
+        song: Box<charter_plugin::NewSong>,
     },
     /// Dismiss the new-song form without changing the open song.
     CancelNewSong,
@@ -278,13 +278,13 @@ pub enum Action {
     /// Apply the user's playback volume settings.
     SetVolumes(charter_audio::Volumes),
     /// Gives the timing point on the tick this tempo.
-    SetBpmAt(Tick, charter_core::Bpm),
+    SetBpmAt(Tick, charter_document::Bpm),
     /// Gives the song this title, artist, audio and preview.
-    SetMetadata(Box<charter_core::Metadata>),
+    SetMetadata(Box<charter_document::Metadata>),
     /// Sets a text setting of the song or the open chart, or takes it away without a value.
     SetSetting {
         /// Whether the setting belongs to the song or its open chart.
-        scope: charter_core::SettingScope,
+        scope: charter_plugin::SettingScope,
         /// The game's key for the text setting.
         key: String,
         /// Replacement text, or none to remove the setting.
@@ -293,11 +293,11 @@ pub enum Action {
     /// Moves the tempo point on the tick to this audio moment, the first one taking the grid along.
     MovePointTo(Tick, ResolvedTime),
     /// Gives the timing point on the tick this meter.
-    SetMeterAt(Tick, charter_core::TimeSignature),
+    SetMeterAt(Tick, charter_document::TimeSignature),
     /// Removes the timing point on the tick.
     RemoveTimingAt(Tick),
     /// Puts tick 0 of the open timing this far into the audio.
-    SetOffset(charter_core::Origin),
+    SetOffset(charter_document::Origin),
     /// Starts a BPM change at the cursor, at the tempo in effect there.
     AddBpm,
     /// Moves the offset by this many seconds, later in the audio when positive.
@@ -309,7 +309,7 @@ pub enum Action {
     /// Ask the host to choose a file to import timing from.
     ChooseTimingFile,
     /// Puts this timing in place of the one tempo edits go to.
-    ImportTiming(Box<charter_core::Timing>),
+    ImportTiming(Box<charter_document::Timing>),
     /// Puts the cursor on this tick.
     JumpTo(Tick),
     /// Names the section at the cursor this, starting one there if none does.

@@ -237,7 +237,7 @@ mod tests {
     #[test]
     fn hidden_or_locked_layers_contribute_no_notes_to_select_all() {
         for action in [
-            Action::SetLayerView(LayerIndex::new(1), charter_core::LayerView::Hidden),
+            Action::SetLayerView(LayerIndex::new(1), charter_document::LayerView::Hidden),
             Action::SetLayerLocked(LayerIndex::new(1), true),
         ] {
             let mut harness = editable_four_taps();

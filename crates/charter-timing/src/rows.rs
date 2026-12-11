@@ -2,7 +2,7 @@
 //! little of the previous row shown as lead-in, and everything drawn over a row.
 
 use charter_audio::{Onset, Peaks};
-use charter_core::{Measure, ResolvedTime, Tick, Timing, Valid};
+use charter_document::{Measure, ResolvedTime, Tick, TimingView};
 use charter_style as style;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
@@ -130,7 +130,7 @@ pub(crate) struct Bars<'a> {
     /// Measures used to translate between ticks and bar positions.
     measures: Vec<Measure>,
     /// Validated timing map for audio positions.
-    timing: Valid<'a, Timing>,
+    timing: TimingView<'a>,
     /// Whether positions are bars or seconds.
     layout: Layout,
 }
@@ -138,7 +138,7 @@ pub(crate) struct Bars<'a> {
 impl<'a> Bars<'a> {
     /// The measures from the one holding `from` to the one holding `to`, and `tail` more.
     #[must_use]
-    pub(crate) fn new(timing: Valid<'a, Timing>, from: Tick, to: Tick, tail: usize) -> Self {
+    pub(crate) fn new(timing: TimingView<'a>, from: Tick, to: Tick, tail: usize) -> Self {
         let mut measures: Vec<Measure> = timing
             .measures_from(from)
             .take_while(|measure| measure.start <= to)
@@ -280,7 +280,7 @@ pub(crate) struct Span {
 
 /// The tick, maybe between ticks, at `seconds` into the audio: the earliest of a paused stretch.
 #[must_use]
-pub(crate) fn tick_at_seconds(timing: Valid<'_, Timing>, seconds: f64) -> f64 {
+pub(crate) fn tick_at_seconds(timing: TimingView<'_>, seconds: f64) -> f64 {
     let Some(moment) = ResolvedTime::from_seconds(seconds) else {
         return seconds;
     };
@@ -414,7 +414,7 @@ impl Row {
 
     /// The moment of the audio at `x`, between ticks as finely as the row draws.
     #[must_use]
-    pub(crate) fn seconds_at(&self, bars: &Bars, timing: Valid<'_, Timing>, x: f32) -> f64 {
+    pub(crate) fn seconds_at(&self, bars: &Bars, timing: TimingView<'_>, x: f32) -> f64 {
         match bars.layout {
             Layout::Bars => seconds_at_tick(timing, bars.tick_at(self.position_at(x))),
             Layout::Time => self.position_at(x),
@@ -440,7 +440,7 @@ impl Row {
 
 /// The moment of the audio at `tick`, which may be between ticks.
 #[must_use]
-pub(crate) fn seconds_at_tick(timing: Valid<'_, Timing>, tick: f64) -> f64 {
+pub(crate) fn seconds_at_tick(timing: TimingView<'_>, tick: f64) -> f64 {
     let below = tick.floor();
     let whole = float_to_i32(below.clamp(f64::from(i32::MIN), f64::from(i32::MAX - 1)));
     let (at, next) = (
@@ -487,7 +487,7 @@ pub(crate) struct Reach {
 #[derive(Debug)]
 pub(crate) struct Scene<'a> {
     /// Validated timing of the song being drawn.
-    pub timing: Valid<'a, Timing>,
+    pub timing: TimingView<'a>,
     /// Measures and layout used to locate ticks.
     pub bars: &'a Bars<'a>,
     /// Beat lines shown over the waveform.
@@ -834,7 +834,7 @@ pub(crate) fn row_at(rows: &[Row], pos: Pos2) -> Option<&Row> {
 #[cfg(test)]
 mod tests {
     use charter_audio::Track;
-    use charter_core::ValidDocument;
+    use charter_document::ValidDocument;
     use egui_kittest::Harness;
     use proptest::prelude::*;
 

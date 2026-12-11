@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use charter_core::{ExportedSong, FileName, RulesetPlugin, SongFormat, SongResource};
+use charter_document::FileName;
+use charter_plugin::{ExportedSong, RulesetPlugin, SongFormat, SongResource};
 
 use crate::Song;
 
@@ -104,7 +105,7 @@ pub fn importable(
 pub fn imports_for(plugins: &[&'static dyn RulesetPlugin], path: &Path) -> Vec<Choice> {
     let extension = extension(path);
     song_formats(plugins)
-        .filter(|(_, _, format)| named(format, extension.as_deref()))
+        .filter(|(_, _, format)| named(format, extension))
         .map(|(plugin, index, format)| (plugin, index, format.name))
         .collect()
 }
@@ -117,7 +118,7 @@ pub fn exports_for(plugin: &'static dyn RulesetPlugin, path: &Path) -> (PathBuf,
     let mut formats: Vec<Choice> = all
         .iter()
         .enumerate()
-        .filter(|(_, format)| named(format, extension.as_deref()))
+        .filter(|(_, format)| named(format, extension))
         .map(|(index, format)| (plugin, index, format.name.clone()))
         .collect();
     let mut path = path.to_path_buf();
@@ -183,17 +184,21 @@ pub fn described(done: &str, left_out: &[String]) -> String {
 
 /// Whether `format` names the file's extension.
 fn named(format: &SongFormat, extension: Option<&str>) -> bool {
-    format
-        .extensions
-        .iter()
-        .any(|known| Some(known.to_lowercase().as_str()) == extension)
+    let Some(extension) = extension else {
+        return false;
+    };
+    format.extensions.iter().any(|known| {
+        if known.is_ascii() && extension.is_ascii() {
+            known.eq_ignore_ascii_case(extension)
+        } else {
+            known.to_lowercase() == extension.to_lowercase()
+        }
+    })
 }
 
-/// A path's lower-case extension, if it is UTF-8.
-fn extension(path: &Path) -> Option<String> {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_lowercase)
+/// A path's extension, borrowed if it is UTF-8.
+fn extension(path: &Path) -> Option<&str> {
+    path.extension()?.to_str()
 }
 
 #[cfg(test)]
@@ -215,7 +220,7 @@ mod tests {
 
         fn check(
             &self,
-            _: &charter_core::ValidDocument,
+            _: charter_document::DocumentView<'_>,
         ) -> Result<(), Box<dyn Error + Send + Sync>> {
             Ok(())
         }
@@ -259,6 +264,18 @@ mod tests {
         let (path, choices) = exports_for(&Formats, Path::new("song.other"));
         assert_eq!(path, Path::new("song.track"));
         assert_eq!(choices.len(), 1);
+    }
+
+    #[test]
+    fn extension_matching_preserves_unicode_lowercase_semantics() {
+        let format = SongFormat {
+            name: "unicode".into(),
+            extensions: vec!["\u{c4}BC".into()],
+            companions: Vec::new(),
+        };
+        assert!(named(&format, Some("\u{e4}bc")));
+        assert!(!named(&format, None));
+        assert!(!named(&format, Some("abc")));
     }
 
     #[test]

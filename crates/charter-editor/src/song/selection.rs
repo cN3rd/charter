@@ -134,7 +134,7 @@ mod tests {
     use super::super::notes::note;
     use super::*;
     use crate::song::tests::*;
-    use charter_core::{LaneOffset, TickOffset};
+    use charter_document::{LaneOffset, TickOffset};
     use serde_json::json;
 
     fn four_taps() -> Song {

@@ -11,10 +11,10 @@
 use std::collections::{BTreeMap, HashSet};
 use std::num::NonZeroU16;
 
-use charter_core::{
-    BeatLength, LaneIndex, Metadata, Position, ResolvedTime, ResourcePath, Section, SectionError,
-    Stream, Tick, Ticks, TicksPerBeat, TimeSignature, Timing, TimingKind, Valid, ValidDocument,
-    sectioned,
+use charter_document::Metadata;
+use charter_document::{
+    BeatLength, LaneIndex, Position, ResolvedTime, ResourcePath, Section, SectionError, Stream,
+    Tick, Ticks, TicksPerBeat, TimeSignature, TimingKind, TimingView, ValidDocument, sectioned,
 };
 
 use crate::{Chart, Difficulty, Lanes, Note, NoteKind, Shake, Side, Song, Tempo, read_tempo};
@@ -436,7 +436,7 @@ pub(crate) fn to_song(
         preview: None,
         artwork: None,
         genre: track.genre,
-        ext: charter_core::Extensions::new(),
+        ext: charter_document::Extensions::new(),
     };
     let theme = named(track.theme.as_deref(), report);
     let unplaced = Song::new(
@@ -450,10 +450,17 @@ pub(crate) fn to_song(
     .to_document();
     let charts = charts
         .into_iter()
-        .zip(unplaced.charts())
+        .enumerate()
         .zip(&levels)
-        .map(|((chart, placed), level)| Chart {
-            notes: notes_of(level, preset, placed.timing(), report),
+        .map(|((index, chart), level)| Chart {
+            notes: notes_of(
+                level,
+                preset,
+                unplaced
+                    .chart_timing(index)
+                    .unwrap_or_else(|| unplaced.timing()),
+                report,
+            ),
             ..chart
         })
         .collect();
@@ -466,9 +473,9 @@ pub(crate) fn to_song(
 }
 
 /// `theme` as a theme name, or none, said in `report`, when it cannot be one.
-fn named(theme: Option<&str>, report: &mut Report) -> Option<charter_core::Name> {
+fn named(theme: Option<&str>, report: &mut Report) -> Option<charter_document::Name> {
     let theme = theme?;
-    let name = charter_core::Name::new(theme).ok();
+    let name = charter_document::Name::new(theme).ok();
     if name.is_none() {
         report.add(format!("the theme {theme:?}, which is not a theme name"));
     }
@@ -517,7 +524,7 @@ fn tempo_of(
 fn notes_of(
     level: &Level,
     preset: Preset,
-    timing: Valid<'_, Timing>,
+    timing: TimingView<'_>,
     report: &mut Report,
 ) -> Vec<Note> {
     // Taps and holds take their columns, and shakes, slices and mega taps theirs, apart: a tap and
@@ -559,7 +566,7 @@ fn notes_of(
 }
 
 /// The tick `timing` puts nearest `at` in the audio.
-fn nearest(timing: Valid<'_, Timing>, at: ResolvedTime) -> Tick {
+fn nearest(timing: TimingView<'_>, at: ResolvedTime) -> Tick {
     let before = timing.latest_tick_by(at);
     let after = Ticks::new(1).and_then(|one| before.checked_add(one));
     let off = |tick: Tick| (timing.time_at(tick) - at).seconds().abs();
@@ -605,7 +612,7 @@ pub(crate) fn from_song(
         report.add("a section or bookmark marker");
     }
     let mut levels: Vec<Level> = Vec::new();
-    for (chart, placed) in song.charts().iter().zip(valid.charts()) {
+    for (index, chart) in song.charts().iter().enumerate() {
         let Some(difficulty) = chart.difficulty else {
             report.add(format!(
                 "the chart {:?}, which is none of the four levels",
@@ -621,7 +628,7 @@ pub(crate) fn from_song(
             ));
             continue;
         }
-        let timing = placed.timing();
+        let timing = valid.chart_timing(index).unwrap_or_else(|| valid.timing());
         levels.push(Level {
             difficulty,
             theme: None,
@@ -644,7 +651,7 @@ pub(crate) fn from_song(
 }
 
 /// `timing`'s tempo, with a change wherever the tempo or the meter changes.
-fn changes_of(timing: Valid<'_, Timing>, report: &mut Report) -> Vec<Change> {
+fn changes_of(timing: TimingView<'_>, report: &mut Report) -> Vec<Change> {
     let mut meters: BTreeMap<i64, NonZeroU16> = BTreeMap::new();
     for event in &timing.events {
         if let TimingKind::TimeSignature(meter) = event.kind {
@@ -693,7 +700,7 @@ fn changes_of(timing: Valid<'_, Timing>, report: &mut Report) -> Vec<Change> {
 fn played_of(
     chart: &Chart,
     preset: Preset,
-    timing: Valid<'_, Timing>,
+    timing: TimingView<'_>,
     ticks_per_beat: TicksPerBeat,
     report: &mut Report,
 ) -> Vec<Played> {
@@ -1060,7 +1067,7 @@ mod tests {
         assert_eq!(names, ["Easy", "Hard"]);
         assert!(song.charts()[0].tempo.is_none());
         let own = song.charts()[1].tempo.as_ref().unwrap();
-        assert_eq!(own.tempo, charter_core::Bpm::try_from(150.0).unwrap());
+        assert_eq!(own.tempo, charter_document::Bpm::try_from(150.0).unwrap());
     }
 
     #[test]
@@ -1074,7 +1081,7 @@ mod tests {
         let song = song(vec![untimed], &mut report);
         assert_eq!(
             song.tempo().tempo,
-            charter_core::Bpm::try_from(120.0).unwrap()
+            charter_document::Bpm::try_from(120.0).unwrap()
         );
     }
 
@@ -1083,7 +1090,7 @@ mod tests {
         let mut report = Report::default();
         let changes = [Change::new(0.0, f64::MIN_POSITIVE, four()).unwrap()];
         let tempo = tempo_of(&changes, TicksPerBeat::default(), &mut report).unwrap();
-        assert_eq!(tempo.tempo, charter_core::Bpm::try_from(120.0).unwrap());
+        assert_eq!(tempo.tempo, charter_document::Bpm::try_from(120.0).unwrap());
         assert_eq!(report.into_lines(), ["a tempo change that is not a tempo"]);
     }
 
@@ -1122,7 +1129,7 @@ mod tests {
             charts,
         )
         .unwrap()
-        .with_theme(Some(charter_core::Name::new("TTRDJ").unwrap()));
+        .with_theme(Some(charter_document::Name::new("TTRDJ").unwrap()));
         let track = from_song(&song.to_document(), Preset::Revenge, &mut report).unwrap();
         assert_eq!(track.title, "Sing");
         let [easy, extreme] = track.levels.as_slice() else {
@@ -1163,7 +1170,7 @@ mod tests {
             &mut report,
         )
         .to_document();
-        let mut value = serde_json::to_value(original.document()).unwrap();
+        let mut value = serde_json::to_value(original.document().clone()).unwrap();
         value["charts"][0]["layers"] = serde_json::json!([
             {"name":"Lead","colour":"red","view":"ghosted","locked":true},
             {"name":"Backing","colour":"blue"}

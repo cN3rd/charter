@@ -114,7 +114,7 @@ pub(crate) fn read(bytes: &[u8], layout: Layout, report: &mut Report) -> Result<
     let mut tempo: Vec<Change> = Vec::new();
     let mut tempo_tick = None;
     let mut beat = DEFAULT_BEAT;
-    let mut meter = charter_core::TimeSignature::default().numerator;
+    let mut meter = charter_document::TimeSignature::default().numerator;
     let (mut seconds, mut at) = (0.0, 0_u64);
     let mut open: Switches<usize> = Switches::default();
     let mut levels: Vec<Level> = Vec::new();
@@ -169,7 +169,7 @@ pub(crate) fn read(bytes: &[u8], layout: Layout, report: &mut Report) -> Result<
             Change::new(
                 0.0,
                 60e6 / f64::from(DEFAULT_BEAT),
-                charter_core::TimeSignature::default().numerator,
+                charter_document::TimeSignature::default().numerator,
             )
             .ok_or("the default MIDI tempo is out of range")?,
         );

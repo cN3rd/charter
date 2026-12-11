@@ -24,7 +24,7 @@ supplies built on top.
 | Counting | Beats are counted against the song's median gap, so a stretch the tracker followed at half tempo stays on the song's grid, a missed beat counts two and an extra one is dropped | `charter-autotiming` |
 | Segmentation | The partition of beat number against time into straight lines with the least squared error plus a cost for each line, a little more off a downbeat, at least eight beats a line; done twice, the second time without beats far off their line | `charter-autotiming` |
 | Fitting | Weighted least squares a line; the tempo snaps to a whole, half or third BPM when the snapped grid stays within 5 ms of the fitted one across the line, and keeps three places otherwise; lines whose beats scatter wider than 20 ms are dropped and their neighbours' grid carries through | `charter-autotiming` |
-| Meter and timing | Bars as long as the downbeats most often are apart; the lines become [sections](format.md#anchors), each an anchor starting a bar | `charter-autotiming`, `charter-core` |
+| Meter and timing | Bars as long as the downbeats most often are apart; the lines become [sections](format.md#anchors), each an anchor starting a bar | `charter-autotiming`, `charter-document` |
 
 The tracker is a reimplementation in burn, running on the CPU through the flex backend, and loads
 the authors' released `final0.ckpt`. Parity with the reference is pinned by fixtures from

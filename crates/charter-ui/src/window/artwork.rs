@@ -293,9 +293,9 @@ mod tests {
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
         harness.run();
         let song = harness.state().song().unwrap();
-        let metadata = charter_core::Metadata {
-            artwork: Some(charter_core::ResourcePath::new("art.png").unwrap()),
-            ..song.document().document().metadata.clone()
+        let metadata = charter_document::Metadata {
+            artwork: Some(charter_document::ResourcePath::new("art.png").unwrap()),
+            ..song.document().metadata.clone()
         };
         harness
             .state_mut()

@@ -8,12 +8,13 @@
 
 use std::num::{NonZeroU16, NonZeroUsize};
 
-use charter_core::{
-    BeatLength, Decimal, Extensions, ImportedTiming, Key, Name, Namespace, ResolvedTime, Section,
-    SectionError, Tick, Timing, TimingEvent, TimingKind, ValidDocument, sectioned,
+use charter_document::{
+    BeatLength, Decimal, ResolvedTime, Section, SectionError, Tick, ValidDocument, sectioned,
 };
+use charter_document::{Extensions, Timing, TimingEvent, TimingKind};
+use charter_plugin::{ImportedTiming, Vocabulary};
 
-use crate::{ID, SCROLL_SPEED};
+use crate::{ID, Word};
 
 /// Why pasted text holds no timing.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -252,10 +253,7 @@ fn scroll_speeds(
                         ImportError::OutOfRange("scroll speed is out of range".into())
                     }
                 })?;
-            let name = Key::new(
-                Namespace::new(ID).map_err(out_of_range)?,
-                Name::new(SCROLL_SPEED).map_err(out_of_range)?,
-            );
+            let name = Word::ScrollSpeed.key();
             let value = serde_json::to_value(ratio).map_err(out_of_range)?;
             event(tick, TimingKind::Other { name, value }).map_err(|error| match source {
                 Source::Line(line) => match error {
@@ -489,7 +487,7 @@ mod tests {
         ];
         expected.extend([247_689, 362_890, 370_568, 497_289].map(speed));
         assert_eq!(events(&imported), Value::Array(expected));
-        let timing = ValidDocument::new(charter_core::Document {
+        let timing = ValidDocument::new(charter_document::Document {
             timing: imported.timing,
             ..song(ID).document().clone()
         });
@@ -668,14 +666,14 @@ mod tests {
         let imported = import(text, &song(ID)).unwrap();
         assert_eq!(
             imported.timing.anchors,
-            vec![charter_core::Anchor {
+            vec![charter_document::Anchor {
                 tick: Tick::new(0),
-                seconds: charter_core::Origin::try_from(0.125).unwrap()
+                seconds: charter_document::Origin::try_from(0.125).unwrap()
             }]
         );
         assert_eq!(
             imported.timing.tempo,
-            charter_core::Bpm::try_from(120.0).unwrap()
+            charter_document::Bpm::try_from(120.0).unwrap()
         );
         assert!(imported.timing.events.is_empty());
     }
@@ -700,7 +698,7 @@ mod tests {
         let imported = import("0,500\n0,250\n1000,250", &song(ID)).unwrap();
         assert_eq!(
             imported.timing.tempo,
-            charter_core::Bpm::try_from(240.0).unwrap()
+            charter_document::Bpm::try_from(240.0).unwrap()
         );
         assert_eq!(imported.timing.anchors.len(), 2);
         assert!(
@@ -709,7 +707,7 @@ mod tests {
                 .iter()
                 .any(|item| item.starts_with("1 uninherited point"))
         );
-        let timing = ValidDocument::new(charter_core::Document {
+        let timing = ValidDocument::new(charter_document::Document {
             timing: imported.timing,
             ..song(ID).document().clone()
         });

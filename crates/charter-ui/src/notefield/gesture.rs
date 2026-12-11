@@ -1,10 +1,10 @@
 use super::draw::reaching;
 use super::{
     Action, Chart, Field, Flip, LaneIndex, LaneOffset, Note, NoteAt, Object, Pos2, Position,
-    Rangef, ResolvedTime, Selecting, Song, Tick, TickOffset, Ticks, Timing, Ui, Valid, View, egui,
+    Rangef, ResolvedTime, Selecting, Song, Tick, TickOffset, Ticks, TimingView, Ui, View, egui,
     nearest_line,
 };
-use charter_core::{MarkerKey, TimeShift};
+use charter_document::{MarkerKey, TimeShift};
 
 /// A drag across the notefield in progress.
 #[derive(Clone, Debug, PartialEq)]
@@ -102,7 +102,7 @@ struct MoveRoom {
 
 /// The notes a drag from `note` moves, the selection when `note` is in it and otherwise `note`
 /// alone, and how many lanes they have room to move left, a negative count, and right.
-fn room(chart: Valid<'_, Chart>, song: &Song, note: &NoteAt, lanes: u16) -> MoveRoom {
+fn room(chart: &Chart, song: &Song, note: &NoteAt, lanes: u16) -> MoveRoom {
     let grabbed = |object: &Object| {
         object.tick == note.tick
             && object.kind == note.kind
@@ -187,7 +187,7 @@ pub(super) fn handle_at(song: &Song, field: &Field, pos: Pos2) -> Option<Gesture
 /// distance of it.
 fn nearest(
     ticks: impl Iterator<Item = (usize, Tick)>,
-    timing: Valid<'_, Timing>,
+    timing: TimingView<'_>,
     view: View,
     y: f32,
 ) -> Option<(usize, Tick)> {
@@ -203,7 +203,7 @@ fn nearest(
 /// snap line there.
 pub(super) fn panned(
     field: &Field,
-    timing: Valid<'_, Timing>,
+    timing: TimingView<'_>,
     step: Option<Ticks>,
     (seconds, y): (ResolvedTime, f32),
     pos: Pos2,
@@ -231,10 +231,10 @@ pub(super) fn pointer(
     gesture: &mut Option<Gesture>,
 ) -> Vec<Action> {
     let mut actions = Vec::new();
-    let Some(chart) = song.chart() else {
+    if song.chart().is_none() {
         return actions;
-    };
-    let timing = chart.timing();
+    }
+    let timing = song.timing();
     let (modifiers, origin, latest, escaped) = ui.input(|input| {
         let pointer = &input.pointer;
         let escaped = input.key_pressed(egui::Key::Escape);
@@ -403,7 +403,7 @@ pub(super) fn grab(
         return None;
     }
     let chart = song.chart()?;
-    let note = hit_on_layers(song, field, chart.timing(), origin, visible)?;
+    let note = hit_on_layers(song, field, song.timing(), origin, visible)?;
     let room = room(chart, song, &note, field.lanes);
     let gesture = Gesture::MoveNotes {
         tick: line(origin)?,
@@ -414,7 +414,7 @@ pub(super) fn grab(
 }
 
 /// Whether the timing point on `tick` is a tempo point, an anchor of the audio.
-pub(super) fn anchored(timing: Valid<'_, Timing>, tick: Tick) -> bool {
+pub(super) fn anchored(timing: TimingView<'_>, tick: Tick) -> bool {
     timing.anchors.iter().any(|anchor| anchor.tick == tick)
 }
 
@@ -424,7 +424,7 @@ pub(super) fn let_go(
     gesture: Option<Gesture>,
     (latest, keep_time): (Option<Pos2>, bool),
     field: &Field,
-    timing: Valid<'_, Timing>,
+    timing: TimingView<'_>,
     line: impl Fn(Pos2) -> Option<Tick>,
 ) -> Option<Action> {
     let (pos, gesture) = (latest?, gesture?);
@@ -475,7 +475,7 @@ const GRAB: f32 = 6.0;
 pub(super) fn hit(
     objects: &[Object],
     field: &Field,
-    timing: Valid<'_, Timing>,
+    timing: TimingView<'_>,
     pos: Pos2,
     (first, last): (Tick, Tick),
 ) -> Option<NoteAt> {
@@ -486,13 +486,13 @@ pub(super) fn hit(
 pub(super) fn hit_on_layers(
     song: &Song,
     field: &Field,
-    timing: Valid<'_, Timing>,
+    timing: TimingView<'_>,
     pos: Pos2,
     visible: (Tick, Tick),
 ) -> Option<NoteAt> {
     let chart = song.chart()?;
     hit_filtered(&chart.objects, field, timing, pos, visible, |object| {
-        song.layer_look(object).0 == charter_core::LayerView::Shown
+        song.layer_look(object).0 == charter_document::LayerView::Shown
     })
 }
 
@@ -500,7 +500,7 @@ pub(super) fn hit_on_layers(
 pub(super) fn hit_filtered(
     objects: &[Object],
     field: &Field,
-    timing: Valid<'_, Timing>,
+    timing: TimingView<'_>,
     pos: Pos2,
     (first, last): (Tick, Tick),
     eligible: impl Fn(&Object) -> bool,

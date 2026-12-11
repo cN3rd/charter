@@ -8,10 +8,9 @@
 //! and wheel math each have their own file.
 
 use charter_audio::{Peaks, Spectrum};
-use charter_core::{
+use charter_document::{
     Chart, Kind, LaneCount, LaneIndex, LaneOffset, MarkerKind, Measure, NoteValue, Object,
-    Position, ResolvedTime, Shape, Tick, TickOffset, Ticks, TicksPerBeat, Timing, TimingKind,
-    Valid,
+    Position, ResolvedTime, Shape, Tick, TickOffset, Ticks, TicksPerBeat, TimingView,
 };
 use charter_editor::{NoteAt, Selecting, Song, Step};
 use egui::{self, FontId, Pos2, Rangef, Rect, Sense, Stroke, StrokeKind, Ui, Visuals, pos2, vec2};
@@ -137,7 +136,7 @@ impl View {
 pub(crate) use charter_editor::editing::nearest_line;
 
 /// The first tick an object on which is hit at or after `at`.
-pub(crate) fn earliest_tick_from(timing: Valid<'_, Timing>, at: ResolvedTime) -> Tick {
+pub(crate) fn earliest_tick_from(timing: TimingView<'_>, at: ResolvedTime) -> Tick {
     let latest = timing.latest_tick_by(at);
     if timing.time_at(latest) >= at {
         return latest;
@@ -290,7 +289,7 @@ impl Field {
     /// reaches a lane.
     fn boxed(
         &self,
-        timing: Valid<'_, Timing>,
+        timing: TimingView<'_>,
         (x, at): (f32, ResolvedTime),
         pos: Pos2,
     ) -> Option<((Tick, Tick), (LaneIndex, LaneIndex))> {
@@ -352,7 +351,8 @@ pub(crate) fn show(
         Direction::Left | Direction::Right => across.min,
     };
     let planar = chart
-        .objects()
+        .objects
+        .iter()
         .filter(|object| matches!(object.position, Position::Plane { .. }))
         .count();
     ui.horizontal(|ui| {
@@ -415,7 +415,7 @@ pub(crate) fn show(
     };
     let painter = Canvas::new(ui.painter_at(response.rect), flip);
     let area = flip.field();
-    let timing = chart.timing();
+    let timing = song.timing();
     let field = Field::new(
         area,
         lanes,
@@ -460,7 +460,7 @@ pub(crate) fn show(
             continue;
         };
         let (layer_view, colour) = song.layer_look(object);
-        if layer_view == charter_core::LayerView::Hidden {
+        if layer_view == charter_document::LayerView::Hidden {
             continue;
         }
         let selected = song.is_selected(object);

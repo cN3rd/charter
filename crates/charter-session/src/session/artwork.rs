@@ -108,7 +108,6 @@ impl Session {
             .editing
             .song
             .document()
-            .document()
             .metadata
             .artwork
             .as_ref()
@@ -185,16 +184,16 @@ impl Session {
             self.message = Some("Open or start a song before adding its artwork.".to_owned());
             return;
         };
-        let path = match charter_core::ResourcePath::new(&name) {
+        let path = match charter_document::ResourcePath::new(&name) {
             Ok(path) => path,
             Err(error) => {
                 self.message = Some(format!("{name} cannot be a song's artwork: {error}"));
                 return;
             }
         };
-        let metadata = charter_core::Metadata {
+        let metadata = charter_document::Metadata {
             artwork: Some(path),
-            ..song.document().document().metadata.clone()
+            ..song.document().metadata.clone()
         };
         self.message = song.set_metadata(metadata).err().map(refused);
         if self.message.is_some() {
@@ -253,7 +252,7 @@ impl Session {
         }
         let bare = self
             .song()
-            .is_some_and(|song| song.document().document().metadata.artwork.is_none());
+            .is_some_and(|song| song.document().metadata.artwork.is_none());
         if bare
             && self
                 .opened()

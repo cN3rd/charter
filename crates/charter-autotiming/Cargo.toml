@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 charter-audio.workspace = true
-charter-core.workspace = true
+charter-document.workspace = true
 
 [dev-dependencies]
 charter-beatthis-burn.workspace = true

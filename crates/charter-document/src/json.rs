@@ -1,13 +1,11 @@
 use std::collections::HashSet;
 use std::fmt;
+use std::ops::Deref;
 
+use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Serialize};
 
-use crate::document::{
-    Anchor, Chart, Child, Document, Extensions, FORMAT_VERSION, Object, Shape, Timing, TimingEvent,
-    TimingKind,
-};
+use crate::document::{Anchor, FORMAT_VERSION};
 use crate::error::{Error, MigrationFailure};
 use crate::grid::{GridPosition, Measures};
 use crate::unit::{
@@ -15,15 +13,85 @@ use crate::unit::{
     TimeSignature,
 };
 use crate::validate::validate;
+use crate::{Document, Extensions, Timing, TimingEvent, TimingKind};
 
 /// Largest document a reader accepts.
 pub const MAX_DOCUMENT_BYTES: usize = 64 << 20;
 
 /// A [`Document`] that passed every rule of the format.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ValidDocument(Document);
+pub struct ValidDocument {
+    /// The document data.
+    data: Document,
+}
+
+impl Deref for ValidDocument {
+    type Target = Document;
+
+    fn deref(&self) -> &Document {
+        &self.data
+    }
+}
+
+/// A borrowed validated [`Document`]: passed to plugins and views without exposing mutable data.
+#[derive(Clone, Copy, Debug)]
+pub struct DocumentView<'a>(&'a Document);
+
+impl<'a> DocumentView<'a> {
+    /// The validated document.
+    #[must_use]
+    pub const fn document(self) -> &'a Document {
+        self.0
+    }
+
+    /// Song timing.
+    #[must_use]
+    pub const fn timing(self) -> TimingView<'a> {
+        TimingView {
+            timing: &self.0.timing,
+            ticks_per_beat: self.0.ticks_per_beat,
+        }
+    }
+
+    /// The timing map `charts[index]` resolves through: its own, or the song's.
+    #[must_use]
+    pub fn chart_timing(self, index: usize) -> Option<TimingView<'a>> {
+        let chart = self.0.charts.get(index)?;
+        Some(TimingView {
+            timing: chart.timing.as_ref().unwrap_or(&self.0.timing),
+            ticks_per_beat: self.0.ticks_per_beat,
+        })
+    }
+}
+
+impl Deref for DocumentView<'_> {
+    type Target = Document;
+
+    fn deref(&self) -> &Document {
+        self.0
+    }
+}
 
 impl ValidDocument {
+    /// Borrow this owner for checks and views.
+    #[must_use]
+    pub const fn view(&self) -> DocumentView<'_> {
+        DocumentView(&self.data)
+    }
+
+    /// Validate prospective data and run a caller check without committing it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the format or caller check error.
+    pub fn check<E: From<Error>>(
+        data: &Document,
+        check: impl FnOnce(DocumentView<'_>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        validate(data).map_err(Error::from)?;
+        check(DocumentView(data))
+    }
+
     /// Reads a document from JSON.
     ///
     /// # Errors
@@ -40,13 +108,13 @@ impl ValidDocument {
             return Err(Error::UnsupportedVersion(format_version));
         }
         serde_json::from_slice::<IJson>(bytes)?;
-        let value = serde_json::from_slice(bytes)?;
         let document = if format_version == 0 {
-            migrate_v0(value)?
+            let value = serde_json::from_slice(bytes)?;
+            serde_json::from_value(migrate_v0(value)?)?
         } else {
-            value
+            serde_json::from_slice(bytes)?
         };
-        Self::new(serde_json::from_value(document)?)
+        Self::new(document)
     }
 
     /// Checks every rule relating document values to each other.
@@ -56,7 +124,7 @@ impl ValidDocument {
     /// Returns [`Error::Invalid`] naming the first rule `document` breaks and where.
     pub fn new(document: Document) -> Result<Self, Error> {
         validate(&document)?;
-        Ok(Self(document))
+        Ok(Self { data: document })
     }
 
     /// Writes the document as pretty-printed JSON, omitting every field that holds its default.
@@ -67,7 +135,7 @@ impl ValidDocument {
     /// [`ValidDocument::from_json`] would not read back, and [`Error::Json`] if serialization
     /// fails, which the document's types rule out.
     pub fn to_json(&self) -> Result<Vec<u8>, Error> {
-        let bytes = serde_json::to_vec_pretty(&self.0)?;
+        let bytes = serde_json::to_vec_pretty(&self.data)?;
         if bytes.len() > MAX_DOCUMENT_BYTES {
             return Err(Error::TooLarge(bytes.len()));
         }
@@ -77,105 +145,61 @@ impl ValidDocument {
     /// The validated raw document, without losing its ownership.
     #[must_use]
     pub const fn document(&self) -> &Document {
-        &self.0
+        &self.data
+    }
+
+    /// Consume the validated owner and recover its raw document for further editing.
+    ///
+    /// The edited document must pass [`Self::new`] before it is validated again.
+    #[must_use]
+    pub fn into_document(self) -> Document {
+        self.data
     }
 
     /// The song's timing map.
     #[must_use]
-    pub const fn timing(&self) -> Valid<'_, Timing> {
-        Valid {
-            part: &self.0.timing,
-            document: &self.0,
-        }
+    pub const fn timing(&self) -> TimingView<'_> {
+        self.view().timing()
     }
 
-    /// Every chart, in order.
-    pub fn charts(&self) -> impl Iterator<Item = Valid<'_, Chart>> {
-        self.0.charts.iter().map(|part| Valid {
-            part,
-            document: &self.0,
-        })
-    }
-}
-
-/// A part of a [`ValidDocument`], so known to pass every rule. Derefs to the part.
-///
-/// Rules that relate a part to the rest of the document hold here, so what a raw part can only
-/// compute fallibly, a valid one computes outright: a time for every tick, an end for every span.
-#[derive(Debug)]
-pub struct Valid<'a, T> {
-    /// Validated chart part this view dereferences to.
-    part: &'a T,
-    /// Document whose cross-field rules have already been checked.
-    document: &'a Document,
-}
-
-#[expect(
-    clippy::missing_trait_methods,
-    reason = "a borrowed view: the standard `clone_from` is right"
-)]
-impl<T> Clone for Valid<'_, T> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<T> Copy for Valid<'_, T> {}
-
-impl<T> std::ops::Deref for Valid<'_, T> {
-    type Target = T;
-
-    fn deref(&self) -> &T {
-        self.part
-    }
-}
-
-impl<'a> Valid<'a, Chart> {
-    /// The timing map the chart's objects resolve through: its own, or the song's.
+    /// The timing map `charts[index]` resolves through: its own, or the song's.
     #[must_use]
-    pub fn timing(&self) -> Valid<'a, Timing> {
-        Valid {
-            part: self.part.timing.as_ref().unwrap_or(&self.document.timing),
-            document: self.document,
-        }
-    }
-
-    /// Objects in this chart, in tick order.
-    pub fn objects(&self) -> impl Iterator<Item = Valid<'a, Object>> + 'a {
-        let document = self.document;
-        self.part
-            .objects
-            .iter()
-            .map(move |part| Valid { part, document })
+    pub fn chart_timing(&self, index: usize) -> Option<TimingView<'_>> {
+        self.view().chart_timing(index)
     }
 }
 
-impl<'a> Valid<'a, Object> {
-    /// The tick where the object's span ends.
+/// A validated [`Timing`] paired with its document's resolution, so tick-to-time and measure
+/// queries cannot fail.
+#[derive(Clone, Copy, Debug)]
+pub struct TimingView<'a> {
+    /// Validated timing map this view dereferences to.
+    timing: &'a Timing,
+    /// Document resolution in ticks per quarter-note beat.
+    ticks_per_beat: TicksPerBeat,
+}
+
+impl Deref for TimingView<'_> {
+    type Target = Timing;
+
+    fn deref(&self) -> &Timing {
+        self.timing
+    }
+}
+
+impl<'a> TimingView<'a> {
+    /// Events at one tick, without allocating.
     #[must_use]
-    pub fn end(&self) -> Tick {
-        span_end(self.part.tick, &self.part.shape)
+    pub fn events_at(self, tick: Tick) -> &'a [TimingEvent] {
+        let from = self
+            .timing
+            .events
+            .partition_point(|event| event.tick < tick);
+        let (_, after) = self.timing.events.split_at(from);
+        let count = after.partition_point(|event| event.tick == tick);
+        after.split_at(count).0
     }
 
-    /// Children of this object, in tick order.
-    pub fn children(&self) -> impl Iterator<Item = Valid<'a, Child>> + 'a {
-        let document = self.document;
-        self.part
-            .children
-            .iter()
-            .map(move |part| Valid { part, document })
-    }
-}
-
-impl Valid<'_, Child> {
-    /// The tick where the child's span ends.
-    #[must_use]
-    pub fn end(&self) -> Tick {
-        span_end(self.part.tick, &self.part.shape)
-    }
-}
-
-impl Valid<'_, Timing> {
     /// Audio time of an object on `tick`, at the document's resolution. The time of a tick
     /// includes a `delay` on it and excludes a `stop` on it; warps take no time, and ticks before
     /// the first anchor use the first anchored segment's tempo, or the tail tempo when there is
@@ -190,8 +214,8 @@ impl Valid<'_, Timing> {
         reason = "validation guarantees a time for every tick"
     )]
     pub fn time_at(&self, tick: Tick) -> ResolvedTime {
-        self.part
-            .seconds_at(self.document.ticks_per_beat, tick)
+        self.timing
+            .seconds_at(self.ticks_per_beat, tick)
             .expect("a valid timing map resolves every tick")
     }
 
@@ -201,16 +225,18 @@ impl Valid<'_, Timing> {
     /// longer.
     #[must_use]
     pub fn tempo_for(&self, from: Tick, to: Tick, later: TimeShift) -> Option<Bpm> {
-        self.part
-            .tempo_for(self.document.ticks_per_beat, from, to, later.seconds())
+        self.timing
+            .tempo_for(self.ticks_per_beat, from, to, later.seconds())
     }
 
     /// The ticks from `from` to `to` that warps leave timed, and the seconds of the stops and
     /// delays between them: a stop counts from its own tick, a delay up to its own. `None` when
     /// `to` is before `from`.
     #[must_use]
-    pub fn span_parts(&self, from: Tick, to: Tick) -> Option<(f64, f64)> {
-        self.part.span_parts(from, to)
+    pub fn span_parts(&self, from: Tick, to: Tick) -> Option<crate::TimedSpan> {
+        self.timing
+            .span_parts(from, to)
+            .map(|(timed_ticks, pauses)| crate::TimedSpan::new(timed_ticks, pauses))
     }
 
     /// The beat length at `tick`, with anchored segments derived from their end points.
@@ -224,20 +250,16 @@ impl Valid<'_, Timing> {
         reason = "validation guarantees every segment derives a tempo"
     )]
     pub fn tempo_at(&self, tick: Tick) -> BeatLength {
-        self.part
-            .tempo_at(self.document.ticks_per_beat, tick)
+        self.timing
+            .tempo_at(self.ticks_per_beat, tick)
             .expect("a valid timing map derives every segment tempo")
     }
 
     /// The tempo at `tick` as it is shown and typed, to the fewest places that keep the next
     /// anchor on its tick; none for a rate six places cannot hold as a tempo.
-    ///
-    /// # Panics
-    ///
-    /// Never: validation guarantees every anchored segment derives a tempo.
     #[must_use]
     pub fn bpm_at(&self, tick: Tick) -> Option<Bpm> {
-        let tempo = self.part.bpm_at(self.document.ticks_per_beat, tick)?;
+        let tempo = self.timing.bpm_at(self.ticks_per_beat, tick)?;
         Bpm::nearest(tempo).ok()
     }
 
@@ -252,37 +274,36 @@ impl Valid<'_, Timing> {
         reason = "validation guarantees every segment derives a tempo"
     )]
     pub fn tempos(&self) -> Vec<(Tick, f64)> {
-        self.part
-            .tempos(self.document.ticks_per_beat)
+        self.timing
+            .tempos(self.ticks_per_beat)
             .expect("a valid timing map derives every segment tempo")
     }
 
     /// How many ticks the document counts to a beat, which a grid over this timing steps by.
     #[must_use]
     pub const fn ticks_per_beat(&self) -> TicksPerBeat {
-        self.document.ticks_per_beat
+        self.ticks_per_beat
     }
 
     /// The last tick an object on which is hit at or before `at`, the inverse of
-    /// [`Valid::time_at`] where tick to time rises and the earliest tick of a stretch it does
+    /// [`TimingView::time_at`] where tick to time rises and the earliest tick of a stretch it does
     /// not. Tick to time never decreases, so a binary search over every tick finds it without
     /// inverting the timing map.
     #[must_use]
     pub fn latest_tick_by(&self, at: ResolvedTime) -> Tick {
-        let (mut early, mut late) = (i64::from(i32::MIN), i64::from(i32::MAX));
-        let tick = |index: i64| Tick::new(i32::try_from(index).unwrap_or(i32::MAX));
-        if self.time_at(tick(late)) <= at {
-            return tick(late);
+        let (mut early, mut late) = (i32::MIN, i32::MAX);
+        if self.time_at(Tick::new(late)) <= at {
+            return Tick::new(late);
         }
-        while late.saturating_sub(early) > 1 {
-            let middle = early.saturating_add(late.saturating_sub(early).div_euclid(2));
-            if self.time_at(tick(middle)) <= at {
+        while late.abs_diff(early) > 1 {
+            let middle = early.midpoint(late);
+            if self.time_at(Tick::new(middle)) <= at {
                 early = middle;
             } else {
                 late = middle;
             }
         }
-        tick(early)
+        Tick::new(early)
     }
 
     /// The measures of the grid from the one holding `from` onward. Common time rules from tick
@@ -294,8 +315,8 @@ impl Valid<'_, Timing> {
     #[must_use]
     #[expect(clippy::expect_used, reason = "validation guarantees whole measures")]
     pub fn measures_from(&self, from: Tick) -> Measures {
-        self.part
-            .measures_from(self.document.ticks_per_beat, from)
+        self.timing
+            .measures_from(self.ticks_per_beat, from)
             .expect("a valid timing map has whole measures")
     }
 
@@ -307,19 +328,10 @@ impl Valid<'_, Timing> {
     #[must_use]
     #[expect(clippy::expect_used, reason = "validation guarantees whole measures")]
     pub fn grid_position(&self, tick: Tick) -> GridPosition {
-        self.part
-            .grid_position(self.document.ticks_per_beat, tick)
+        self.timing
+            .grid_position(self.ticks_per_beat, tick)
             .expect("a valid timing map has whole measures")
     }
-}
-
-#[expect(
-    clippy::expect_used,
-    reason = "validation guarantees every span ends on a tick"
-)]
-/// End tick of a validated span, whose endpoint cannot overflow.
-fn span_end(tick: Tick, shape: &Shape) -> Tick {
-    shape.end(tick).expect("a valid span ends on a tick")
 }
 
 /// Upgrades format 0 song and chart timing to anchored format 1 timing.
@@ -387,7 +399,7 @@ struct V0TimingEvent {
 }
 
 /// Timing event kinds accepted in format 0 files before conversion to anchors.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum V0TimingKind {
     /// Tempo change that becomes an anchor at its resolved audio time.
@@ -437,17 +449,20 @@ impl V0Timing {
         let events = self
             .events
             .into_iter()
-            .filter_map(|event| match event.kind {
-                V0TimingKind::Bpm(_) => None,
-                kind @ (V0TimingKind::Stop(_)
-                | V0TimingKind::Delay(_)
-                | V0TimingKind::Warp(_)
-                | V0TimingKind::TimeSignature(_)
-                | V0TimingKind::Other { .. }) => Some(TimingEvent {
+            .filter_map(|event| {
+                let kind = match event.kind {
+                    V0TimingKind::Bpm(_) => return None,
+                    V0TimingKind::Stop(pause) => TimingKind::Stop(pause),
+                    V0TimingKind::Delay(pause) => TimingKind::Delay(pause),
+                    V0TimingKind::Warp(ticks) => TimingKind::Warp(ticks),
+                    V0TimingKind::TimeSignature(meter) => TimingKind::TimeSignature(meter),
+                    V0TimingKind::Other { name, value } => TimingKind::Other { name, value },
+                };
+                Some(TimingEvent {
                     tick: event.tick,
-                    kind: kind.into(),
+                    kind,
                     ext: event.ext,
-                }),
+                })
             })
             .collect();
         Ok(Timing {
@@ -459,7 +474,7 @@ impl V0Timing {
 
     /// Audio time of `tick`, using the old offset and tempo events.
     fn seconds_at(&self, ticks_per_beat: TicksPerBeat, tick: Tick) -> Option<f64> {
-        let offset = ResolvedTime::from(self.offset_seconds).seconds();
+        let offset = f64::from(self.offset_seconds);
         let zero = Tick::new(0);
         Some(if tick >= zero {
             offset + self.elapsed(ticks_per_beat, zero, tick)?
@@ -511,23 +526,6 @@ impl V0Timing {
     }
 }
 
-impl From<V0TimingKind> for TimingKind {
-    #[expect(
-        clippy::unreachable,
-        reason = "BPM variants become anchors before conversion"
-    )]
-    fn from(kind: V0TimingKind) -> Self {
-        match kind {
-            V0TimingKind::Bpm(_) => unreachable!(),
-            V0TimingKind::Stop(pause) => Self::Stop(pause),
-            V0TimingKind::Delay(pause) => Self::Delay(pause),
-            V0TimingKind::Warp(ticks) => Self::Warp(ticks),
-            V0TimingKind::TimeSignature(meter) => Self::TimeSignature(meter),
-            V0TimingKind::Other { name, value } => Self::Other { name, value },
-        }
-    }
-}
-
 /// Reads the version before anything else, so a newer file fails on its version rather than on
 /// the first key this reader does not know.
 #[derive(Deserialize)]
@@ -538,16 +536,8 @@ struct VersionProbe {
 
 /// Largest integer magnitude I-JSON allows, `2^53 - 1`: every integer up to it is a double.
 const MAX_EXACT_INTEGER: u64 = (1 << 53) - 1;
-
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_precision_loss,
-    reason = "2^53 - 1 is exactly representable"
-)]
-/// Largest I-JSON exact integer expressed as a double.
-const fn exact_integer_limit_as_f64() -> f64 {
-    MAX_EXACT_INTEGER as f64
-}
+/// Same limit as a double (`2^53 - 1` is exact in IEEE 754 `f64`).
+const MAX_EXACT_INTEGER_F64: f64 = 9_007_199_254_740_991.0;
 
 /// Walks any JSON value and fails where it breaks I-JSON: on a repeated key, which `serde_json`
 /// would resolve by keeping the last, and on an integer a double cannot hold exactly.
@@ -596,7 +586,9 @@ impl<'de> Visitor<'de> for IJsonVisitor {
     }
 
     fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
-        if v.fract() == 0.0 && v.abs() > exact_integer_limit_as_f64() {
+        // Every finite f64 beyond 2^53 - 1 is already integral, so integer literals written
+        // with a decimal point (e.g. `9007199254740993.0`) arrive here.
+        if v.abs() > MAX_EXACT_INTEGER_F64 {
             return Err(inexact(v));
         }
         Ok(IJson)
@@ -616,13 +608,14 @@ impl<'de> Visitor<'de> for IJsonVisitor {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::with_capacity(map.size_hint().unwrap_or(0));
         while let Some(key) = map.next_key::<String>()? {
-            if seen.contains(&key) {
-                return Err(de::Error::custom(format_args!("duplicate key {key:?}")));
+            if let Some(duplicate) = seen.replace(key) {
+                return Err(de::Error::custom(format_args!(
+                    "duplicate key {duplicate:?}"
+                )));
             }
             map.next_value::<IJson>()?;
-            seen.insert(key);
         }
         Ok(IJson)
     }
@@ -647,19 +640,16 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::Decimal;
     use crate::document::{
-        Anchor, Chart, Child, CurrentFormat, Extensions, Layer, LayerColour, LayerView, Marker,
-        Metadata, Object, PathPoint, Points, Position, Preview, Ruleset, SampleId, Settings, Shape,
-        Timing, TimingEvent, TimingKind,
+        Chart, Child, CurrentFormat, Layer, LayerColour, LayerView, Marker, Metadata, Object,
+        PathPoint, Points, Position, Preview, Ruleset, SampleId, Settings, Shape,
     };
-    use crate::error::{InvalidValue, Rule, Violation};
+    use crate::error::{Rule, Violation};
     use crate::ident::{Ease, Key, Kind, LayerName, MarkerKind, Namespace};
-    use crate::number::{MAX_MILLIONTHS, from_millionths};
     use crate::path::ResourcePath;
-    use crate::unit::{
-        AudioTime, BeatLength, LaneCount, LaneIndex, Seconds, Tick, Ticks, TicksPerBeat, TimeShift,
-        TimeSignature,
-    };
+    use crate::unit::{AudioTime, LaneCount, LaneIndex};
+    const MAX_MILLIONTHS: i64 = Decimal::MAX_MILLIONTHS;
 
     fn minimal() -> Value {
         json!({
@@ -672,6 +662,30 @@ mod tests {
 
     fn read(value: &Value) -> Result<ValidDocument, Error> {
         ValidDocument::from_json(&serde_json::to_vec(value)?)
+    }
+
+    #[test]
+    fn check_validates_format_and_passes_a_document_view_to_the_caller() {
+        let mut changed = read(&minimal()).unwrap().into_document();
+        changed.metadata.title = "changed".into();
+        ValidDocument::check(&changed, |view| {
+            assert_eq!(view.metadata.title, "changed");
+            Ok::<_, Error>(())
+        })
+        .unwrap();
+        assert!(matches!(
+            ValidDocument::check(&changed, |_| Err(Error::UnsupportedVersion(9))),
+            Err(Error::UnsupportedVersion(9))
+        ));
+        changed.timing.anchors.clear();
+        assert!(matches!(
+            ValidDocument::check(&changed, |_| Ok::<_, Error>(())),
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            ValidDocument::new(changed),
+            Err(Error::Invalid(_))
+        ));
     }
 
     /// Reads `value` and returns what the writer makes of it.
@@ -761,7 +775,7 @@ mod tests {
                 "tick {tick}: {at} vs {seconds}"
             );
         }
-        let chart = document.charts().next().unwrap().timing();
+        let chart = document.chart_timing(0).unwrap();
         assert_eq!(chart.anchors.len(), 2);
         let written = String::from_utf8(document.to_json().unwrap()).unwrap();
         assert!(!written.contains("offset_seconds") && !written.contains("\"bpm\""));
@@ -846,7 +860,7 @@ mod tests {
         value["charts"] = json!([{ "name": "Easy", "lanes": 4 }]);
         let migrated = read(&value).unwrap();
         assert!((migrated.timing().time_at(Tick::new(960)).seconds() - 0.75).abs() < 1e-9);
-        assert_eq!(migrated.charts().next().unwrap().timing().anchors.len(), 1);
+        assert_eq!(migrated.chart_timing(0).unwrap().anchors.len(), 1);
         let mut without_charts = value;
         without_charts.as_object_mut().unwrap().remove("charts");
         assert_eq!(read(&without_charts).unwrap().document().charts.len(), 0);
@@ -1105,17 +1119,11 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::clone_on_copy,
-        reason = "the explicit Clone impl is a coverage target"
-    )]
-    fn a_valid_timing_view_can_be_copied_and_derives_tempo_for_a_synchronised_beat() {
+    fn a_timing_view_derives_tempo_for_a_synchronised_beat() {
         let doc = read(&minimal()).unwrap();
         let timing = doc.timing();
-        let copy = timing.clone();
-        assert_eq!(copy.anchors, timing.anchors);
         assert_eq!(
-            copy.tempo_for(
+            timing.tempo_for(
                 Tick::new(0),
                 Tick::new(960),
                 TimeShift::from_seconds(1.0).unwrap()
@@ -1123,7 +1131,7 @@ mod tests {
             Bpm::try_from(60.0).ok()
         );
         assert_eq!(
-            copy.tempo_for(
+            timing.tempo_for(
                 Tick::new(960),
                 Tick::new(0),
                 TimeShift::from_seconds(1.0).unwrap()
@@ -1172,10 +1180,11 @@ mod tests {
     /// A decimal-backed value built from a count of millionths in `range`, ends drawn often.
     fn decimal<T>(range: RangeInclusive<i64>) -> BoxedStrategy<T>
     where
-        T: TryFrom<f64, Error = InvalidValue> + fmt::Debug + 'static,
+        T: TryFrom<f64> + fmt::Debug + 'static,
+        T::Error: fmt::Debug,
     {
         prop_oneof![Just(*range.start()), Just(*range.end()), range]
-            .prop_map(|m| T::try_from(from_millionths(m)).unwrap())
+            .prop_map(|m| T::try_from(f64::from(Decimal::from_millionths(m).unwrap())).unwrap())
             .boxed()
     }
 
@@ -1194,8 +1203,7 @@ mod tests {
             (exact.saturating_neg()..=exact).prop_map(Value::from),
             any::<f64>()
                 .prop_filter("finite I-JSON float", |f| {
-                    let largest_safe = exact_integer_limit_as_f64();
-                    f.is_finite() && (f.fract() != 0.0 || f.abs() <= largest_safe)
+                    f.is_finite() && f.abs() <= MAX_EXACT_INTEGER_F64
                 })
                 .prop_map(Value::from),
             "\\PC{0,8}".prop_map(Value::from),
@@ -1211,7 +1219,9 @@ mod tests {
     }
 
     fn ext() -> BoxedStrategy<Extensions> {
-        btree_map(key(), value(), 0..3).boxed()
+        btree_map(key(), value(), 0..3)
+            .prop_map(Extensions::from)
+            .boxed()
     }
 
     fn settings() -> BoxedStrategy<Settings> {
@@ -1382,8 +1392,7 @@ mod tests {
                     .map(|index| Layer {
                         name: LayerName::new(format!("Layer {index}")).unwrap(),
                         colour: LayerColour::ALL[index],
-                        view: [LayerView::Shown, LayerView::Ghosted, LayerView::Hidden]
-                            [index.rem_euclid(3)],
+                        view: [LayerView::Shown, LayerView::Ghosted, LayerView::Hidden][index % 3],
                         locked: index == 2,
                     })
                     .collect();
@@ -1450,7 +1459,7 @@ mod tests {
 
     /// A document that passes every rule, built so by construction: sorted objects on distinct
     /// ticks, lanes that fit, samples from the bank and every namespace the ruleset's.
-    fn document() -> BoxedStrategy<Document> {
+    pub(super) fn document() -> BoxedStrategy<Document> {
         (0_usize..3, 0_usize..3)
             .prop_flat_map(|(samples, charts)| {
                 let charts: Vec<_> = (0..charts)
@@ -1504,31 +1513,26 @@ mod tests {
     }
 
     #[test]
-    fn a_valid_document_resolves_times_and_span_ends_without_failing() {
+    fn a_valid_document_resolves_song_and_chart_timings() {
         let mut value = minimal();
-        let hold = json!({ "tick": 960, "position": { "lane": { "index": 0 } }, "kind": "hold",
-                           "shape": { "sustain": { "duration": 480 } },
-                           "children": [ { "tick": 1200, "position": { "lane": { "index": 0 } },
-                                           "kind": "tap", "shape": { "sustain": { "duration": 240 } } } ] });
         let own = json!({
             "anchors": [ { "tick": 0, "seconds": 1.0 } ],
             "tempo": 60.0,
             "events": []
         });
         value["charts"] = json!([{ "name": "Easy", "lanes": 4 }, { "name": "Hard", "lanes": 4 }]);
-        value["charts"][0]["objects"] = json!([hold]);
         value["charts"][1]["timing"] = own;
         let valid = read(&value).unwrap();
         let seconds = |s| ResolvedTime::from(AudioTime::try_from(s).unwrap());
-        let charts: Vec<_> = valid.charts().collect();
         assert_eq!(valid.timing().time_at(Tick::new(960)), seconds(0.5));
-        assert_eq!(charts[0].timing().time_at(Tick::new(960)), seconds(0.5));
-        assert_eq!(charts[1].timing().time_at(Tick::new(960)), seconds(2.0));
-        let hold_object = charts[0].objects().next().unwrap();
-        let child = hold_object.children().next().unwrap();
         assert_eq!(
-            (hold_object.end(), child.end()),
-            (Tick::new(1440), Tick::new(1440))
+            valid.chart_timing(0).unwrap().time_at(Tick::new(960)),
+            seconds(0.5)
         );
+        assert_eq!(
+            valid.chart_timing(1).unwrap().time_at(Tick::new(960)),
+            seconds(2.0)
+        );
+        assert!(valid.chart_timing(2).is_none());
     }
 }

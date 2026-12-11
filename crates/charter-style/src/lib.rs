@@ -134,8 +134,8 @@ pub const TIMING_WAVE: Color32 = Color32::from_rgb(118, 158, 210);
 /// Palette colour legible against the dark panels and note lanes. Each keeps its hue, and the
 /// lightness differs from one to the next so every pair stays apart to colour-blind eyes too.
 #[must_use]
-pub const fn layer_colour(colour: charter_core::LayerColour) -> Color32 {
-    use charter_core::LayerColour;
+pub const fn layer_colour(colour: charter_document::LayerColour) -> Color32 {
+    use charter_document::LayerColour;
     match colour {
         LayerColour::Red => Color32::from_rgb(219, 86, 93),
         LayerColour::Orange => Color32::from_rgb(213, 130, 59),
@@ -932,7 +932,7 @@ mod tests {
         // stops saying which layer a note is on. ACCENT covers TAP, which aliases it. The other
         // note kinds are left out: a mine's ring and a hold's or roll's body tell them apart, and
         // a layer's stripe sits on a lane-dark gutter beside the head it marks.
-        for colour in charter_core::LayerColour::ALL {
+        for colour in charter_document::LayerColour::ALL {
             for (name, other) in [
                 ("SECTION", SECTION),
                 ("BOOKMARK", BOOKMARK),
@@ -946,8 +946,8 @@ mod tests {
 
     #[test]
     fn the_layer_palette_keeps_its_entries_apart_from_each_other() {
-        for one in charter_core::LayerColour::ALL {
-            for two in charter_core::LayerColour::ALL {
+        for one in charter_document::LayerColour::ALL {
+            for two in charter_document::LayerColour::ALL {
                 if one == two {
                     continue;
                 }
@@ -994,7 +994,7 @@ mod tests {
     fn every_pair_of_layer_colours_stays_apart_to_colour_blind_eyes() {
         // Hue is what colour blindness takes, so the palette spends lightness to keep each pair
         // at least 6 apart in OKLab (×100), some six just-noticeable steps, whatever the vision.
-        let colours = charter_core::LayerColour::ALL;
+        let colours = charter_document::LayerColour::ALL;
         for (vision, matrix) in VISIONS {
             let seen = |colour| {
                 let light = linear(layer_colour(colour));
@@ -1091,7 +1091,7 @@ mod tests {
 
     #[test]
     fn palette_entries_have_distinct_visible_colours() {
-        let colours: Vec<_> = charter_core::LayerColour::ALL
+        let colours: Vec<_> = charter_document::LayerColour::ALL
             .into_iter()
             .map(layer_colour)
             .collect();

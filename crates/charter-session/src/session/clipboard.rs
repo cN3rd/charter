@@ -3,7 +3,7 @@
 use super::Session;
 use super::edit::refused;
 use crate::Clipped;
-use charter_core::{LaneOffset, Tick, TickOffset};
+use charter_document::{LaneOffset, Tick, TickOffset};
 
 impl Session {
     /// Copy selected notes to the local and outgoing system clipboards.
@@ -70,11 +70,7 @@ impl Session {
                 .filter_map(|object| object.shape.end(object.tick))
                 .max()
         });
-        let step = song
-            .document()
-            .document()
-            .ticks_per_beat
-            .note_length(song.snap());
+        let step = song.document().ticks_per_beat.note_length(song.snap());
         let (Some(last), Some(step)) = (last, step) else {
             return;
         };
@@ -95,7 +91,6 @@ impl Session {
         };
         let step = song
             .document()
-            .document()
             .ticks_per_beat
             .note_length(song.snap())
             .map_or(0, |step| i64::from(u32::from(step)));
@@ -112,7 +107,7 @@ mod tests {
     use super::super::Session;
     use crate::test_support::PLUGINS;
     use crate::{Action, Answer};
-    use charter_core::{LaneIndex, Position, Tick};
+    use charter_document::{LaneIndex, Position, Tick};
     use charter_editor::{ChartIndex, LayerIndex, OpenSong, Song};
     use charter_stepmania::demo;
     use proptest::prelude::*;
@@ -458,7 +453,7 @@ mod tests {
         session.update(Action::SelectAll);
         session.update(Action::ShiftSelection {
             snaps: i32::MIN,
-            lanes: charter_core::LaneOffset::new(0),
+            lanes: charter_document::LaneOffset::new(0),
         });
         assert_eq!(session.song().unwrap().chart().unwrap().objects, before);
         assert!(

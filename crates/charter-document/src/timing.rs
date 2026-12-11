@@ -1,8 +1,51 @@
-use crate::document::{Anchor, Timing, TimingEvent, TimingKind};
+use crate::document::{Anchor, Timing as TimingModel, TimingEvent, TimingKind};
 use crate::unit::{BeatLength, Bpm, ResolvedTime, Tick, TicksPerBeat};
 
-impl Timing {
-    /// Audio time of an object on `tick`; see [`Valid::time_at`](crate::Valid::time_at). Events
+/// Timed ticks and pauses in a stretch of timing, excluding warped ticks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimedSpan {
+    /// Ticks through which the tempo advances.
+    timed_ticks: f64,
+    /// Seconds added by stops or delays.
+    paused_seconds: f64,
+}
+
+impl TimedSpan {
+    /// Span components computed by the core's timing rules.
+    pub(crate) const fn new(timed_ticks: f64, paused_seconds: f64) -> Self {
+        Self {
+            timed_ticks,
+            paused_seconds,
+        }
+    }
+
+    /// What share of the timed ticks in `whole` this span holds.
+    #[must_use]
+    pub fn fraction_of(self, whole: Self) -> Option<f64> {
+        (whole.timed_ticks > 0.0).then_some(self.timed_ticks / whole.timed_ticks)
+    }
+
+    /// Seconds spent stopped or delayed in this span.
+    #[must_use]
+    pub const fn paused_seconds(self) -> f64 {
+        self.paused_seconds
+    }
+
+    /// Beats whose tempo advances through this span.
+    #[must_use]
+    pub fn timed_beats(self, ticks_per_beat: TicksPerBeat) -> f64 {
+        self.timed_ticks / f64::from(u16::from(ticks_per_beat))
+    }
+
+    /// Seconds this span takes when its timed ticks run at `bpm`.
+    #[must_use]
+    pub fn at_bpm(self, bpm: Bpm, ticks_per_beat: TicksPerBeat) -> f64 {
+        self.paused_seconds + self.timed_beats(ticks_per_beat) * 60.0 / f64::from(bpm)
+    }
+}
+
+impl TimingModel {
+    /// Audio time of an object on `tick`; see [`TimingView::time_at`](crate::TimingView::time_at). Events
     /// and anchors must be sorted by tick. `None` means there is no anchor, or a segment cannot
     /// derive a positive finite rate, which a valid document rules out.
     pub(crate) fn seconds_at(
@@ -16,25 +59,19 @@ impl Timing {
             .and_then(|at| self.anchors.get(at))
             .filter(|anchor| anchor.tick == tick)
         {
-            ResolvedTime::from(anchor.seconds).seconds()
+            f64::from(anchor.seconds)
         } else if index == 0 {
             let first = self.anchors.first()?;
             let per_tick = self.before_first(ticks_per_beat)?;
-            ResolvedTime::from(first.seconds).seconds()
-                - self.elapsed(tick, first.tick, per_tick)?
+            f64::from(first.seconds) - self.elapsed(tick, first.tick, per_tick, false)?
         } else if let Some(next) = self.anchors.get(index) {
             let previous = self.anchors.get(index.saturating_sub(1))?;
             let per_tick = self.segment_rate(previous, next)?;
-            ResolvedTime::from(previous.seconds).seconds()
-                + self.elapsed_from_unwarped(previous.tick, tick, per_tick)?
+            f64::from(previous.seconds) + self.elapsed(previous.tick, tick, per_tick, true)?
         } else {
             let last = self.anchors.last()?;
-            ResolvedTime::from(last.seconds).seconds()
-                + self.elapsed_from_unwarped(
-                    last.tick,
-                    tick,
-                    tail_rate(self.tempo, ticks_per_beat),
-                )?
+            f64::from(last.seconds)
+                + self.elapsed(last.tick, tick, tail_rate(self.tempo, ticks_per_beat), true)?
         };
         Some(ResolvedTime::new(seconds))
     }
@@ -109,59 +146,17 @@ impl Timing {
     /// Seconds a timed tick takes between the anchors `previous` and `next`, exactly: their
     /// time apart less the pauses between, over the ticks between that warps leave timed.
     pub(crate) fn segment_rate(&self, previous: &Anchor, next: &Anchor) -> Option<f64> {
-        Self::segment_rate_in(
-            previous,
-            next,
-            self.event_span_after(previous.tick, next.tick)?,
-        )
-    }
-
-    /// Derive a segment's rate from only the events that can affect it.
-    pub(crate) fn segment_rate_in(
-        previous: &Anchor,
-        next: &Anchor,
-        events: &[TimingEvent],
-    ) -> Option<f64> {
-        let apart = ResolvedTime::from(next.seconds).seconds()
-            - ResolvedTime::from(previous.seconds).seconds();
+        let apart = f64::from(next.seconds) - f64::from(previous.seconds);
+        let events = self.event_span_after(previous.tick, next.tick)?;
         Self::rate_for(previous.tick, next.tick, apart, events)
     }
 
-    /// Each anchored segment's rate in a forward sweep of sorted events. Anchors must be outside
-    /// warps.
-    #[expect(
-        clippy::unreachable,
-        reason = "windows(2) always yields exactly two anchors"
-    )]
+    /// Each anchored segment's start, end and rate. Anchors must be outside warps.
     pub(crate) fn segment_rates(&self) -> impl Iterator<Item = (Tick, Tick, Option<f64>)> + '_ {
-        let mut first_event = 0;
-        self.anchors.windows(2).map(move |pair| {
-            let [previous, next] = pair else {
-                unreachable!()
-            };
-            while self
-                .events
-                .get(first_event)
-                .is_some_and(|event| event.tick < previous.tick)
-            {
-                first_event = first_event.saturating_add(1);
-            }
-            let mut after = first_event;
-            while self
-                .events
-                .get(after)
-                .is_some_and(|event| event.tick <= next.tick)
-            {
-                after = after.saturating_add(1);
-            }
-            (
-                previous.tick,
-                next.tick,
-                self.events
-                    .get(first_event..after)
-                    .and_then(|events| Self::segment_rate_in(previous, next, events)),
-            )
-        })
+        self.anchors
+            .iter()
+            .zip(self.anchors.iter().skip(1))
+            .map(|(previous, next)| (previous.tick, next.tick, self.segment_rate(previous, next)))
     }
 
     /// Seconds a timed tick takes if the ticks from `from` to `to` last `seconds`, pauses
@@ -183,16 +178,14 @@ impl Timing {
     }
 
     /// Seconds between objects on `from` and on `to`, where `from <= to`, at `per_tick` seconds
-    /// a timed tick, with the pauses between.
-    fn elapsed(&self, from: Tick, to: Tick, per_tick: f64) -> Option<f64> {
-        let (timed_ticks, pauses) = self.span_parts(from, to)?;
-        Some(pauses + timed_ticks * per_tick)
-    }
-
-    /// Seconds between unwarped `from` and `to`.
-    fn elapsed_from_unwarped(&self, from: Tick, to: Tick, per_tick: f64) -> Option<f64> {
-        let (timed_ticks, pauses) =
-            Self::span_parts_in(self.event_span_after(from, to)?, from, to)?;
+    /// a timed tick, with the pauses between. An unwarped `from` needs no earlier warp.
+    fn elapsed(&self, from: Tick, to: Tick, per_tick: f64, unwarped: bool) -> Option<f64> {
+        let events = if unwarped {
+            self.event_span_after(from, to)?
+        } else {
+            self.event_span_with_prior_warp(from, to)?
+        };
+        let (timed_ticks, pauses) = Self::span_parts_in(events, from, to)?;
         Some(pauses + timed_ticks * per_tick)
     }
 
@@ -288,7 +281,7 @@ fn bpm_of(per_tick: f64, ticks_per_beat: TicksPerBeat) -> f64 {
 /// land `to` on the same tick. An anchor sits on a whole tick, so the exact rate between two is a
 /// typed tempo off by up to half a tick; this is the tempo that was typed.
 fn simplest(exact: f64, from: Tick, to: Tick) -> f64 {
-    let span = span_as_f64(from.offset_to(to).get());
+    let span = from.offset_to(to).as_f64();
     (0..6)
         .map(|places| {
             let scale = 10_f64.powi(places);
@@ -296,16 +289,6 @@ fn simplest(exact: f64, from: Tick, to: Tick) -> f64 {
         })
         .find(|tempo| (span * tempo / exact - span).abs() < 0.5)
         .unwrap_or(exact)
-}
-
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_precision_loss,
-    reason = "two i32 tick positions differ by less than 2^53"
-)]
-/// Tick distance as a float; the difference between two chart ticks stays exact.
-const fn span_as_f64(ticks: i64) -> f64 {
-    ticks as f64
 }
 
 #[cfg(test)]
@@ -317,9 +300,44 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::document::TimingEvent;
-    use crate::unit::TicksPerBeat;
+    use crate::Timing;
     use crate::unit::{Origin, Seconds, Ticks};
+
+    #[test]
+    fn validated_spans_separate_timed_beats_from_pauses() {
+        let document = crate::ValidDocument::from_json(
+            br#"{
+            "format_version": 1,
+            "ruleset": {"id": "test", "version": "1"},
+            "metadata": {"title": "t", "artist": "a", "audio": "song.ogg"},
+            "timing": {
+                "anchors": [{"tick": 0, "seconds": 0}],
+                "tempo": 120,
+                "events": [
+                    {"tick": 960, "kind": {"stop": 0.5}},
+                    {"tick": 1920, "kind": {"delay": 0.25}},
+                    {"tick": 2880, "kind": {"warp": 480}}
+                ]
+            }
+        }"#,
+        )
+        .unwrap();
+        let span = |from, to| document.timing().span_parts(Tick::new(from), Tick::new(to));
+        let whole = span(0, 3840).unwrap();
+        let resolution = document.timing().ticks_per_beat();
+        assert!((whole.timed_beats(resolution) - 3.5).abs() < 1e-9);
+        assert!((whole.paused_seconds() - 0.75).abs() < 1e-9);
+        assert!((whole.at_bpm(bpm(120.0), resolution) - 2.5).abs() < 1e-9);
+        assert!(span(3840, 0).is_none());
+        assert!(
+            span(0, 960)
+                .unwrap()
+                .fraction_of(span(2880, 3360).unwrap())
+                .is_none()
+        );
+        assert!((span(960, 1920).unwrap().paused_seconds() - 0.75).abs() < 1e-9);
+        assert!(span(960, 960).unwrap().at_bpm(bpm(120.0), resolution).abs() < 1e-9);
+    }
 
     fn bpm(value: f64) -> Bpm {
         Bpm::try_from(value).unwrap()
@@ -336,7 +354,7 @@ mod tests {
         TimingEvent {
             tick: Tick::new(tick),
             kind,
-            ext: BTreeMap::new(),
+            ext: BTreeMap::new().into(),
         }
     }
 
@@ -420,12 +438,7 @@ mod tests {
         let name: crate::Key = "test.pulse".parse().unwrap();
         let timing = Timing {
             anchors: (0..100_000)
-                .map(|tick| {
-                    anchor(
-                        tick,
-                        crate::number::from_millionths(i64::from(tick) * 1_000),
-                    )
-                })
+                .map(|tick| anchor(tick, f64::from(tick) / 1000.0))
                 .collect(),
             tempo: bpm(120.0),
             events: (0..100_000)
@@ -671,7 +684,7 @@ mod tests {
             kept.push(TimingEvent {
                 tick,
                 kind,
-                ext: BTreeMap::new(),
+                ext: BTreeMap::new().into(),
             });
         }
         let mut timing = Timing {
@@ -711,7 +724,7 @@ mod tests {
                 continue;
             };
             timing.anchors.push(Anchor { tick, seconds: at });
-            seconds = ResolvedTime::from(at).seconds();
+            seconds = f64::from(at);
         }
         timing
     }
@@ -775,7 +788,7 @@ mod tests {
             }
             elapsed += pauses(k.saturating_add(1), false);
         }
-        let base = ResolvedTime::from(from.seconds).seconds();
+        let base = f64::from(from.seconds);
         if i64::from(tick) >= start {
             base + elapsed
         } else {
@@ -824,7 +837,7 @@ mod tests {
         fn every_anchor_of_a_valid_map_resolves_to_its_own_time(timing in map()) {
             for anchor in &timing.anchors {
                 let at = timing.seconds_at(TicksPerBeat::default(), anchor.tick).unwrap();
-                prop_assert!((at.seconds() - ResolvedTime::from(anchor.seconds).seconds()).abs() < 1e-9);
+                prop_assert!((at.seconds() - f64::from(anchor.seconds)).abs() < 1e-9);
             }
         }
 
@@ -835,9 +848,9 @@ mod tests {
             prop_assert!(now.is_finite() && next.is_finite());
             prop_assert!(next >= now - 1e-9, "{tick}: {now} then {next}");
             for anchor in &timing.anchors {
-                let before = i32::try_from(i64::from(anchor.tick).saturating_sub(1)).unwrap();
+                let before = anchor.tick.get().saturating_sub(1);
                 let just = timing.seconds_at(TicksPerBeat::default(), Tick::new(before)).unwrap().seconds();
-                prop_assert!(just <= ResolvedTime::from(anchor.seconds).seconds() + 1e-9);
+                prop_assert!(just <= f64::from(anchor.seconds) + 1e-9);
             }
         }
 

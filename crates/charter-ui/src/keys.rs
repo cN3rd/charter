@@ -1,7 +1,7 @@
 //! What the keyboard asks the editor to do: shortcuts by what a key means, and lane keys by where
 //! they sit on the keyboard.
 
-use charter_core::{LaneIndex, LaneOffset, Tick};
+use charter_document::{LaneIndex, LaneOffset, Tick};
 use egui::{Key, KeyboardShortcut, Modifiers};
 
 use charter_editor::{LayerIndex, Step};
@@ -318,7 +318,7 @@ fn command(key: Key, modifiers: Modifiers) -> Option<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use charter_core::LaneOffset;
+    use charter_document::LaneOffset;
     use egui_kittest::Harness;
 
     const NONE: Modifiers = Modifiers::NONE;

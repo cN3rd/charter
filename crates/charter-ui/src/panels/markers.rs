@@ -1,5 +1,5 @@
 use super::song::WIDE;
-use super::{Action, MarkerKind, RichText, Song, Ui, egui, style, table};
+use super::{Action, RichText, Song, Ui, egui, style, table};
 
 /// The song's markers, each of which jumps the cursor to it when clicked. In a song open for
 /// editing, Enter or leaving the field names the section at the cursor, starting one if there
@@ -51,13 +51,13 @@ fn markers_body(ui: &mut Ui, song: &Song, draft: &mut Option<String>, actions: &
         .min_col_width(0.0)
         .spacing([8.0, 6.0])
         .show(ui, |ui| {
-            for marker in &document.markers {
+            for marker in &song.document().markers {
                 let at = timing.grid_position(marker.tick).to_string();
                 ui.label(RichText::new(at).monospace().color(style::WEAK_TEXT));
                 let kind = match &marker.kind {
-                    MarkerKind::Section => "section".to_owned(),
-                    MarkerKind::Bookmark => "bookmark".to_owned(),
-                    MarkerKind::Other(key) => key.to_string(),
+                    charter_document::MarkerKind::Section => "section".to_owned(),
+                    charter_document::MarkerKind::Bookmark => "bookmark".to_owned(),
+                    charter_document::MarkerKind::Other(key) => key.to_string(),
                 };
                 ui.weak(kind);
                 let text = if marker.text.is_empty() {

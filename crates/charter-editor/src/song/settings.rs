@@ -20,9 +20,9 @@ impl Song {
         if old.audio == audio {
             return Ok(());
         }
-        self.set_metadata(Metadata {
+        self.set_metadata(charter_document::Metadata {
             audio,
-            ..old.clone()
+            ..self.document.metadata.clone()
         })
     }
 
@@ -86,7 +86,7 @@ impl Song {
     /// # Errors
     ///
     /// Refuses on a read-only song, and when the song's game refuses the metadata.
-    pub fn set_metadata(&mut self, metadata: Metadata) -> Result<(), Refusal> {
+    pub fn set_metadata(&mut self, metadata: charter_document::Metadata) -> Result<(), Refusal> {
         let old = &self.document.document().metadata;
         if *old == metadata {
             return Ok(());
@@ -111,10 +111,10 @@ impl Song {
         if old.title == title && old.artist == artist {
             return Ok(());
         }
-        self.set_metadata(Metadata {
+        self.set_metadata(charter_document::Metadata {
             title: title.to_owned(),
             artist: artist.to_owned(),
-            ..old.clone()
+            ..self.document.metadata.clone()
         })
     }
 }
@@ -146,14 +146,14 @@ mod tests {
     #[test]
     fn new_metadata_is_one_step_and_the_same_metadata_is_none() {
         let mut song = Song::new(document(json!([])), EDITABLE);
-        let mut metadata = song.document().document().metadata.clone();
+        let mut metadata = song.document().metadata.clone();
         metadata.title = "Mine".to_owned();
-        metadata.preview = Some(charter_core::Preview {
-            start_seconds: charter_core::AudioTime::try_from(45.0).unwrap(),
+        metadata.preview = Some(charter_document::Preview {
+            start_seconds: charter_document::AudioTime::try_from(45.0).unwrap(),
             length_seconds: None,
         });
         song.set_metadata(metadata.clone()).unwrap();
-        assert_eq!(song.document().document().metadata, metadata);
+        assert_eq!(song.document().metadata, metadata);
         song.set_metadata(metadata).unwrap();
         song.undo().unwrap();
         assert_eq!(song.document().document().metadata.title, "t");

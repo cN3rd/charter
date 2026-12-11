@@ -3,7 +3,7 @@
 use super::Session;
 use crate::{Discard, FormatId, Request, Ticket};
 use charter_audio::playback::Loaded;
-use charter_core::FileName;
+use charter_document::FileName;
 use charter_editor::Song;
 use charter_editor::exchange::{self, Choice, Choosing, Exporting, Pending};
 use std::collections::BTreeMap;
@@ -47,7 +47,7 @@ impl Session {
             .map(|format| (format.name, format.extensions))
             .collect();
         if !formats.is_empty() {
-            let name = song.document().document().metadata.title.clone();
+            let name = song.document().metadata.title.clone();
             self.request(Request::ChooseExport { name, formats });
         }
     }
@@ -121,9 +121,9 @@ impl Session {
                         return;
                     }
                 };
-                let audio = path.parent().map(|folder| {
-                    folder.join(imported.document.document().metadata.audio.as_str())
-                });
+                let audio = path
+                    .parent()
+                    .map(|folder| folder.join(imported.document.metadata.audio.as_str()));
                 let note = exchange::described(
                     &format!("Imported {name} as a {} song", plugin.name()),
                     &imported.left_out,
@@ -183,7 +183,6 @@ impl Session {
                             },
                             companions,
                         ) {
-                            self.message = Some("An export is already in progress".to_owned());
                             return;
                         }
                         self.message = Some(format!("Exporting {name}…"));

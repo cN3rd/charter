@@ -610,7 +610,7 @@ mod tests {
                 tracker: Tracker::BeatThis,
                 ..
             }] if file == &PathBuf::from("/songs/a.ogg")
-                && *ticks_per_beat == charter_core::TicksPerBeat::default()
+                && *ticks_per_beat == charter_document::TicksPerBeat::default()
         ));
         assert!(
             harness
@@ -672,7 +672,7 @@ mod tests {
                 tracker: Tracker::Mapperatorinator,
                 ..
             }] if file == &PathBuf::from("/songs/a.ogg")
-                && *ticks_per_beat == charter_core::TicksPerBeat::default()
+                && *ticks_per_beat == charter_document::TicksPerBeat::default()
         ));
         harness.state_mut().answer_timing(TimingJob::WeightsNeeded);
         harness.run();
@@ -737,7 +737,7 @@ mod tests {
         find_from_the_menu(&mut harness);
         harness.state_mut().take_requests();
         let before = anchor_seconds(&harness);
-        let found: charter_core::Timing = serde_json::from_value(serde_json::json!({
+        let found: charter_document::Timing = serde_json::from_value(serde_json::json!({
             "anchors": [ { "tick": 0, "seconds": 3.616 } ],
             "tempo": 132.0,
             "events": []
@@ -932,7 +932,7 @@ mod tests {
         let retry_ticket = harness.state().session.timing_ticket().unwrap();
         assert_ne!(retry_ticket, refused_ticket);
 
-        let found: charter_core::Timing = serde_json::from_value(serde_json::json!({
+        let found: charter_document::Timing = serde_json::from_value(serde_json::json!({
             "anchors": [ { "tick": 0, "seconds": 3.616 } ],
             "tempo": 132.0,
             "events": []
@@ -1203,10 +1203,10 @@ mod tests {
         reason = "the test reopens the Import timing menu label with its ellipsis"
     )]
     fn reopening_import_after_opening_another_game_previews_for_that_song() {
-        let draft = charter_core::NewSong {
-            metadata: charter_stepmania::demo::song().document().metadata.clone(),
+        let draft = charter_plugin::NewSong {
+            metadata: charter_stepmania::demo::song().metadata.clone(),
             layout: 0,
-            charts: vec![charter_core::NewChart::named("Easy")],
+            charts: vec![charter_plugin::NewChart::named("Easy")],
         };
         let first = charter_stepmania::Plugin.new_song(&draft).unwrap();
         let second = charter_ttr::Plugin.new_song(&draft).unwrap();

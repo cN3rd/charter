@@ -1,7 +1,7 @@
 //! Identity and phase of independent host-backed activities.
 
 use crate::{Ticket, TimingJob};
-use charter_core::{TicksPerBeat, Timing};
+use charter_document::{TicksPerBeat, Timing};
 use charter_editor::timing_search::{SearchResult, TimingSearch, Tracker};
 use std::path::{Path, PathBuf};
 
@@ -205,7 +205,7 @@ impl FfmpegActivity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use charter_core::TicksPerBeat;
+    use charter_document::TicksPerBeat;
     use charter_editor::timing_search::Finding;
 
     #[test]

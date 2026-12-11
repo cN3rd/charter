@@ -1,6 +1,6 @@
 //! Timing edits requested by the timing view and applied to the song.
 
-use charter_core::{Bpm, ResolvedTime, Tick, TimeShift};
+use charter_document::{Bpm, ResolvedTime, Tick, TimeShift};
 use charter_editor::{Pin, Refusal, Scale, Song};
 
 /// An edit the timing window makes to a song's timing.
@@ -86,7 +86,7 @@ mod tests {
             charter_stepmania::demo::song(),
             crate::test_support::PLUGINS,
         );
-        let before = song.document().document().timing.tempo;
+        let before = song.document().timing.tempo;
         let changed = Bpm::try_from(137.0).unwrap();
         Edit::TailBpm {
             bpm: changed,
@@ -94,10 +94,10 @@ mod tests {
         }
         .apply(&mut song)
         .unwrap();
-        assert_eq!(song.document().document().timing.tempo, changed);
+        assert_eq!(song.document().timing.tempo, changed);
         song.undo().unwrap();
-        assert_eq!(song.document().document().timing.tempo, before);
+        assert_eq!(song.document().timing.tempo, before);
         song.redo().unwrap();
-        assert_eq!(song.document().document().timing.tempo, changed);
+        assert_eq!(song.document().timing.tempo, changed);
     }
 }

@@ -270,7 +270,7 @@ impl Song {
     /// # Errors
     ///
     /// Refuses on a read-only song, and as [`Song::move_selection`] does.
-    pub fn change_selection(&mut self, change: charter_core::ChangeIndex) -> Result<(), Refusal> {
+    pub fn change_selection(&mut self, change: charter_plugin::ChangeIndex) -> Result<(), Refusal> {
         let plugin = self.plugin().ok_or(Refusal::ReadOnly)?;
         let change = plugin
             .note_changes()
@@ -597,7 +597,7 @@ pub(super) fn shifted_shape(
                 })
                 .collect::<Result<Vec<_>, Refusal>>()?;
             Shape::Path {
-                points: charter_core::Points::new(moved_points)
+                points: charter_document::Points::new(moved_points)
                     .map_err(|_invalid_points| Refusal::NotWhole)?,
             }
         }
@@ -626,7 +626,7 @@ mod tests {
     use super::note;
     use super::*;
     use crate::song::tests::*;
-    use charter_core::{LaneOffset, TickOffset};
+    use charter_document::{LaneOffset, TickOffset};
     use serde_json::{Value, json};
 
     fn objects(song: &Song) -> Vec<Value> {
@@ -851,12 +851,15 @@ mod tests {
             "test"
         }
 
-        fn check(&self, _: &ValidDocument) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        fn check(
+            &self,
+            _: charter_document::DocumentView<'_>,
+        ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             Ok(())
         }
 
-        fn note_changes(&self) -> Vec<charter_core::NoteChange> {
-            vec![charter_core::NoteChange {
+        fn note_changes(&self) -> Vec<charter_plugin::NoteChange> {
+            vec![charter_plugin::NoteChange {
                 name: "Across".to_owned(),
                 about: "Widen to every lane".to_owned(),
                 apply: across,
@@ -1030,7 +1033,7 @@ mod tests {
             &[&Across],
         );
         select_everything(&mut song);
-        song.change_selection(charter_core::ChangeIndex::new(0))
+        song.change_selection(charter_plugin::ChangeIndex::new(0))
             .unwrap();
         let across = json!({ "tick": 0, "position": { "lane": { "index": 0, "width": 4 } },
                              "kind": "tap", "shape": "instant", "layer": "Layer 0" });

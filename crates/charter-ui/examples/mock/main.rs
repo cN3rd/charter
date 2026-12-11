@@ -33,7 +33,7 @@ const MENUS: [(&str, &[&str]); 7] = [
 
 /// A position in a mock chart, in beats from the start of measure 12.
 // ponytail: beats evenly spaced at one tempo, so stops and tempo changes draw nothing. The real
-// notefield resolves charter-core ticks through the timing map and the view mode.
+// notefield resolves charter-document ticks through the timing map and the view mode.
 #[derive(Clone, Copy)]
 struct Beat(f32);
 

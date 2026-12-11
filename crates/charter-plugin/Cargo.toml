@@ -1,5 +1,5 @@
 [package]
-name = "charter-core"
+name = "charter-plugin"
 version = "0.0.0"
 edition = "2024"
 license.workspace = true
@@ -9,10 +9,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-ecow.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-thiserror.workspace = true
+charter-document.workspace = true
 
 [dev-dependencies]
-proptest.workspace = true
+serde_json.workspace = true

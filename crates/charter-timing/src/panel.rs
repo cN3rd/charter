@@ -1,7 +1,7 @@
 //! The toolbar, inspector, issue list and status line of the timing window: the numbers behind
 //! what the rows show, each one that can be edited editable in place.
 
-use charter_core::{Bpm, ResolvedTime, Tick};
+use charter_document::{Bpm, ResolvedTime, Tick};
 use charter_style as style;
 use egui::{RichText, Ui};
 
@@ -514,7 +514,8 @@ pub(crate) const fn issue_tick(issue: &Issue) -> Tick {
 
 #[cfg(test)]
 mod tests {
-    use charter_core::{RulesetPlugin, ValidDocument};
+    use charter_document::ValidDocument;
+    use charter_plugin::RulesetPlugin;
     use egui::accesskit::Role;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
@@ -866,7 +867,10 @@ mod tests {
             "test"
         }
 
-        fn check(&self, _: &ValidDocument) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        fn check(
+            &self,
+            _: charter_document::DocumentView<'_>,
+        ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             Ok(())
         }
     }

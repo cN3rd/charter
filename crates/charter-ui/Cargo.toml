@@ -10,7 +10,8 @@ workspace = true
 
 [dependencies]
 charter-audio.workspace = true
-charter-core.workspace = true
+charter-document.workspace = true
+charter-plugin.workspace = true
 charter-editor.workspace = true
 charter-session.workspace = true
 charter-style.workspace = true

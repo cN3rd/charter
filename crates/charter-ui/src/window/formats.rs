@@ -52,9 +52,9 @@ mod tests {
 
     use egui_kittest::Harness;
 
-    use charter_core::{
-        FileName, Metadata, NewChart, NewSong, ResourcePath, RulesetPlugin, SongResource,
-    };
+    use charter_document::Metadata;
+    use charter_document::{FileName, ResourcePath};
+    use charter_plugin::{NewChart, NewSong, RulesetPlugin, SongResource};
 
     use crate::window::test_support::*;
     use crate::window::{Action, Note, Request};
@@ -69,7 +69,7 @@ mod tests {
                 preview: None,
                 artwork: None,
                 genre: None,
-                ext: charter_core::Extensions::new(),
+                ext: charter_document::Extensions::new(),
             },
             layout: 0,
             charts: vec![NewChart {
@@ -102,9 +102,9 @@ mod tests {
     /// The open song's first chart's note kinds, as the document names them.
     fn kinds(app: &Editor) -> Vec<String> {
         let song = app.song().unwrap();
-        let chart = song.document().charts().next().unwrap();
-        chart
-            .objects()
+        song.document().charts[0]
+            .objects
+            .iter()
             .map(|object| object.kind.to_string())
             .collect()
     }
@@ -355,12 +355,15 @@ mod tests {
                 "ttr"
             }
 
-            fn check(&self, _: &ValidDocument) -> Result<(), Box<dyn Error + Send + Sync>> {
+            fn check(
+                &self,
+                _: charter_document::DocumentView<'_>,
+            ) -> Result<(), Box<dyn Error + Send + Sync>> {
                 Ok(())
             }
 
-            fn song_formats(&self) -> Vec<charter_core::SongFormat> {
-                vec![charter_core::SongFormat {
+            fn song_formats(&self) -> Vec<charter_plugin::SongFormat> {
+                vec![charter_plugin::SongFormat {
                     name: "track".to_owned(),
                     extensions: vec!["ttr2_track".to_owned()],
                     companions: Vec::new(),
@@ -372,8 +375,8 @@ mod tests {
                 _: usize,
                 _: &ValidDocument,
                 _: Option<std::time::Duration>,
-            ) -> Result<charter_core::ExportedSong, Box<dyn Error + Send + Sync>> {
-                Ok(charter_core::ExportedSong {
+            ) -> Result<charter_plugin::ExportedSong, Box<dyn Error + Send + Sync>> {
+                Ok(charter_plugin::ExportedSong {
                     bytes: Vec::new(),
                     file_name: None,
                     beside: BTreeMap::from([(FileName::new("../escape.txt")?, b"escape".to_vec())]),
@@ -439,8 +442,8 @@ mod tests {
         let mut song = ttr_song().document().clone();
         song.metadata.audio = ResourcePath::new("song.mp3").unwrap();
         song.metadata.artwork = Some(ResourcePath::new("cover.jpg").unwrap());
-        song.metadata.preview = Some(charter_core::Preview {
-            start_seconds: charter_core::AudioTime::try_from(30.0).unwrap(),
+        song.metadata.preview = Some(charter_document::Preview {
+            start_seconds: charter_document::AudioTime::try_from(30.0).unwrap(),
             length_seconds: None,
         });
         let mut app = opened(&ValidDocument::new(song).unwrap());

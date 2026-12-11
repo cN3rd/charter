@@ -97,7 +97,7 @@ impl TestHost {
         self.service.read_timing(path, &mut self.answers);
     }
 
-    pub(crate) fn read_import(&mut self, path: &Path, companions: &[charter_core::FileName]) {
+    pub(crate) fn read_import(&mut self, path: &Path, companions: &[charter_document::FileName]) {
         self.service
             .read_import(path, companions, &mut self.answers);
     }

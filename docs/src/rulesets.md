@@ -9,8 +9,9 @@ status: draft
 # Ruleset plugins
 
 A ruleset plugin is a crate under `plugins/` that turns a `ValidDocument` into the game's typed
-model and back. It depends on `charter-core` alone, the surface a third-party plugin would use;
-how plugins are loaded is still [open](research/topics/plugins.md).
+model and back. `charter-plugin` defines the `RulesetPlugin` contract and import/export vocabulary
+over `charter-document`. Built-in and third-party plugins use those two crates directly.
+How plugins are loaded is still [open](research/topics/plugins.md).
 
 - Reading fails on anything the game cannot represent, such as a stop in osu!mania, a keysound
   in Tap Tap Revenge, or a key in the ruleset's own namespace that it does not define.
@@ -23,7 +24,7 @@ how plugins are loaded is still [open](research/topics/plugins.md).
 - A song is checked when built, by reading or by `Song::new`, against the ruleset and every
   document rule, and cannot change after. Writing one therefore cannot fail.
 
-Each plugin also exports `Plugin`, which implements `charter-core`'s `RulesetPlugin`: `id` is the
+Each plugin also exports `Plugin`, which implements `charter-plugin`'s `RulesetPlugin`: `id` is the
 ruleset id its documents carry, and `check` reads a document as a song and keeps only whether
 that worked. The editor opens a song for editing only when the plugin for its ruleset accepts it,
 and checks every edit, undo and redo through the same plugin, so an edit the game cannot represent

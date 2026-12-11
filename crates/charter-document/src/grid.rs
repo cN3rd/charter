@@ -26,9 +26,7 @@ impl Measure {
     /// for ticks outside it. A view laying a measure out across a row places ticks by this.
     #[must_use]
     pub fn fraction(&self, tick: Tick) -> f64 {
-        let past = self.start.offset_to(tick).get();
-        let past = tick_distance_as_f64(past);
-        past / f64::from(self.length.get())
+        self.start.offset_to(tick).as_f64() / f64::from(self.length.get())
     }
 
     /// The tick `fraction` of the way through the measure, to the nearest tick and kept within
@@ -40,16 +38,6 @@ impl Measure {
         let tick = i64::from(self.start.get()).saturating_add(past);
         Tick::new(i32::try_from(tick).unwrap_or(i32::MAX))
     }
-}
-
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_precision_loss,
-    reason = "distance between i32 ticks is exact in f64"
-)]
-/// Tick distance as a float; differences between `i32` ticks remain exact.
-const fn tick_distance_as_f64(value: i64) -> f64 {
-    value as f64
 }
 
 #[expect(
@@ -154,12 +142,7 @@ impl Iterator for Measures {
 
 /// Ticks in a measure of `meter`, if that is a whole number.
 fn measure_length(meter: TimeSignature, resolution: TicksPerBeat) -> Option<i64> {
-    let quarters = std::num::NonZeroI64::from(meter.numerator)
-        .get()
-        .saturating_mul(4)
-        .saturating_mul(i64::from(resolution.get()));
-    let denominator = std::num::NonZeroI64::from(meter.denominator);
-    (quarters.rem_euclid(denominator.get()) == 0).then_some(quarters.div_euclid(denominator.get()))
+    i64::try_from(meter.measure_ticks(resolution)?).ok()
 }
 
 /// `n / d` rounded up, for a positive `d`.
@@ -193,7 +176,7 @@ impl Timing {
     }
 
     /// The measures from the one holding `from` onward; see
-    /// [`Valid::measures_from`](crate::Valid::measures_from). Events must be sorted by tick.
+    /// [`TimingView::measures_from`](crate::TimingView::measures_from). Events must be sorted by tick.
     /// `None` if a measure is not a whole number of ticks, which a valid document rules out.
     pub(crate) fn measures_from(&self, resolution: TicksPerBeat, from: Tick) -> Option<Measures> {
         let grid = Grid {
@@ -209,7 +192,7 @@ impl Timing {
         })
     }
 
-    /// Where `tick` falls in the grid; see [`Valid::grid_position`](crate::Valid::grid_position).
+    /// Where `tick` falls in the grid; see [`TimingView::grid_position`](crate::TimingView::grid_position).
     /// `None` if a measure is not a whole number of ticks.
     pub(crate) fn grid_position(
         &self,
@@ -293,7 +276,7 @@ impl Grid {
     }
 }
 
-/// Proofs for Kani, run with `cargo kani -p charter-core`.
+/// Proofs for Kani, run with `cargo kani -p charter-document`.
 #[cfg(kani)]
 mod proofs {
     use super::*;
@@ -366,7 +349,7 @@ mod tests {
         events.extend(signatures.iter().map(|&(tick, meter)| TimingEvent {
             tick: Tick::new(tick),
             kind: TimingKind::TimeSignature(meter),
-            ext: BTreeMap::new(),
+            ext: BTreeMap::new().into(),
         }));
         events.sort_by_key(|event| event.tick);
         Timing {
@@ -529,14 +512,7 @@ mod tests {
     #[test]
     fn a_tick_falls_in_a_measure_on_a_beat_some_ticks_along() {
         let position = timing(&[])
-            .grid_position(
-                TicksPerBeat::default(),
-                Tick::new(
-                    3840_i32
-                        .saturating_add(2_i32.saturating_mul(960))
-                        .saturating_add(120),
-                ),
-            )
+            .grid_position(TicksPerBeat::default(), Tick::new(3840 + 2 * 960 + 120))
             .unwrap();
         assert_eq!(
             position,

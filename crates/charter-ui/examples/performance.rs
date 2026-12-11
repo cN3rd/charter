@@ -13,7 +13,8 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use charter_audio::{Onset, Peaks, Spectrum, Track};
-use charter_core::{Bpm, Kind, LaneCount, LaneIndex, Position, Tick, ValidDocument};
+use charter_document::Kind;
+use charter_document::{Bpm, LaneCount, LaneIndex, Position, Tick, ValidDocument};
 use charter_editor::{KeepNotes, Song};
 use charter_session::{Action, Answer, AudioJob, Request, Session};
 use charter_stepmania::demo;
@@ -39,7 +40,7 @@ const RATE: u32 = 44_100;
     reason = "fixed-size example data must fail loudly if the fixture ceases to be valid"
 )]
 fn document() -> ValidDocument {
-    let mut document = demo::song().document().clone();
+    let mut document = demo::song().into_document();
     document.charts.truncate(1);
     document.markers.clear();
     document.timing.anchors.truncate(1);
@@ -177,7 +178,6 @@ fn with_analysis<T>(track: &Track, draw: impl FnOnce(&Receiver<()>) -> T) -> T {
 #[expect(
     clippy::expect_used,
     clippy::print_stdout,
-    clippy::indexing_slicing,
     clippy::arithmetic_side_effects,
     clippy::integer_division,
     clippy::too_many_lines,
@@ -186,7 +186,7 @@ fn with_analysis<T>(track: &Track, draw: impl FnOnce(&Receiver<()>) -> T) -> T {
 )]
 fn main() {
     static PLUGIN: charter_stepmania::Plugin = charter_stepmania::Plugin;
-    const PLUGINS: &[&dyn charter_core::RulesetPlugin] = &[&PLUGIN];
+    const PLUGINS: &[&dyn charter_plugin::RulesetPlugin] = &[&PLUGIN];
 
     let document = document();
     let bytes = document.to_json().expect("synthetic chart serializes");
@@ -204,7 +204,14 @@ fn main() {
             .map(|_| ())
     });
 
-    let clip: Vec<_> = song.chart().expect("chart").objects[..32].to_vec();
+    let clip: Vec<_> = song
+        .chart()
+        .expect("chart")
+        .objects
+        .iter()
+        .take(32)
+        .cloned()
+        .collect();
     measure("paste 32", &mut song, |song| {
         song.paste(&clip, Tick::new(650_000)).map(|count| {
             assert_eq!(count, clip.len(), "paste must add the whole batch");

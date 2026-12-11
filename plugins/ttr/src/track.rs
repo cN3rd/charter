@@ -16,7 +16,7 @@ use std::io::Cursor;
 
 use plist::{Dictionary, Uid, Value};
 
-use charter_core::{FileName, InvalidValue};
+use charter_document::{FileName, PathError};
 
 use crate::exchange::{
     Change, KEYS, Level, MAX_NOTES, Moment, Played, Report, Switches, Track, TrackBpm, TrackKey,
@@ -164,7 +164,7 @@ impl Info {
                 let lanes = count
                     .as_signed_integer()
                     .and_then(|count| u16::try_from(count).ok())
-                    .and_then(charter_core::LaneCount::new)
+                    .and_then(charter_document::LaneCount::new)
                     .and_then(Lanes::of);
                 if lanes.is_none() {
                     report.add("a column count other than 3, 4 or 5 in info.plist");
@@ -214,7 +214,7 @@ pub(crate) fn info(
     song: &Song,
     track: &Track,
     audio: Option<std::time::Duration>,
-) -> Result<Vec<u8>, InvalidValue> {
+) -> Result<Vec<u8>, PathError> {
     let number = |level: &Level| level.difficulty.index().saturating_add(1);
     let numbers: Vec<Value> = track
         .levels
@@ -233,7 +233,7 @@ pub(crate) fn info(
         song.charts()
             .iter()
             .find(|chart| chart.difficulty == Some(level.difficulty))
-            .and_then(|chart| chart.theme.as_ref().map(charter_core::Name::as_str))
+            .and_then(|chart| chart.theme.as_ref().map(charter_document::Name::as_str))
             .or_else(|| song.theme())
     };
     let themes: Dictionary = track
@@ -341,7 +341,7 @@ fn read_tempo(
             let result = Change::new(
                 seconds,
                 bpm,
-                charter_core::TimeSignature::default().numerator,
+                charter_document::TimeSignature::default().numerator,
             );
             if result.is_none() {
                 report.add("a tempo change that is not a tempo");
@@ -364,7 +364,7 @@ fn read_tempo(
         let change = Change::new(
             0.0,
             bpm.bpm(),
-            charter_core::TimeSignature::default().numerator,
+            charter_document::TimeSignature::default().numerator,
         )
         .ok_or("a track has no finite tempo")?;
         tempo.push(change);

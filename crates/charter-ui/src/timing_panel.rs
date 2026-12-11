@@ -3,7 +3,9 @@
 //! fields of the point in effect at the cursor, which the list highlights. Clicking a point in
 //! the list moves the cursor to it.
 
-use charter_core::{Bpm, Origin, ResolvedTime, Tick, TimeSignature, Timing, TimingKind, Valid};
+use charter_document::{
+    Bpm, Origin, ResolvedTime, Tick, TimeSignature, Timing, TimingKind, TimingView,
+};
 use charter_editor::Song;
 use egui::{RichText, Ui};
 
@@ -40,7 +42,7 @@ struct Point {
 }
 
 /// Every timing point of `timing`, in order.
-fn points(timing: Valid<'_, Timing>) -> Vec<Point> {
+fn points(timing: TimingView<'_>) -> Vec<Point> {
     let mut points: Vec<Point> = timing
         .anchors
         .iter()
@@ -66,9 +68,15 @@ fn points(timing: Valid<'_, Timing>) -> Vec<Point> {
                 for event in events {
                     match &event.kind {
                         TimingKind::TimeSignature(meter) => point.meter = Some(*meter),
-                        TimingKind::Stop(pause) => point.others.push(format!("stop {pause} s")),
-                        TimingKind::Delay(pause) => point.others.push(format!("delay {pause} s")),
-                        TimingKind::Warp(ticks) => point.others.push(format!("warp {ticks}")),
+                        TimingKind::Stop(pause) => {
+                            point.others.push(format!("stop {pause} s"));
+                        }
+                        TimingKind::Delay(pause) => {
+                            point.others.push(format!("delay {pause} s"));
+                        }
+                        TimingKind::Warp(ticks) => {
+                            point.others.push(format!("warp {ticks}"));
+                        }
                         TimingKind::Other { name, value } => {
                             point.others.push(format!("{} {value}", name.name()));
                         }
@@ -94,7 +102,7 @@ fn points(timing: Valid<'_, Timing>) -> Vec<Point> {
 }
 
 /// The tempo in effect on `tick`: the latest BPM change at or before it, or the first.
-fn tempo_at(timing: Valid<'_, Timing>, tick: Tick) -> Option<Bpm> {
+fn tempo_at(timing: TimingView<'_>, tick: Tick) -> Option<Bpm> {
     timing.bpm_at(tick)
 }
 
@@ -215,7 +223,7 @@ fn body(
 /// The timing points, one a row, the one in effect at the cursor highlighted.
 fn list(
     ui: &mut Ui,
-    timing: Valid<'_, Timing>,
+    timing: TimingView<'_>,
     points: &[Point],
     current: Option<Tick>,
     actions: &mut Vec<Action>,
@@ -552,7 +560,8 @@ mod tests {
             }
         });
         let document =
-            charter_core::ValidDocument::from_json(&serde_json::to_vec(&value).unwrap()).unwrap();
+            charter_document::ValidDocument::from_json(&serde_json::to_vec(&value).unwrap())
+                .unwrap();
         let timing = document.timing();
         let points = points(timing);
         assert_eq!(points.len(), 3);
@@ -574,7 +583,7 @@ mod tests {
         let mut harness = Harness::builder()
             .with_size(egui::vec2(310.0, 250.0))
             .build_ui_state(
-                |ui, document: &mut charter_core::ValidDocument| {
+                |ui, document: &mut charter_document::ValidDocument| {
                     style::apply(ui.ctx(), &[]);
                     let timing = document.timing();
                     list(ui, timing, &points(timing), None, &mut Vec::new());
@@ -606,7 +615,8 @@ mod tests {
             }
         });
         let document =
-            charter_core::ValidDocument::from_json(&serde_json::to_vec(&value).unwrap()).unwrap();
+            charter_document::ValidDocument::from_json(&serde_json::to_vec(&value).unwrap())
+                .unwrap();
         let points = points(document.timing());
         assert_eq!(points.len(), 2);
         assert_eq!(points[1].tick, Tick::new(960));
@@ -619,7 +629,7 @@ mod tests {
 
     #[test]
     fn the_editable_timing_section_opens_the_timing_window_on_request() {
-        const PLUGINS: &[&dyn charter_core::RulesetPlugin] = &[&charter_stepmania::Plugin];
+        const PLUGINS: &[&dyn charter_plugin::RulesetPlugin] = &[&charter_stepmania::Plugin];
         let song = Song::new(charter_stepmania::demo::song(), PLUGINS);
         let mut harness = Harness::builder().build_ui_state(
             |ui, (song, drafts, actions): &mut (Song, Drafts, Vec<Action>)| {
@@ -648,7 +658,7 @@ mod tests {
 
     #[test]
     fn an_invalid_timing_point_time_keeps_the_edit_for_correction() {
-        const PLUGINS: &[&dyn charter_core::RulesetPlugin] = &[&charter_stepmania::Plugin];
+        const PLUGINS: &[&dyn charter_plugin::RulesetPlugin] = &[&charter_stepmania::Plugin];
         let song = Song::new(charter_stepmania::demo::song(), PLUGINS);
         let mut harness =
             Harness::builder().build_ui_state(
@@ -679,7 +689,7 @@ mod tests {
 
     #[test]
     fn lowering_a_timing_points_bpm_requests_a_one_bpm_change() {
-        const PLUGINS: &[&dyn charter_core::RulesetPlugin] = &[&charter_stepmania::Plugin];
+        const PLUGINS: &[&dyn charter_plugin::RulesetPlugin] = &[&charter_stepmania::Plugin];
         let song = Song::new(charter_stepmania::demo::song(), PLUGINS);
         let mut harness = Harness::builder().build_ui_state(
             |ui, (song, drafts, actions): &mut (Song, Drafts, Vec<Action>)| {

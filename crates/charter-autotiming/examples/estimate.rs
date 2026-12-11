@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use charter_autotiming::{Beat, estimate};
 use charter_beatthis_burn::Tracker;
-use charter_core::{BeatLength, ResolvedTime, Section, TicksPerBeat};
+use charter_document::{BeatLength, ResolvedTime, Section, TicksPerBeat};
 
 #[expect(
     clippy::print_stdout,

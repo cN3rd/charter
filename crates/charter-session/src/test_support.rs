@@ -1,6 +1,7 @@
 //! Shared in-memory ruleset for session tests.
 
-use charter_core::{RulesetPlugin, ValidDocument};
+use charter_document::ValidDocument;
+use charter_plugin::RulesetPlugin;
 
 #[derive(Debug)]
 struct AnySm;
@@ -14,7 +15,10 @@ impl RulesetPlugin for AnySm {
         "sm"
     }
 
-    fn check(&self, _: &ValidDocument) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    fn check(
+        &self,
+        _: charter_document::DocumentView<'_>,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Ok(())
     }
 
@@ -93,7 +97,10 @@ impl RulesetPlugin for Formats {
         "sm"
     }
 
-    fn check(&self, _: &ValidDocument) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    fn check(
+        &self,
+        _: charter_document::DocumentView<'_>,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Ok(())
     }
 
@@ -101,9 +108,9 @@ impl RulesetPlugin for Formats {
         Some(charter_stepmania::demo::song())
     }
 
-    fn song_formats(&self) -> Vec<charter_core::SongFormat> {
+    fn song_formats(&self) -> Vec<charter_plugin::SongFormat> {
         (0..2)
-            .map(|index| charter_core::SongFormat {
+            .map(|index| charter_plugin::SongFormat {
                 name: format!("format {index}"),
                 extensions: vec!["fmt".to_owned()],
                 companions: Vec::new(),
@@ -115,9 +122,9 @@ impl RulesetPlugin for Formats {
         &self,
         format: usize,
         _: &[u8],
-        _: &std::collections::BTreeMap<charter_core::FileName, Vec<u8>>,
-    ) -> Result<charter_core::ImportedSong, Box<dyn std::error::Error + Send + Sync>> {
-        Ok(charter_core::ImportedSong {
+        _: &std::collections::BTreeMap<charter_document::FileName, Vec<u8>>,
+    ) -> Result<charter_plugin::ImportedSong, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(charter_plugin::ImportedSong {
             document: charter_stepmania::demo::song(),
             left_out: vec![format!("format {format} extra")],
         })
@@ -128,8 +135,8 @@ impl RulesetPlugin for Formats {
         format: usize,
         _: &ValidDocument,
         _: Option<std::time::Duration>,
-    ) -> Result<charter_core::ExportedSong, Box<dyn std::error::Error + Send + Sync>> {
-        Ok(charter_core::ExportedSong {
+    ) -> Result<charter_plugin::ExportedSong, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(charter_plugin::ExportedSong {
             bytes: vec![u8::try_from(format)?],
             file_name: None,
             beside: std::collections::BTreeMap::new(),

@@ -2,7 +2,7 @@
 
 use super::Session;
 use crate::Note;
-use charter_core::{LaneIndex, LayerView, TimeShift};
+use charter_document::{LaneIndex, LayerView, TimeShift};
 use charter_editor::editing::placing_at;
 use charter_editor::{KeepNotes, Step, Toggled};
 
@@ -134,7 +134,7 @@ mod tests {
     use super::*;
     use crate::test_support::PLUGINS;
     use crate::{Action, Outcome};
-    use charter_core::Tick;
+    use charter_document::Tick;
     use charter_editor::{LayerIndex, OpenSong, Song};
     use charter_stepmania::demo;
 
@@ -196,7 +196,6 @@ mod tests {
                 .song()
                 .unwrap()
                 .document()
-                .document()
                 .markers
                 .iter()
                 .any(|marker| marker.tick == at)
@@ -209,7 +208,7 @@ mod tests {
         session.install(OpenSong::new(Song::new(demo::song(), PLUGINS), None, None));
         let cursor = session.song().unwrap().cursor();
         let edit = crate::Edit::TailBpm {
-            bpm: charter_core::Bpm::try_from(137.0).unwrap(),
+            bpm: charter_document::Bpm::try_from(137.0).unwrap(),
             merge: false,
         };
         assert!(matches!(
@@ -232,7 +231,7 @@ mod tests {
             cursor_before: None,
             pointer_down: false,
         });
-        session.update(Action::SetTimingGrid(charter_core::NoteValue::QUARTER));
+        session.update(Action::SetTimingGrid(charter_document::NoteValue::QUARTER));
         session.update(Action::Toggle(LaneIndex::new(1), Note::Tap));
         session.update(Action::LanesReleased);
         assert_eq!(session.song().unwrap().history_step(), before + 1);

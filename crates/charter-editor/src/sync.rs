@@ -3,7 +3,7 @@
 //! and only the tempo after the last one is set. Every edit here is a new set of pins, from
 //! which the tempo is rebuilt, so no edit can leave the pins out of order.
 
-use charter_core::{Anchor, Bpm, Origin, ResolvedTime, Tick, TimeShift, Timing, ValidDocument};
+use charter_document::{Anchor, Bpm, Origin, ResolvedTime, Tick, TimeShift, Timing};
 
 use crate::edit::{Edit, Op};
 use crate::song::{Refusal, Song};
@@ -321,14 +321,14 @@ impl Song {
     }
 
     /// The song with `timing` in place of the one tempo edits go to, checked as an edit would be.
-    fn checked(&self, timing: &Timing) -> Result<ValidDocument, Refusal> {
+    fn checked(&self, timing: &Timing) -> Result<(), Refusal> {
         let (own, old) = self.edited_timing();
         let edit = Edit(vec![Op::Timing {
             own,
             old: Box::new(old.clone()),
             new: Box::new(timing.clone()),
         }]);
-        self.edited(self.chart_index().get(), &edit)
+        self.edited(self.chart_index().get(), &edit).map(|_| ())
     }
 }
 
@@ -365,7 +365,7 @@ fn micro(seconds: f64) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use charter_core::{Kind, ResolvedTime, TimeShift, TimingKind};
+    use charter_document::{Kind, ResolvedTime, TimeShift, TimingKind};
     use serde_json::{Value, json};
 
     use super::*;

@@ -47,7 +47,7 @@ impl Session {
     }
 
     /// Create the submitted song, retaining the draft when its plugin rejects it.
-    pub(crate) fn create_song(&mut self, ruleset: &str, song: &charter_core::NewSong) {
+    pub(crate) fn create_song(&mut self, ruleset: &str, song: &charter_plugin::NewSong) {
         let Some(plugin) = self
             .plugins()
             .iter()
@@ -90,7 +90,7 @@ impl Session {
         if open.editing.audio_file.as_deref() != Some(file) {
             return;
         }
-        let metadata = &open.editing.song.document().document().metadata;
+        let metadata = &open.editing.song.document().metadata;
         let differs = title
             .as_deref()
             .is_some_and(|named| named != metadata.title)
@@ -124,7 +124,7 @@ impl Session {
     /// Apply selected tags to the open song.
     fn apply_song_tags(&mut self, title: Option<&str>, artist: Option<&str>) {
         let Some(song) = self.song_mut() else { return };
-        let metadata = &song.document().document().metadata;
+        let metadata = &song.document().metadata;
         let title = title.unwrap_or(&metadata.title).to_owned();
         let artist = artist.unwrap_or(&metadata.artist).to_owned();
         self.message = song.set_song_facts(&title, &artist).err().map(refused);
@@ -141,7 +141,7 @@ impl Session {
         }
         let Some(song) = self.song_mut() else { return };
         let name = file.file_name().map(|name| name.to_string_lossy());
-        let audio = match charter_core::ResourcePath::new(name.as_deref().unwrap_or_default()) {
+        let audio = match charter_document::ResourcePath::new(name.as_deref().unwrap_or_default()) {
             Ok(audio) => audio,
             Err(error) => {
                 self.message = Some(format!(
@@ -477,7 +477,7 @@ mod tests {
     #[test]
     fn panel_layer_edits_each_undo_as_one_step() {
         use crate::Action;
-        use charter_core::{LayerColour, LayerView};
+        use charter_document::{LayerColour, LayerView};
         use charter_editor::{LayerIndex, LayerNotes};
 
         let edits = [
@@ -697,10 +697,7 @@ mod tests {
                 .and_then(|offer| offer.title.as_deref()),
             None
         );
-        assert_ne!(
-            session.song().unwrap().document().document().metadata.title,
-            "stale"
-        );
+        assert_ne!(session.song().unwrap().document().metadata.title, "stale");
     }
 
     #[test]

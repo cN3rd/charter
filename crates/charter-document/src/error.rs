@@ -1,3 +1,4 @@
+use charter_primitives::DecimalError;
 use std::fmt::{self, Display};
 
 use crate::document::{FORMAT_VERSION, SampleId};
@@ -44,7 +45,7 @@ pub enum MigrationFailure {
         /// Tick of the BPM change.
         tick: Tick,
         /// The time it falls at, outside an anchor's range.
-        why: InvalidValue,
+        why: DecimalError,
     },
 }
 
@@ -229,26 +230,6 @@ pub enum Rule {
     RulesetInPlugins(Namespace),
 }
 
-/// A value outside its type's bounds, such as a zero BPM or an absolute path.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("expected {expected}, found {found}")]
-pub struct InvalidValue {
-    /// Grammar or range the rejected value should have met.
-    expected: &'static str,
-    /// Display form of the offending value.
-    found: String,
-}
-
-impl InvalidValue {
-    /// Captures `found` for an error naming the required grammar or range.
-    pub(crate) fn new(expected: &'static str, found: impl Display) -> Self {
-        Self {
-            expected,
-            found: found.to_string(),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,13 +244,6 @@ mod tests {
             violation.to_string(),
             format!("charts[1].objects[4]: {}", Rule::MissingLanes)
         );
-    }
-
-    #[test]
-    fn an_invalid_value_names_what_was_expected_and_what_was_found() {
-        let message = InvalidValue::new("a finite number > 0", -2.5).to_string();
-        assert!(message.contains("a finite number > 0"), "{message}");
-        assert!(message.contains("-2.5"), "{message}");
     }
 
     #[test]

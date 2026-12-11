@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use charter_core::Error;
+use charter_document::Error;
 
 use crate::Song;
 use crate::artwork::Pictures;
@@ -139,7 +139,7 @@ impl OpenSong {
         crate::recovery::write(
             self.path.as_deref(),
             self.audio_file.as_deref(),
-            self.song.document().document(),
+            self.song.document(),
             self.artwork
                 .current
                 .as_ref()
@@ -289,7 +289,7 @@ mod tests {
             Some(PathBuf::from("/music/demo.ogg")),
         );
         open.song
-            .set_audio(charter_core::ResourcePath::new("other.ogg").unwrap())
+            .set_audio(charter_document::ResourcePath::new("other.ogg").unwrap())
             .unwrap();
         assert_eq!(open.audio_file(), Some(PathBuf::from("songs/other.ogg")));
     }

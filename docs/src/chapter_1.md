@@ -7,14 +7,21 @@ status: stable
 
 # Project overview
 
-Charter is a rhythm-game chart editor with a game-neutral core. The shared model lives in
-`charter-core`; each game's notes and rules live in a ruleset plugin under `plugins/`, for
+Charter is a rhythm-game chart editor with a game-neutral document model in `charter-document`.
+The plugin contract lives in `charter-plugin`, which depends on the document, not the editor.
+Each game's notes and rules live in a ruleset plugin under `plugins/`, for
 StepMania, Tap Tap Revenge and osu!mania. A plugin also reads and writes its game's files, as Tap
 Tap Revenge does `.ttr2_track` and Editor on Fire MIDI.
 
+`charter-primitives` supplies exact six-place decimals, decimal errors and the validated-string
+macro. It depends on no chart or editor types. `charter-document` defines the domain predicates
+and typed errors for tempo, audio times, paths, namespaces and identifiers using that machinery,
+and exports `Decimal` and `DecimalError`.
+
 `just layers-check`, also part of `just ci`, checks the declared workspace dependency direction.
 It includes optional, target-specific and build dependencies, but excludes dev-dependencies so
-tests can reuse real plugin fixtures. Plugins depend on the core, not the editor or view;
+tests can reuse real plugin fixtures. Ruleset plugins depend on the document and plugin crates,
+not the editor or view;
 only the app composes them into the editor. Direct egui dependencies stay in drawing crates and
 the app, and direct burn dependencies stay in the model crates. A new workspace crate needs an
 explicit place in the check's dependency table.
@@ -24,6 +31,24 @@ undo and redo, markers, layer edits, timing changes and automatic timing search 
 note placement, modes and rates, unsaved-change file flow, recent-file decisions,
 import/export format choices and plans, the autosave format and each song's
 file and artwork history and bytes bookkeeping.
+
+`ValidDocument` owns one tree of plain document values. Qualified vocabulary and property keys
+are `Key`s, each holding its own spelling, so the same types serve live data, undo, files, the
+clipboard and plugin changes; nothing is translated between representations. Plugins declare
+their own words as closed enums with `charter_plugin::vocabulary!`.
+
+Plugins and UI borrow `DocumentView` for checked whole documents and `TimingView` for
+validated timing queries, while charts, objects, metadata, markers and events are read directly as
+plain references. `ValidDocument::check` validates prospective data before a commit; rejection
+leaves current data unchanged.
+
+A `Key` stores a spelling of up to 15 bytes inline and a longer one shared behind a reference
+count, so copying one into an undo step or onto the clipboard never allocates.
+
+Extension properties use sorted contiguous entries rather than one tree allocation per small
+map. Their JSON representation remains an ordered map; nested JSON values remain owned.
+Saving serializes the document tree directly. Current-format loading deserializes typed data after version and I-JSON checks;
+only legacy migration builds a generic JSON tree.
 
 The editor follows Model–View–Update. `charter-session` is the model: its `Session` owns the
 plugins, settings, the open song and pending save, file-flow continuations, playback, analysis,

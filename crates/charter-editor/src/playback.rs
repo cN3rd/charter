@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use charter_core::{
-    LayerView, Measure, NoteValue, Position, ResolvedTime, Tick, TicksPerBeat, Timing, Valid,
+use charter_document::{
+    LayerView, Measure, NoteValue, Position, ResolvedTime, Tick, TicksPerBeat, TimingView,
 };
 
 use crate::timing_search::{Finding, TimingSearch, Tracker};
@@ -112,7 +112,8 @@ pub fn clicks(
         let lanes = chart.lanes.map_or(0, u16::from);
         out.extend(
             chart
-                .objects()
+                .objects
+                .iter()
                 .filter(|object| song.layer_look(object).0 == LayerView::Shown)
                 .map(|object| {
                     let cents = if tuned {
@@ -203,7 +204,7 @@ impl Rate {
 /// A nonempty interval of audio time to repeat.
 ///
 /// ```
-/// # use charter_core::ResolvedTime;
+/// # use charter_document::ResolvedTime;
 /// # use charter_editor::playback::LoopRegion;
 /// let start = ResolvedTime::from_seconds(1.0).unwrap();
 /// let end = ResolvedTime::from_seconds(2.0).unwrap();
@@ -213,7 +214,7 @@ impl Rate {
 /// A region cannot be made without checking its order:
 ///
 /// ```compile_fail
-/// # use charter_core::ResolvedTime;
+/// # use charter_document::ResolvedTime;
 /// # use charter_editor::playback::LoopRegion;
 /// let at = ResolvedTime::from_seconds(1.0).unwrap();
 /// let _ = LoopRegion { start: at, end: at };
@@ -267,7 +268,7 @@ pub enum Mode {
 impl Mode {
     /// The interval to repeat, if this is a nonempty loop.
     #[must_use]
-    pub fn loop_region(self, timing: Valid<'_, Timing>) -> Option<LoopRegion> {
+    pub fn loop_region(self, timing: TimingView<'_>) -> Option<LoopRegion> {
         let Self::Loop(first, last) = self else {
             return None;
         };
@@ -276,7 +277,7 @@ impl Mode {
 
     /// Where playback restarts after a settings change.
     #[must_use]
-    pub fn replay_at(self, timing: Valid<'_, Timing>, cursor: Tick) -> ResolvedTime {
+    pub fn replay_at(self, timing: TimingView<'_>, cursor: Tick) -> ResolvedTime {
         match self {
             Self::Loop(first, _) => timing.time_at(first),
             Self::Snippet { from, .. } => from,
@@ -555,8 +556,8 @@ mod tests {
     fn tuned_lanes_step_from_the_middle_and_span_at_most_an_octave() {
         let at = |index: u16, width: u16, lanes: u16| {
             let position = Position::Lane {
-                index: charter_core::LaneIndex::new(index),
-                width: charter_core::LaneCount::new(width).unwrap(),
+                index: charter_document::LaneIndex::new(index),
+                width: charter_document::LaneCount::new(width).unwrap(),
             };
             lane_cents(position, lanes)
         };

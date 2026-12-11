@@ -2,8 +2,9 @@
 
 use std::path::Path;
 
-use charter_core::{
-    Bpm, LaneIndex, NoteValue, ResolvedTime, Tick, Ticks, TimeShift, Timing, Valid,
+use charter_document::{
+    Anchor, Bpm, LaneIndex, NoteValue, Origin, ResolvedTime, Tick, Ticks, TimeShift, Timing,
+    TimingView,
 };
 
 use crate::Song;
@@ -48,7 +49,7 @@ pub fn editable_lanes(song: &Song) -> u16 {
 
 /// The nearest snap line to an audio moment.
 #[must_use]
-pub fn nearest_line(timing: Valid<'_, Timing>, at: ResolvedTime, step: Ticks) -> Tick {
+pub fn nearest_line(timing: TimingView<'_>, at: ResolvedTime, step: Ticks) -> Tick {
     let latest = timing.latest_tick_by(at);
     let below = latest
         .next_on(step)
@@ -166,18 +167,24 @@ pub fn pattern(song: &mut Song, steps: &[u16], per_beat: u16, lane: LaneIndex) -
 }
 
 /// The default timing installed by a reset.
+///
+/// # Panics
+///
+/// Never: the fixed origin and tempo satisfy their constructors.
 #[must_use]
+#[expect(
+    clippy::expect_used,
+    reason = "zero seconds and 120 BPM are valid constants"
+)]
 pub fn fresh_timing() -> Timing {
-    let fresh = serde_json::json!({
-        "anchors": [ { "tick": 0, "seconds": 0.0 } ],
-        "tempo": 120.0,
-        "events": []
-    });
-    #[expect(
-        clippy::unreachable,
-        reason = "the constant default timing is valid JSON"
-    )]
-    serde_json::from_value(fresh).unwrap_or_else(|_| unreachable!("the fresh timing reads"))
+    Timing {
+        anchors: vec![Anchor {
+            tick: Tick::new(0),
+            seconds: Origin::try_from(0.0).expect("zero is a valid origin"),
+        }],
+        tempo: Bpm::try_from(120.0).expect("120 is a valid tempo"),
+        events: Vec::new(),
+    }
 }
 
 /// Raise the cursor's tempo by a number of BPM.

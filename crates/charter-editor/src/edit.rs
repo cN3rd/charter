@@ -1,6 +1,6 @@
 //! Changes to a song, each holding what it takes to undo it.
 
-use charter_core::{Document, Layer, Marker, Metadata, Object, Settings, Timing};
+use charter_document::{Document, Layer, Marker, Metadata, Object, Settings, Timing};
 
 /// One change: to one object of the chart an edit is made to, or to the song as a whole.
 #[derive(Clone, Debug, PartialEq)]
@@ -264,7 +264,7 @@ fn apply_op(document: &mut Document, chart: usize, op: &Op) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use charter_core::{Extensions, Kind, LaneCount, LaneIndex, Position, Shape, Tick, Ticks};
+    use charter_document::{Extensions, Kind, LaneCount, LaneIndex, Position, Shape, Tick, Ticks};
 
     use super::*;
 

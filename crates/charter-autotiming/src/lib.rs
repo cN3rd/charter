@@ -13,9 +13,8 @@
 use std::num::NonZeroU16;
 
 use charter_audio::Onset;
-use charter_core::{
-    BeatLength, ResolvedTime, Section, SectionError, TicksPerBeat, Timing, sectioned,
-};
+use charter_document::Timing;
+use charter_document::{BeatLength, ResolvedTime, Section, SectionError, TicksPerBeat, sectioned};
 
 /// How far from a beat, in seconds, an onset is looked for to learn the tracker's lag.
 const LAG: f64 = 0.080;
@@ -445,7 +444,7 @@ fn meter(stretch: &[CountedBeat]) -> NonZeroU16 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use charter_core::{Bpm, ResolvedTime, Tick, TicksPerBeat};
+    use charter_document::{Bpm, ResolvedTime, Tick, TicksPerBeat};
 
     /// Beats `period` apart from `start`, `count` of them, each pushed by `jitter(n)`, with a
     /// downbeat every `bar` beats from the first.

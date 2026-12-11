@@ -7,11 +7,9 @@
 //! One file per panel family: menus, shortcut help, song metadata and layers, markers, shared
 //! text entries, transport and status controls, empty-state notices and modal dialogs.
 
-use charter_core::{
-    LayerColour, LayerView, MarkerKind, Metadata, NoteValue, ResolvedTime, ResourcePath,
-    SettingScope, Tick,
-};
+use charter_document::{LayerColour, LayerView, NoteValue, ResolvedTime, ResourcePath, Tick};
 use charter_editor::{ChartIndex, LayerIndex, LayerNotes, Song, Step};
+use charter_plugin::SettingScope;
 use egui::{self, Align, Layout, RichText, Ui};
 use serde_json::Value;
 

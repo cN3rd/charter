@@ -1,6 +1,6 @@
 //! A StepMania example with two difficulties over varied timing.
 
-use charter_core::ValidDocument;
+use charter_document::ValidDocument;
 use serde_json::{Value, json};
 
 /// Ticks in a sixteenth note, at the resolution the demo uses.
@@ -175,17 +175,19 @@ impl Placer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use charter_core::{Kind, RulesetPlugin, Shape, TimingKind};
+    use charter_document::{Kind, Shape, TimingKind};
+    use charter_plugin::RulesetPlugin;
 
     #[test]
     fn example_song_is_editable_with_stepmania_rules() {
         let demo = crate::Plugin
             .demo_song()
             .expect("StepMania offers an example");
-        crate::Plugin.check(&demo).unwrap();
+        crate::Plugin.check(demo.view()).unwrap();
         assert_eq!(
-            demo.charts()
-                .map(|chart| chart.name.clone())
+            demo.charts
+                .iter()
+                .map(|chart| chart.name.as_str())
                 .collect::<Vec<_>>(),
             ["Easy", "Hard"]
         );
@@ -194,7 +196,7 @@ mod tests {
     #[test]
     fn example_has_varied_timing_and_gesture_kinds() {
         let document = song();
-        let timing = &document.document().timing;
+        let timing = &document.timing;
         assert!(timing.anchors.len() > 1);
         assert!(
             timing
@@ -208,7 +210,7 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event.kind, TimingKind::TimeSignature(_)))
         );
-        let hard: Vec<_> = document.charts().nth(1).unwrap().objects().collect();
+        let hard = &document.charts[1].objects;
         assert!(hard.len() > 200);
         for kind in [Kind::Tap, Kind::Hold, Kind::Roll, Kind::Mine] {
             assert!(hard.iter().any(|object| object.kind == kind));

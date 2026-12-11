@@ -7,8 +7,8 @@
       "command": "\\bcargo\\b[^\\n;&|]*\\bpublish\\b",
       "decision": "ask",
       "why": "crates.io keeps every published version; a charter crate published by mistake can only be yanked.",
-      "examples": ["cargo publish", "cargo publish -p charter-core --allow-dirty"],
-      "passes": ["cargo build -p charter-core", "cargo package --list -p charter-core"]
+      "examples": ["cargo publish", "cargo publish -p charter-document --allow-dirty"],
+      "passes": ["cargo build -p charter-document", "cargo package --list -p charter-document"]
     },
     {
       "id": "hugging-face-write",

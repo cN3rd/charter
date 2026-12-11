@@ -12,13 +12,16 @@
 
 use std::collections::BTreeMap;
 
-use charter_core::{
-    Anchor, Bpm, Chart as CoreChart, CurrentFormat, Decimal, Document, Extensions, InvalidValue,
-    Key, Kind, LaneCount, LaneIndex, Layout, Location, Marker, Metadata, Name, Namespace, NewSong,
-    Object, Origin, Position, ResourcePath, Ruleset, RulesetPlugin, SampleId, Seconds, Settings,
-    Shape, Stream, Tick, Ticks, TicksPerBeat, TimeSignature, Timing as CoreTiming,
-    TimingEvent as CoreEvent, TimingKind as CoreKind, ValidDocument,
+use charter_document::{
+    Anchor, Bpm, CurrentFormat, Decimal, DocumentView, Key, LaneCount, LaneIndex, Location,
+    Namespace, Origin, Position, ResourcePath, Ruleset, SampleId, Seconds, Settings, ShapeSpan,
+    Stream, Tick, Ticks, TicksPerBeat, TimeSignature, ValidDocument,
 };
+use charter_document::{
+    Chart as CoreChart, Document, Extensions, Kind, Marker, Metadata, Object, Shape,
+    Timing as CoreTiming, TimingEvent as CoreEvent, TimingKind as CoreKind,
+};
+use charter_plugin::{Layout, NewSong, RulesetPlugin, Spelled, Vocabulary};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, de::IntoDeserializer};
 use serde_json::Value;
 
@@ -352,22 +355,22 @@ pub enum NoteKind {
     AutoKeysound,
 }
 
-/// Ruleset key for an unjudged keysound note.
-const AUTO_KEYSOUND: &str = "auto_keysound";
-/// Ruleset key for hold ticks counted per beat.
-const TICKCOUNT: &str = "tickcount";
-/// Ruleset key for hit and miss combo multipliers.
-const COMBO: &str = "combo";
-/// Ruleset key for an eased scroll-speed change.
-const SPEED: &str = "speed";
-/// Ruleset key for an immediate scroll multiplier.
-const SCROLL: &str = "scroll";
-/// Ruleset key for a span of fake notes.
-const FAKE: &str = "fake";
-
-/// This ruleset's key for `name`.
-fn own(name: &str) -> Result<Key, InvalidValue> {
-    Ok(Key::new(Namespace::new(ID)?, Name::new(name)?))
+charter_plugin::vocabulary! {
+    /// StepMania's own words: a note kind and its extra timing segments.
+    enum Word in ID {
+        /// A note that plays its keysound unjudged.
+        AutoKeysound => "auto_keysound",
+        /// Hold ticks counted per beat.
+        TickCount => "tickcount",
+        /// Hit and miss combo multipliers.
+        Combo => "combo",
+        /// An eased scroll-speed change.
+        Speed => "speed",
+        /// An immediate scroll multiplier.
+        Scroll => "scroll",
+        /// A span of fake notes.
+        Fake => "fake",
+    }
 }
 
 /// Written as the ruleset version.
@@ -465,6 +468,11 @@ impl Song {
     }
 
     /// Validates and writes the song using only StepMania data.
+    #[expect(
+        clippy::expect_used,
+        clippy::unwrap_in_result,
+        reason = "the built-in ruleset id is a valid namespace"
+    )]
     fn build(&self) -> Result<ValidDocument, Error> {
         let charts = self
             .charts
@@ -475,7 +483,7 @@ impl Song {
             format_version: CurrentFormat,
             ticks_per_beat: self.ticks_per_beat,
             ruleset: Ruleset {
-                id: Namespace::new(ID)?,
+                id: Namespace::new(ID).expect("built-in ruleset id is a valid namespace"),
                 version: VERSION.to_owned(),
             },
             settings: Settings::new(),
@@ -493,11 +501,9 @@ impl Song {
 impl Timing {
     /// Writes StepMania's extra segments as namespaced shared timing events.
     fn to_core(&self) -> Result<CoreTiming, Error> {
-        let other = |name: &str, value: Value| -> Result<CoreKind, Error> {
-            Ok(CoreKind::Other {
-                name: own(name)?,
-                value,
-            })
+        let other = |word: Word, value: Value| CoreKind::Other {
+            name: word.key(),
+            value,
         };
         let events = self.events.iter().map(|event| {
             let kind = match &event.kind {
@@ -505,11 +511,11 @@ impl Timing {
                 TimingKind::Delay(seconds) => CoreKind::Delay(*seconds),
                 TimingKind::Warp(ticks) => CoreKind::Warp(*ticks),
                 TimingKind::TimeSignature(meter) => CoreKind::TimeSignature(*meter),
-                TimingKind::TickCount(count) => other(TICKCOUNT, count.get().into())?,
-                TimingKind::Combo(combo) => other(COMBO, serde_json::to_value(combo)?)?,
-                TimingKind::Speed(speed) => other(SPEED, serde_json::to_value(speed)?)?,
-                TimingKind::Scroll(ratio) => other(SCROLL, serde_json::to_value(ratio)?)?,
-                TimingKind::Fake(ticks) => other(FAKE, serde_json::to_value(ticks)?)?,
+                TimingKind::TickCount(count) => other(Word::TickCount, count.get().into()),
+                TimingKind::Combo(combo) => other(Word::Combo, serde_json::to_value(combo)?),
+                TimingKind::Speed(speed) => other(Word::Speed, serde_json::to_value(speed)?),
+                TimingKind::Scroll(ratio) => other(Word::Scroll, serde_json::to_value(ratio)?),
+                TimingKind::Fake(ticks) => other(Word::Fake, serde_json::to_value(ticks)?),
             };
             Ok(CoreEvent {
                 tick: event.tick,
@@ -549,11 +555,7 @@ impl Chart {
             timing: self.timing.as_ref().map(Timing::to_core).transpose()?,
             // StepMania has no layers; writing its game model deliberately exports the merged chart.
             layers: Vec::new(),
-            objects: self
-                .notes
-                .iter()
-                .map(Note::to_object)
-                .collect::<Result<_, _>>()?,
+            objects: self.notes.iter().map(Note::to_object).collect(),
             ext: Extensions::new(),
         })
     }
@@ -561,7 +563,7 @@ impl Chart {
 
 impl Note {
     /// Writes this note as a one-lane object, retaining its optional keysound.
-    fn to_object(&self) -> Result<Object, InvalidValue> {
+    fn to_object(&self) -> Object {
         let (kind, shape) = match self.kind {
             NoteKind::Tap => (Kind::Tap, Shape::Instant),
             NoteKind::Hold(duration) => (Kind::Hold, Shape::Sustain { duration }),
@@ -569,9 +571,9 @@ impl Note {
             NoteKind::Mine => (Kind::Mine, Shape::Instant),
             NoteKind::Lift => (Kind::Lift, Shape::Instant),
             NoteKind::Fake => (Kind::Fake, Shape::Instant),
-            NoteKind::AutoKeysound => (Kind::Other(own(AUTO_KEYSOUND)?), Shape::Instant),
+            NoteKind::AutoKeysound => (Kind::Other(Word::AutoKeysound.key()), Shape::Instant),
         };
-        Ok(Object {
+        Object {
             tick: self.tick,
             position: Position::Lane {
                 index: self.lane,
@@ -584,7 +586,7 @@ impl Note {
             sample: self.keysound.clone(),
             children: Vec::new(),
             ext: Extensions::new(),
-        })
+        }
     }
 }
 
@@ -648,21 +650,26 @@ pub enum Error {
         /// JSON conversion failure.
         source: serde_json::Error,
     },
-    /// Invalid format-level value.
-    #[error(transparent)]
-    Value(#[from] InvalidValue),
     /// JSON conversion failure.
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     /// Invalid chart document.
     #[error(transparent)]
-    Document(#[from] charter_core::Error),
+    Document(#[from] charter_document::Error),
 }
 
 impl TryFrom<&ValidDocument> for Song {
     type Error = Error;
 
     fn try_from(valid: &ValidDocument) -> Result<Self, Error> {
+        Self::try_from(valid.view())
+    }
+}
+
+impl TryFrom<DocumentView<'_>> for Song {
+    type Error = Error;
+
+    fn try_from(valid: DocumentView<'_>) -> Result<Self, Error> {
         let doc = valid.document();
         if doc.ruleset.id.as_str() != ID {
             return Err(Error::WrongRuleset(doc.ruleset.id.clone()));
@@ -673,7 +680,7 @@ impl TryFrom<&ValidDocument> for Song {
                 key: key.clone(),
             });
         }
-        reject_own_keys(&doc.metadata.ext, Location::MetadataExt)?;
+        reject_own_keys(doc.metadata.ext.iter(), Location::MetadataExt)?;
         let charts = doc
             .charts
             .iter()
@@ -721,7 +728,7 @@ impl RulesetPlugin for Plugin {
 
     fn check(
         &self,
-        document: &ValidDocument,
+        document: DocumentView<'_>,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Song::try_from(document)?;
         Ok(())
@@ -794,7 +801,7 @@ impl RulesetPlugin for Plugin {
 
 /// Reads chart `c`, checking that its settings agree with its lane count.
 fn read_chart(chart: &CoreChart, c: usize) -> Result<Chart, Error> {
-    reject_own_keys(&chart.ext, Location::ChartExt(c))?;
+    reject_own_keys(chart.ext.iter(), Location::ChartExt(c))?;
     let settings = de::value::MapDeserializer::<_, serde_json::Error>::new(
         chart
             .settings
@@ -842,7 +849,7 @@ fn read_note(object: &Object, at: Location) -> Result<Note, Error> {
             what: "child objects",
         });
     }
-    reject_own_keys(&object.ext, at)?;
+    reject_own_keys(object.ext.iter(), at)?;
     let unsupported = || Error::UnsupportedObject { at };
     let Position::Lane { index, width } = object.position else {
         return Err(unsupported());
@@ -850,15 +857,15 @@ fn read_note(object: &Object, at: Location) -> Result<Note, Error> {
     if width != LaneCount::ONE {
         return Err(unsupported());
     }
-    let kind = match (&object.kind, &object.shape) {
-        (Kind::Tap, Shape::Instant) => NoteKind::Tap,
-        (Kind::Hold, &Shape::Sustain { duration }) => NoteKind::Hold(duration),
-        (Kind::Roll, &Shape::Sustain { duration }) => NoteKind::Roll(duration),
-        (Kind::Mine, Shape::Instant) => NoteKind::Mine,
-        (Kind::Lift, Shape::Instant) => NoteKind::Lift,
-        (Kind::Fake, Shape::Instant) => NoteKind::Fake,
-        (Kind::Other(key), Shape::Instant)
-            if key.is_owned_by(ID) && key.name().as_str() == AUTO_KEYSOUND =>
+    let kind = match (&object.kind, object.shape.span()) {
+        (Kind::Tap, ShapeSpan::Instant) => NoteKind::Tap,
+        (Kind::Hold, ShapeSpan::Sustain(duration)) => NoteKind::Hold(duration),
+        (Kind::Roll, ShapeSpan::Sustain(duration)) => NoteKind::Roll(duration),
+        (Kind::Mine, ShapeSpan::Instant) => NoteKind::Mine,
+        (Kind::Lift, ShapeSpan::Instant) => NoteKind::Lift,
+        (Kind::Fake, ShapeSpan::Instant) => NoteKind::Fake,
+        (Kind::Other(key), ShapeSpan::Instant)
+            if Word::parse(key) == Spelled::Known(Word::AutoKeysound) =>
         {
             NoteKind::AutoKeysound
         }
@@ -877,23 +884,28 @@ fn read_timing(timing: &CoreTiming, stream: Stream) -> Result<Timing, Error> {
     let mut events = Vec::with_capacity(timing.events.len());
     for (index, event) in timing.events.iter().enumerate() {
         let at = Location::Event { stream, index };
-        reject_own_keys(&event.ext, at)?;
+        reject_own_keys(event.ext.iter(), at)?;
         let kind = match &event.kind {
-            CoreKind::Stop(seconds) => TimingKind::Stop(*seconds),
-            CoreKind::Delay(seconds) => TimingKind::Delay(*seconds),
-            CoreKind::Warp(ticks) => TimingKind::Warp(*ticks),
-            CoreKind::TimeSignature(meter) => TimingKind::TimeSignature(*meter),
-            CoreKind::Other { name, value } => match read_other(name, value) {
-                Some(Ok(kind)) => kind,
-                Some(Err(source)) => return Err(Error::Malformed { at, source }),
-                None if name.is_owned_by(ID) => {
-                    return Err(Error::UnknownKey {
-                        at,
-                        key: name.clone(),
-                    });
+            &CoreKind::Stop(seconds) => TimingKind::Stop(seconds),
+            &CoreKind::Delay(seconds) => TimingKind::Delay(seconds),
+            &CoreKind::Warp(ticks) => TimingKind::Warp(ticks),
+            &CoreKind::TimeSignature(meter) => TimingKind::TimeSignature(meter),
+            CoreKind::Other { name, value } => {
+                let segment = match Word::parse(name) {
+                    Spelled::Foreign => continue,
+                    Spelled::Unknown => None,
+                    Spelled::Known(word) => segment(word, value),
+                };
+                match segment {
+                    Some(kind) => kind.map_err(|source| Error::Malformed { at, source })?,
+                    None => {
+                        return Err(Error::UnknownKey {
+                            at,
+                            key: name.clone(),
+                        });
+                    }
                 }
-                None => continue,
-            },
+            }
         };
         events.push(TimingEvent {
             tick: event.tick,
@@ -907,37 +919,32 @@ fn read_timing(timing: &CoreTiming, stream: Stream) -> Result<Timing, Error> {
     })
 }
 
-/// This ruleset's reading of an `other` event, or `None` if the name is not one of its own.
-fn read_other(name: &Key, value: &Value) -> Option<Result<TimingKind, serde_json::Error>> {
-    if !name.is_owned_by(ID) {
-        return None;
-    }
-    Some(match name.name().as_str() {
-        TICKCOUNT => TickCount::deserialize(value).map(TimingKind::TickCount),
-        COMBO => Combo::deserialize(value).map(TimingKind::Combo),
-        SPEED => Speed::deserialize(value).map(TimingKind::Speed),
-        SCROLL => Decimal::deserialize(value).map(TimingKind::Scroll),
-        FAKE => Ticks::deserialize(value).map(TimingKind::Fake),
-        _ => return None,
+/// StepMania's timing segment for `word`, or `None` for a word that is not one.
+fn segment(word: Word, value: &Value) -> Option<Result<TimingKind, serde_json::Error>> {
+    Some(match word {
+        Word::TickCount => TickCount::deserialize(value).map(TimingKind::TickCount),
+        Word::Combo => Combo::deserialize(value).map(TimingKind::Combo),
+        Word::Speed => Speed::deserialize(value).map(TimingKind::Speed),
+        Word::Scroll => Decimal::deserialize(value).map(TimingKind::Scroll),
+        Word::Fake => Ticks::deserialize(value).map(TimingKind::Fake),
+        Word::AutoKeysound => return None,
     })
 }
 
 /// Fails on a key in this ruleset's namespace, which defines none; other plugins' keys are
 /// theirs to read.
-fn reject_own_keys(ext: &Extensions, at: Location) -> Result<(), Error> {
-    match ext.keys().find(|key| key.is_owned_by(ID)) {
-        Some(key) => Err(Error::UnknownKey {
-            at,
-            key: key.clone(),
-        }),
-        None => Ok(()),
-    }
+fn reject_own_keys<'a>(
+    properties: impl Iterator<Item = (&'a Key, &'a Value)>,
+    at: Location,
+) -> Result<(), Error> {
+    charter_plugin::first_owned(properties.map(|(key, _)| key), ID)
+        .map_or(Ok(()), |key| Err(Error::UnknownKey { at, key }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use charter_core::ValidDocument;
+    use charter_document::ValidDocument;
     use serde_json::{Value, json};
 
     /// A one-chart dance-single document holding `objects`.
@@ -1007,12 +1014,12 @@ mod tests {
             |value: &Value| ValidDocument::from_json(&serde_json::to_vec(value).unwrap()).unwrap();
         assert_eq!(Plugin.id(), ID);
         let song = valid(&document(json!([lane_object(0, 3, "tap")])));
-        Plugin.check(&song).unwrap();
+        Plugin.check(song.view()).unwrap();
         let plane = json!([{ "tick": 0, "position": { "plane": { "x": 0.5, "y": 0.5 } },
                              "kind": "tap", "shape": "instant" }]);
         let not_a_song = valid(&document(plane));
         assert_eq!(
-            Plugin.check(&not_a_song).unwrap_err().to_string(),
+            Plugin.check(not_a_song.view()).unwrap_err().to_string(),
             Song::try_from(&not_a_song).unwrap_err().to_string()
         );
     }
@@ -1515,7 +1522,7 @@ mod tests {
             layout,
             charts: charts
                 .iter()
-                .map(|&name| charter_core::NewChart::named(name))
+                .map(|&name| charter_plugin::NewChart::named(name))
                 .collect(),
         }
     }
@@ -1537,7 +1544,7 @@ mod tests {
             .position(|style| *style == Style::PumpSingle)
             .unwrap();
         let document = Plugin.new_song(&new_song(pump, &["Hard", "Wild"])).unwrap();
-        Plugin.check(&document).unwrap();
+        Plugin.check(document.view()).unwrap();
         let song = Song::try_from(&document).unwrap();
         let charts = song.charts();
         assert_eq!(charts.len(), 2);

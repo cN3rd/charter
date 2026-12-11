@@ -8,8 +8,8 @@
 use std::ops::RangeInclusive;
 
 use charter_audio::Onset;
-use charter_core::{Bpm, ResolvedTime, Tick, Timing, TimingKind, Valid};
-use charter_editor::{Pin, TimedSpan};
+use charter_document::{Bpm, ResolvedTime, Tick, TimingKind, TimingView};
+use charter_editor::Pin;
 
 use crate::grid::Grid;
 
@@ -47,7 +47,7 @@ pub(crate) struct Residual {
 /// is from its line; onsets far from every line are left out.
 #[must_use]
 pub(crate) fn residuals(
-    timing: Valid<'_, Timing>,
+    timing: TimingView<'_>,
     grid: Grid,
     onsets: &[Onset],
     sensitivity: f32,
@@ -131,7 +131,7 @@ pub(crate) struct Metrics {
 /// the audio.
 #[must_use]
 pub(crate) fn metrics(
-    timing: Valid<'_, Timing>,
+    timing: TimingView<'_>,
     grid: Grid,
     residuals: &[Residual],
     (from, to): (Tick, Option<Tick>),
@@ -157,7 +157,7 @@ pub(crate) fn metrics(
 }
 
 /// How many lines of `grid` lie from `from` up to `to`.
-fn lines_between(timing: Valid<'_, Timing>, grid: Grid, from: Tick, to: Tick) -> usize {
+fn lines_between(timing: TimingView<'_>, grid: Grid, from: Tick, to: Tick) -> usize {
     let resolution = timing.ticks_per_beat();
     timing
         .measures_from(from)
@@ -215,7 +215,7 @@ pub(crate) enum Rounding {
     reason = "indices run over the vectors' own lengths"
 )]
 pub(crate) fn fit(
-    timing: Valid<'_, Timing>,
+    timing: TimingView<'_>,
     (pins, tail): (&[Pin], Bpm),
     range: RangeInclusive<usize>,
     residuals: &[Residual],
@@ -247,7 +247,7 @@ pub(crate) fn fit(
             )
             .min(i64::from(i32::MAX));
         let far = Tick::new(i32::try_from(far).ok()?);
-        let span = TimedSpan::between(timing, pin.tick, far)?;
+        let span = timing.span_parts(pin.tick, far)?;
         points.push((
             far,
             pin.seconds.seconds() + span.at_bpm(tail, ticks_per_beat),
@@ -273,8 +273,8 @@ pub(crate) fn fit(
             continue;
         }
         let (start, end) = (points[segment], points[segment.saturating_add(1)]);
-        let whole = TimedSpan::between(timing, start.0, end.0)?;
-        let part = TimedSpan::between(timing, start.0, residual.line)?;
+        let whole = timing.span_parts(start.0, end.0)?;
+        let part = timing.span_parts(start.0, residual.line)?;
         let share = part.fraction_of(whole)?;
         let mut terms = Vec::new();
         let mut known = residual.seconds - part.paused_seconds() + share * whole.paused_seconds();
@@ -310,7 +310,7 @@ pub(crate) fn fit(
     let tail = if with_tail {
         let (end_tick, end_seconds) = fitted.pop()?;
         let (last_tick, last_seconds) = *fitted.last()?;
-        let span = TimedSpan::between(timing, last_tick, end_tick)?;
+        let span = timing.span_parts(last_tick, end_tick)?;
         let active_seconds = end_seconds - last_seconds - span.paused_seconds();
         let tempo = 60.0 * span.timed_beats(ticks_per_beat) / active_seconds;
         Bpm::nearest(tempo).ok()?
@@ -408,7 +408,7 @@ fn least_squares(rows: &[(Vec<(usize, f64)>, f64)], current: &[f64]) -> Option<V
     reason = "indices run over the vectors' own lengths"
 )]
 fn to_half_bpm(
-    timing: Valid<'_, Timing>,
+    timing: TimingView<'_>,
     points: &[(Tick, f64)],
     free: &[usize],
     solved: &[f64],
@@ -419,7 +419,7 @@ fn to_half_bpm(
         if point != before.saturating_add(1) {
             continue;
         }
-        let span = TimedSpan::between(timing, points[before].0, points[point].0)?;
+        let span = timing.span_parts(points[before].0, points[point].0)?;
         let beats = span.timed_beats(timing.ticks_per_beat());
         let tempo =
             60.0 * beats / (seconds[at] - seconds[at.saturating_sub(1)] - span.paused_seconds());
@@ -485,7 +485,7 @@ impl Issue {
 
     /// The issue in words.
     #[must_use]
-    pub(crate) fn describe(&self, timing: Valid<'_, Timing>) -> String {
+    pub(crate) fn describe(&self, timing: TimingView<'_>) -> String {
         let at = |tick: Tick| charter_style::clock(timing.time_at(tick).seconds());
         match *self {
             Self::Bar {
@@ -511,7 +511,7 @@ impl Issue {
 /// `onsets` at least `sensitivity` strong, in the order they come in the song.
 #[must_use]
 pub(crate) fn issues(
-    timing: Valid<'_, Timing>,
+    timing: TimingView<'_>,
     pins: &[Pin],
     residuals: &[Residual],
     (onsets, sensitivity): (&[Onset], f32),
@@ -580,7 +580,7 @@ pub(crate) fn issues(
 
 #[cfg(test)]
 mod tests {
-    use charter_core::ValidDocument;
+    use charter_document::ValidDocument;
     use proptest::prelude::*;
     use serde_json::json;
 

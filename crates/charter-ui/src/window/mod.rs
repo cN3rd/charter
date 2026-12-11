@@ -15,10 +15,10 @@ use charter_audio::playback::{Loaded, OfFile};
 use charter_audio::{Peaks, Spectrum};
 
 #[cfg(test)]
-use charter_core::ResolvedTime;
+use charter_document::ResolvedTime;
+use charter_document::Tick;
 #[cfg(test)]
-use charter_core::RulesetPlugin;
-use charter_core::Tick;
+use charter_plugin::RulesetPlugin;
 use egui::Ui;
 
 use charter_editor::Song;
@@ -237,8 +237,8 @@ pub(crate) mod test_support {
 
     pub(crate) use std::error::Error;
 
-    pub(crate) use charter_core::{
-        Chart, LaneCount, LaneIndex, LaneSpan, NoteValue, Position, Tick, Valid, ValidDocument,
+    pub(crate) use charter_document::{
+        Chart, LaneCount, LaneIndex, LaneSpan, NoteValue, Position, Tick, ValidDocument,
     };
     pub(crate) use egui::accesskit::Role;
     pub(crate) use egui_kittest::Harness;
@@ -487,7 +487,10 @@ pub(crate) mod test_support {
             "sm"
         }
 
-        fn check(&self, _: &ValidDocument) -> Result<(), Box<dyn Error + Send + Sync>> {
+        fn check(
+            &self,
+            _: charter_document::DocumentView<'_>,
+        ) -> Result<(), Box<dyn Error + Send + Sync>> {
             Ok(())
         }
 
@@ -509,14 +512,18 @@ pub(crate) mod test_support {
             "sm"
         }
 
-        fn check(&self, document: &ValidDocument) -> Result<(), Box<dyn Error + Send + Sync>> {
+        fn check(
+            &self,
+            document: charter_document::DocumentView<'_>,
+        ) -> Result<(), Box<dyn Error + Send + Sync>> {
             let fourth = Some(LaneSpan::new(LaneIndex::new(3), LaneCount::ONE));
-            let on_fourth = |chart: Valid<'_, Chart>| {
+            let on_fourth = |chart: &Chart| {
                 chart
-                    .objects()
+                    .objects
+                    .iter()
                     .any(|object| object.position.lanes() == fourth)
             };
-            if document.charts().any(on_fourth) {
+            if document.charts.iter().any(on_fourth) {
                 return Err("a note on lane 4".into());
             }
             Ok(())
@@ -602,7 +609,9 @@ pub(crate) mod test_support {
                 object.tick == Tick::new(tick)
                     && matches!(object.position, Position::Lane { index, .. } if index == LaneIndex::new(lane))
             })
-            .map(|object| serde_json::json!({ "kind": object.kind.to_string(), "shape": object.shape }))
+            .map(|object| {
+                serde_json::json!({ "kind": object.kind.to_string(), "shape": object.shape })
+            })
     }
 
     pub(crate) fn tap() -> serde_json::Value {
@@ -674,9 +683,9 @@ pub(crate) mod test_support {
         harness.run();
     }
 
-    pub(crate) fn metadata(harness: &Harness<'_, Editor>) -> charter_core::Metadata {
+    pub(crate) fn metadata(harness: &Harness<'_, Editor>) -> charter_document::Metadata {
         let song = harness.state().song().unwrap();
-        song.document().document().metadata.clone()
+        song.document().metadata.clone()
     }
 
     pub(crate) fn picture(bytes: &[u8]) -> Picture {
@@ -704,7 +713,7 @@ pub(crate) mod test_support {
         let app = harness.state();
         let song = app.song().unwrap();
         let chart = song.chart().unwrap();
-        let timing = chart.timing();
+        let timing = song.timing();
         let lanes = chart.lanes.map_or(0, u16::from);
         let field = notefield::Field::new(
             area,
@@ -787,8 +796,7 @@ pub(crate) mod test_support {
     /// Whether `bytes` hold a song whose open chart has a tap on `lane` at `tick`.
     pub(crate) fn holds_tap(bytes: &[u8], tick: i32, lane: u16) -> bool {
         let song = ValidDocument::from_json(bytes).unwrap();
-        let chart = song.charts().next().unwrap();
-        chart.objects().any(|object| {
+        song.charts[0].objects.iter().any(|object| {
             object.tick == Tick::new(tick)
                 && object.position.lanes()
                     == Some(LaneSpan::new(LaneIndex::new(lane), LaneCount::ONE))
@@ -848,7 +856,7 @@ pub(crate) mod test_support {
         let app = harness.state();
         let song = app.song().unwrap();
         let chart = song.chart().unwrap();
-        let timing = chart.timing();
+        let timing = song.timing();
         let lanes = chart.lanes.map_or(0, u16::from);
         let flip = Flip {
             area,
@@ -900,7 +908,8 @@ pub(crate) mod test_support {
         let value = f64::from(bpm);
         let one = (value * 10.0).round() / 10.0;
         let shown = if (value - one).abs() < 1e-5 {
-            charter_core::Bpm::try_from(one).map_or_else(|_| bpm.to_string(), |bpm| bpm.to_string())
+            charter_document::Bpm::try_from(one)
+                .map_or_else(|_| bpm.to_string(), |bpm| bpm.to_string())
         } else {
             bpm.to_string()
         };
@@ -1063,7 +1072,7 @@ pub(crate) mod test_support {
         notefield::Field::new(
             area,
             lanes,
-            chart.timing().time_at(song.cursor()),
+            song.timing().time_at(song.cursor()),
             app.open.as_ref().unwrap().zoom,
             app.strip_visible(),
         )
@@ -1187,12 +1196,15 @@ pub(crate) mod test_support {
             "importer"
         }
 
-        fn check(&self, _: &ValidDocument) -> Result<(), Box<dyn Error + Send + Sync>> {
+        fn check(
+            &self,
+            _: charter_document::DocumentView<'_>,
+        ) -> Result<(), Box<dyn Error + Send + Sync>> {
             Ok(())
         }
 
-        fn timing_format(&self) -> Option<charter_core::TimingFormat> {
-            Some(charter_core::TimingFormat {
+        fn timing_format(&self) -> Option<charter_plugin::TimingFormat> {
+            Some(charter_plugin::TimingFormat {
                 name: "test timing",
                 extensions: &["tim"],
                 example: "0,120",
@@ -1203,14 +1215,14 @@ pub(crate) mod test_support {
             &self,
             text: &str,
             _: &ValidDocument,
-        ) -> Result<charter_core::ImportedTiming, Box<dyn Error + Send + Sync>> {
+        ) -> Result<charter_plugin::ImportedTiming, Box<dyn Error + Send + Sync>> {
             let (offset, bpm) = text.trim().split_once(',').ok_or("no comma")?;
             let timing = serde_json::from_value(serde_json::json!({
                 "anchors": [ { "tick": 0, "seconds": offset.parse::<f64>()? } ],
                 "tempo": bpm.parse::<f64>()?,
                 "events": []
             }))?;
-            Ok(charter_core::ImportedTiming {
+            Ok(charter_plugin::ImportedTiming {
                 timing,
                 left_out: vec!["kiai time".to_owned()],
             })
@@ -1230,12 +1242,15 @@ pub(crate) mod test_support {
             "context-importer"
         }
 
-        fn check(&self, _: &ValidDocument) -> Result<(), Box<dyn Error + Send + Sync>> {
+        fn check(
+            &self,
+            _: charter_document::DocumentView<'_>,
+        ) -> Result<(), Box<dyn Error + Send + Sync>> {
             Ok(())
         }
 
-        fn timing_format(&self) -> Option<charter_core::TimingFormat> {
-            Some(charter_core::TimingFormat {
+        fn timing_format(&self) -> Option<charter_plugin::TimingFormat> {
+            Some(charter_plugin::TimingFormat {
                 name: "context timing",
                 extensions: &["tim"],
                 example: "0,120",
@@ -1246,7 +1261,7 @@ pub(crate) mod test_support {
             &self,
             text: &str,
             into: &ValidDocument,
-        ) -> Result<charter_core::ImportedTiming, Box<dyn Error + Send + Sync>> {
+        ) -> Result<charter_plugin::ImportedTiming, Box<dyn Error + Send + Sync>> {
             let bpm = if into.document().ruleset.id.as_str() == "ttr" {
                 "208.1"
             } else {

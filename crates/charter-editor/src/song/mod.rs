@@ -8,12 +8,13 @@
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
-use charter_core::{
-    Anchor, Bpm, Chart, Error, Extensions, InvalidValue, Kind, LaneCount, LaneIndex, LaneOffset,
-    LaneSpan, Layer, LayerColour, LayerName, LayerView, Marker, MarkerKey, MarkerKind, Metadata,
-    Namespace, NoteValue, Object, Position, ResourcePath, RulesetPlugin, SettingScope, Shape, Tick,
-    TickOffset, Ticks, TicksPerBeat, Timing, TimingKind, Valid, ValidDocument,
+use charter_document::{
+    Anchor, Bpm, Chart, Error, Extensions, Kind, LaneCount, LaneIndex, LaneOffset, LaneSpan, Layer,
+    LayerColour, LayerName, LayerNameError, LayerView, Marker, MarkerKey, MarkerKind, Namespace,
+    NoteValue, Object, Position, ResourcePath, Shape, Tick, TickOffset, Ticks, TicksPerBeat,
+    Timing, TimingKind, TimingView, ValidDocument,
 };
+use charter_plugin::{RulesetPlugin, SettingScope};
 
 use crate::edit::{Edit, Op};
 
@@ -31,7 +32,13 @@ mod tempo;
     clippy::useless_attribute,
     reason = "history marks and timed spans stay in charter-editor's flat public API"
 )]
-pub use self::{history::HistoryMark, tempo::TimedSpan};
+pub use self::history::HistoryMark;
+#[expect(
+    clippy::pub_use,
+    clippy::useless_attribute,
+    reason = "timed spans stay re-exported in charter-editor's flat public API"
+)]
+pub use charter_document::TimedSpan;
 
 use history::History;
 
@@ -147,7 +154,7 @@ pub enum Refusal {
     OnLayer(LayerName),
     /// A layer name breaks the grammar of layer names.
     #[error("Invalid layer name: {0}")]
-    LayerName(InvalidValue),
+    LayerName(LayerNameError),
     /// Another layer of the chart already has this name.
     #[error("A layer named {0} already exists")]
     DuplicateLayerName(LayerName),
@@ -334,7 +341,7 @@ impl Rules {
         let Some(plugin) = plugins.iter().find(|plugin| plugin.id() == id.as_str()) else {
             return Self::ReadOnly(ReadOnly::NoPlugin(id.clone()));
         };
-        match plugin.check(document) {
+        match plugin.check(document.view()) {
             Ok(()) => Self::Checked(*plugin),
             Err(why) => Self::ReadOnly(ReadOnly::Refused {
                 plugin: id.clone(),
@@ -404,15 +411,16 @@ impl Song {
 
     /// The open chart, unless the song has none.
     #[must_use]
-    pub fn chart(&self) -> Option<Valid<'_, Chart>> {
-        self.document.charts().nth(self.chart)
+    pub fn chart(&self) -> Option<&Chart> {
+        self.document.charts.get(self.chart)
     }
 
     /// The timing the open chart resolves through, or the song's when there is no chart.
     #[must_use]
-    pub fn timing(&self) -> Valid<'_, Timing> {
-        self.chart()
-            .map_or_else(|| self.document.timing(), |chart| chart.timing())
+    pub fn timing(&self) -> TimingView<'_> {
+        self.document
+            .chart_timing(self.chart)
+            .unwrap_or_else(|| self.document.timing())
     }
 
     /// Opens another chart, keeping the cursor on its tick so the two compare at one spot.
@@ -429,6 +437,7 @@ impl Song {
 pub(crate) mod tests {
     use std::error::Error;
 
+    use charter_document::DocumentView;
     use serde_json::{Value, json};
 
     use super::*;
@@ -462,7 +471,7 @@ pub(crate) mod tests {
             "test"
         }
 
-        fn check(&self, _: &ValidDocument) -> Result<(), Box<dyn Error + Send + Sync>> {
+        fn check(&self, _: DocumentView<'_>) -> Result<(), Box<dyn Error + Send + Sync>> {
             Ok(())
         }
     }
@@ -480,14 +489,15 @@ pub(crate) mod tests {
             "test"
         }
 
-        fn check(&self, document: &ValidDocument) -> Result<(), Box<dyn Error + Send + Sync>> {
+        fn check(&self, document: DocumentView<'_>) -> Result<(), Box<dyn Error + Send + Sync>> {
             let last = Some(LaneSpan::new(LaneIndex::new(3), LaneCount::ONE));
-            let on_last = |chart: Valid<'_, Chart>| {
+            let on_last = |chart: &Chart| {
                 chart
-                    .objects()
+                    .objects
+                    .iter()
                     .any(|object| object.position.lanes() == last)
             };
-            if document.charts().any(on_last) {
+            if document.charts.iter().any(on_last) {
                 return Err("a note on lane 4".into());
             }
             Ok(())
@@ -507,13 +517,14 @@ pub(crate) mod tests {
             "test"
         }
 
-        fn check(&self, document: &ValidDocument) -> Result<(), Box<dyn Error + Send + Sync>> {
-            let held = |chart: Valid<'_, Chart>| {
+        fn check(&self, document: DocumentView<'_>) -> Result<(), Box<dyn Error + Send + Sync>> {
+            let held = |chart: &Chart| {
                 chart
-                    .objects()
+                    .objects
+                    .iter()
                     .any(|object| matches!(object.shape, Shape::Sustain { .. }))
             };
-            if document.charts().any(held) {
+            if document.charts.iter().any(held) {
                 return Err("a hold".into());
             }
             Ok(())
@@ -533,13 +544,8 @@ pub(crate) mod tests {
             "test"
         }
 
-        fn check(&self, document: &ValidDocument) -> Result<(), Box<dyn Error + Send + Sync>> {
-            if document
-                .document()
-                .charts
-                .iter()
-                .any(|chart| chart.layers.len() > 1)
-            {
+        fn check(&self, document: DocumentView<'_>) -> Result<(), Box<dyn Error + Send + Sync>> {
+            if document.charts.iter().any(|chart| chart.layers.len() > 1) {
                 Err("too many layers".into())
             } else {
                 Ok(())
@@ -560,7 +566,7 @@ pub(crate) mod tests {
             "sm"
         }
 
-        fn check(&self, _: &ValidDocument) -> Result<(), Box<dyn Error + Send + Sync>> {
+        fn check(&self, _: DocumentView<'_>) -> Result<(), Box<dyn Error + Send + Sync>> {
             Ok(())
         }
     }

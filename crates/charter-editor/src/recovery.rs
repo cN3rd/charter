@@ -3,7 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-use charter_core::{Document, Error, RulesetPlugin};
+use charter_document::{Document, Error};
+use charter_plugin::RulesetPlugin;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

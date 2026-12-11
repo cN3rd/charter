@@ -1,29 +1,55 @@
 use std::fmt;
 
+/// Why a floating-point number cannot be held as a six-place [`Decimal`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DecimalError {
+    /// The number is `NaN` or infinite.
+    #[error("decimal must be finite")]
+    NotFinite,
+    /// Magnitude exceeds `999_999_999.999999` (fifteen significant digits).
+    #[error("decimal is out of range (at most fifteen significant digits)")]
+    OutOfRange,
+    /// The number has more than six decimal places.
+    #[error("decimal has more than six decimal places")]
+    TooPrecise,
+}
+
 /// Most millionths a decimal holds: fifteen significant digits, few enough to survive a trip
 /// through a double.
-pub(crate) const MAX_MILLIONTHS: i64 = 999_999_999_999_999;
+const MAX_MILLIONTHS: i64 = 999_999_999_999_999;
 
 /// The whole millionths nearest `value`, halves away from zero, if there are at most fifteen
 /// significant digits of them.
-pub(crate) fn nearest_millionths(value: f64) -> Option<i64> {
-    let scaled = (value * 1e6).round();
-    if scaled.is_nan() || scaled.abs() > i64_to_f64(MAX_MILLIONTHS) {
-        return None;
+const fn nearest_millionths(value: f64) -> Result<i64, DecimalError> {
+    if !value.is_finite() {
+        return Err(DecimalError::NotFinite);
     }
-    Some(bounded_whole_to_i64(scaled))
+    let scaled = (value * 1e6).round();
+    if scaled.abs() > i64_to_f64(MAX_MILLIONTHS) {
+        return Err(DecimalError::OutOfRange);
+    }
+    Ok(bounded_whole_to_i64(scaled))
 }
 
 /// The whole millionths `value` holds, if it has at most six places and fifteen significant
 /// digits.
-pub(crate) fn to_millionths(value: f64) -> Option<i64> {
-    let millionths = nearest_millionths(value)?;
-    #[expect(clippy::float_cmp, reason = "exactness is the point")]
-    (from_millionths(millionths) == value).then_some(millionths)
+const fn to_millionths(value: f64) -> Result<i64, DecimalError> {
+    match nearest_millionths(value) {
+        Ok(millionths) =>
+        {
+            #[expect(clippy::float_cmp, reason = "exactness is the point")]
+            if from_millionths(millionths) == value {
+                Ok(millionths)
+            } else {
+                Err(DecimalError::TooPrecise)
+            }
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// The double nearest to `millionths` millionths.
-pub(crate) fn from_millionths(millionths: i64) -> f64 {
+const fn from_millionths(millionths: i64) -> f64 {
     let whole = i64_to_f64(millionths);
     whole / 1e6
 }
@@ -49,85 +75,36 @@ const fn bounded_whole_to_i64(value: f64) -> i64 {
 }
 
 /// Writes `millionths` as the shortest decimal text for it: no exponent, no trailing zeros.
-pub(crate) fn write_millionths(f: &mut fmt::Formatter<'_>, millionths: i64) -> fmt::Result {
+fn write_millionths(f: &mut fmt::Formatter<'_>, millionths: i64) -> fmt::Result {
     let sign = if millionths < 0 { "-" } else { "" };
     let magnitude = millionths.unsigned_abs();
-    let (whole, fraction) = (
+    let (whole, mut fraction) = (
         magnitude.div_euclid(1_000_000),
         magnitude.rem_euclid(1_000_000),
     );
     if fraction == 0 {
         return write!(f, "{sign}{whole}");
     }
-    let places = format!("{fraction:06}");
-    write!(f, "{sign}{whole}.{}", places.trim_end_matches('0'))
+    let mut places = 6_usize;
+    while fraction.is_multiple_of(10) {
+        fraction = fraction.div_euclid(10);
+        places = places.saturating_sub(1);
+    }
+    write!(f, "{sign}{whole}.{fraction:0places$}")
 }
 
-/// Defines a type holding a decimal's whole millionths, written as an ordinary JSON number.
-macro_rules! decimal {
-    ($(#[$meta:meta])* $name:ident, $expected:literal, |$m:ident| $accepts:expr) => {
-        $(#[$meta])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, ::serde::Deserialize)]
-        #[serde(try_from = "f64")]
-        pub struct $name(i64);
-
-        impl TryFrom<f64> for $name {
-            type Error = $crate::error::InvalidValue;
-
-            fn try_from(value: f64) -> Result<Self, Self::Error> {
-                $crate::number::to_millionths(value)
-                    .filter(|&$m| $accepts)
-                    .map(Self)
-                    .ok_or_else(|| $crate::error::InvalidValue::new($expected, value))
-            }
-        }
-
-        impl $name {
-            /// The value of six places nearest `value`, halves away from zero: for a sum or a
-            /// product, which a double seldom leaves on six places exactly.
-            ///
-            /// # Errors
-            ///
-            /// Returns why that value is not one of these, as [`TryFrom`] does.
-            pub fn nearest(value: f64) -> Result<Self, $crate::error::InvalidValue> {
-                $crate::number::nearest_millionths(value)
-                    .filter(|&$m| $accepts)
-                    .map(Self)
-                    .ok_or_else(|| $crate::error::InvalidValue::new($expected, value))
-            }
-        }
-
-        impl ::std::fmt::Display for $name {
-            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-                $crate::number::write_millionths(f, self.0)
-            }
-        }
-
-        impl From<$name> for f64 {
-            fn from(value: $name) -> Self {
-                $crate::number::from_millionths(value.0)
-            }
-        }
-
-        impl ::serde::Serialize for $name {
-            fn serialize<S: ::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                serializer.serialize_f64($crate::number::from_millionths(self.0))
-            }
-        }
-    };
-}
-
-pub(crate) use decimal;
-
-decimal!(
-    /// A number of at most six decimal places and fifteen significant digits, held as whole
-    /// millionths so it is exact.
-    Decimal,
-    "a decimal of at most six places and fifteen digits",
-    |_m| true
-);
+/// A number of at most six decimal places and fifteen significant digits, held as whole
+/// millionths so it is exact, and written as an ordinary JSON number.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(try_from = "f64", into = "f64")]
+pub struct Decimal(i64);
 
 impl Decimal {
+    /// Most millionths a decimal holds.
+    pub const MAX_MILLIONTHS: i64 = MAX_MILLIONTHS;
+
     /// The decimal of `millionths` whole millionths, if it is within range. For constants.
     #[must_use]
     pub const fn from_millionths(millionths: i64) -> Option<Self> {
@@ -137,14 +114,65 @@ impl Decimal {
             None
         }
     }
+
+    /// The whole millionths this decimal holds.
+    #[must_use]
+    pub const fn millionths(self) -> i64 {
+        self.0
+    }
+
+    /// `value` exactly, if it has at most six places and fifteen significant digits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DecimalError`] if `value` is not finite, out of range, or has more than six
+    /// decimal places.
+    pub const fn exact(value: f64) -> Result<Self, DecimalError> {
+        match to_millionths(value) {
+            Ok(millionths) => Ok(Self(millionths)),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The decimal nearest `value`, halves away from zero: for a sum or a product, which a
+    /// double seldom leaves on six places exactly.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DecimalError`] if `value` is not finite or rounds outside the fifteen-digit range.
+    pub const fn rounded(value: f64) -> Result<Self, DecimalError> {
+        match nearest_millionths(value) {
+            Ok(millionths) => Ok(Self(millionths)),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl TryFrom<f64> for Decimal {
+    type Error = DecimalError;
+
+    fn try_from(value: f64) -> Result<Self, DecimalError> {
+        Self::exact(value)
+    }
+}
+
+impl fmt::Display for Decimal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_millionths(f, self.0)
+    }
+}
+
+impl From<Decimal> for f64 {
+    fn from(value: Decimal) -> Self {
+        from_millionths(value.0)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::InvalidValue;
 
-    fn decimal(value: f64) -> Result<Decimal, InvalidValue> {
+    fn decimal(value: f64) -> Result<Decimal, DecimalError> {
         Decimal::try_from(value)
     }
 
@@ -164,9 +192,11 @@ mod tests {
 
     #[test]
     fn a_seventh_place_or_a_sixteenth_digit_is_refused() {
-        for bad in [0.123_456_7, 1e9, -1e9, f64::NAN, f64::INFINITY] {
-            decimal(bad).unwrap_err();
-        }
+        assert_eq!(decimal(0.123_456_7), Err(DecimalError::TooPrecise));
+        assert_eq!(decimal(1e9), Err(DecimalError::OutOfRange));
+        assert_eq!(decimal(-1e9), Err(DecimalError::OutOfRange));
+        assert_eq!(decimal(f64::NAN), Err(DecimalError::NotFinite));
+        assert_eq!(decimal(f64::INFINITY), Err(DecimalError::NotFinite));
     }
 
     #[test]
@@ -180,7 +210,7 @@ mod tests {
     fn every_count_of_millionths_reads_back_as_itself() {
         let spread = (-MAX_MILLIONTHS..=MAX_MILLIONTHS).step_by(9_999_999_991);
         for millionths in spread.chain(-100_000..=100_000) {
-            assert_eq!(to_millionths(from_millionths(millionths)), Some(millionths));
+            assert_eq!(to_millionths(from_millionths(millionths)), Ok(millionths));
         }
     }
 
@@ -191,6 +221,9 @@ mod tests {
             (120.5, "120.5"),
             (120.0, "120"),
             (0.000_001, "0.000001"),
+            (0.000_010, "0.00001"),
+            (0.001_020, "0.00102"),
+            (0.100_000, "0.1"),
             (-999_999_999.999_999, "-999999999.999999"),
         ] {
             assert_eq!(decimal(value).unwrap().to_string(), text);
@@ -207,28 +240,17 @@ mod tests {
 
     #[test]
     fn a_decimal_reads_back_as_the_number_it_holds() {
-        assert!((f64::from(crate::Bpm::try_from(150.5).unwrap()) - 150.5).abs() < f64::EPSILON);
         assert!((f64::from(decimal(-0.25).unwrap()) + 0.25).abs() < f64::EPSILON);
     }
 
     #[test]
-    fn every_decimal_takes_the_value_of_six_places_nearest_a_sum() {
+    fn a_decimal_takes_the_value_of_six_places_nearest_a_sum() {
         // 128.2 - 1.0 is 127.19999999999999 as a double.
-        assert_eq!(
-            crate::Bpm::nearest(128.2 - 1.0),
-            crate::Bpm::try_from(127.2)
-        );
-        assert_eq!(
-            crate::AudioTime::nearest(1.234_567_8),
-            crate::AudioTime::try_from(1.234_568)
-        );
-        assert_eq!(
-            crate::Origin::nearest(-0.000_000_4),
-            crate::Origin::try_from(0.0)
-        );
-        crate::Seconds::nearest(0.000_000_4).unwrap_err();
-        Decimal::nearest(1e9).unwrap_err();
-        Decimal::nearest(f64::NAN).unwrap_err();
+        assert_eq!(Decimal::rounded(128.2 - 1.0), Decimal::exact(127.2));
+        assert_eq!(Decimal::rounded(1.234_567_8), Decimal::exact(1.234_568));
+        assert_eq!(Decimal::rounded(-0.000_000_4), Decimal::exact(0.0));
+        assert_eq!(Decimal::rounded(1e9), Err(DecimalError::OutOfRange));
+        assert_eq!(Decimal::rounded(f64::NAN), Err(DecimalError::NotFinite));
     }
 
     #[test]
@@ -263,7 +285,7 @@ mod tests {
     }
 }
 
-/// Proofs for Kani, run with `cargo kani -p charter-core`. The round trip from millionths to a
+/// Proofs for Kani, run with `cargo kani -p charter-primitives`. The round trip from millionths to a
 /// double and back is tested instead: CBMC did not finish it in 15 minutes.
 #[cfg(kani)]
 mod proofs {
@@ -272,7 +294,7 @@ mod proofs {
     #[kani::proof]
     fn no_double_reads_as_a_count_out_of_range() {
         let value: f64 = kani::any();
-        if let Some(millionths) = to_millionths(value) {
+        if let Ok(millionths) = to_millionths(value) {
             assert!((-MAX_MILLIONTHS..=MAX_MILLIONTHS).contains(&millionths));
         }
     }

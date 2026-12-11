@@ -12,13 +12,16 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU16;
 
-use charter_core::{
-    Anchor, Bpm, Chart as CoreChart, CurrentFormat, Decimal, Document, Extensions, InvalidValue,
-    Key, Kind, LaneCount, LaneIndex, Layout, Location, Marker, Metadata, Name, Namespace, NewSong,
-    Object, Origin, Position, ResourcePath, Ruleset, RulesetPlugin, SampleId, Settings, Shape,
-    Stream, Tick, Ticks, TicksPerBeat, TimeSignature, Timing as CoreTiming,
-    TimingEvent as CoreEvent, TimingKind as CoreKind, ValidDocument,
+use charter_document::{
+    Anchor, Bpm, CurrentFormat, Decimal, DocumentView, Key, LaneCount, LaneIndex, Location,
+    Namespace, Origin, Position, ResourcePath, Ruleset, SampleId, Settings, ShapeSpan, Stream,
+    Tick, Ticks, TicksPerBeat, TimeSignature, ValidDocument,
 };
+use charter_document::{
+    Chart as CoreChart, Document, Extensions, Kind, Marker, Metadata, Object, Shape,
+    Timing as CoreTiming, TimingEvent as CoreEvent, TimingKind as CoreKind,
+};
+use charter_plugin::{Layout, NewSong, RulesetPlugin, Spelled, Vocabulary};
 use serde::{Deserialize, Serialize, de, de::IntoDeserializer};
 use serde_json::Value;
 
@@ -285,11 +288,16 @@ pub struct Note {
     pub keysound: Option<SampleId>,
 }
 
-/// Ruleset key for an inherited timing point's slider velocity.
-const SCROLL_SPEED: &str = "scroll_speed";
+charter_plugin::vocabulary! {
+    /// osu!mania's own words.
+    pub(crate) enum Word in ID {
+        /// An inherited timing point's slider velocity.
+        ScrollSpeed => "scroll_speed",
+    }
+}
 
 /// Quarter-note denominator for osu! meters.
-const FOUR: NonZeroU16 = NonZeroU16::MIN.saturating_add(3);
+const FOUR: NonZeroU16 = NonZeroU16::new(4).expect("four is nonzero");
 
 /// Written as the ruleset version.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -386,6 +394,11 @@ impl Song {
     }
 
     /// Validates and writes this song using only osu!mania data.
+    #[expect(
+        clippy::expect_used,
+        clippy::unwrap_in_result,
+        reason = "the built-in ruleset id is a valid namespace"
+    )]
     fn build(&self) -> Result<ValidDocument, Error> {
         let charts = self
             .charts
@@ -396,7 +409,7 @@ impl Song {
             format_version: CurrentFormat,
             ticks_per_beat: self.ticks_per_beat,
             ruleset: Ruleset {
-                id: Namespace::new(ID)?,
+                id: Namespace::new(ID).expect("built-in ruleset id is a valid namespace"),
                 version: VERSION.to_owned(),
             },
             settings: Settings::new(),
@@ -421,7 +434,7 @@ impl Timing {
                     denominator: FOUR,
                 }),
                 TimingKind::ScrollSpeed(ratio) => CoreKind::Other {
-                    name: Key::new(Namespace::new(ID)?, Name::new(SCROLL_SPEED)?),
+                    name: Word::ScrollSpeed.key(),
                     value: serde_json::to_value(ratio)?,
                 },
             };
@@ -547,21 +560,26 @@ pub enum Error {
         /// JSON conversion failure.
         source: serde_json::Error,
     },
-    /// Invalid format-level value.
-    #[error(transparent)]
-    Value(#[from] InvalidValue),
     /// JSON conversion failure.
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     /// Invalid chart document.
     #[error(transparent)]
-    Document(#[from] charter_core::Error),
+    Document(#[from] charter_document::Error),
 }
 
 impl TryFrom<&ValidDocument> for Song {
     type Error = Error;
 
     fn try_from(valid: &ValidDocument) -> Result<Self, Error> {
+        Self::try_from(valid.view())
+    }
+}
+
+impl TryFrom<DocumentView<'_>> for Song {
+    type Error = Error;
+
+    fn try_from(valid: DocumentView<'_>) -> Result<Self, Error> {
         let doc = valid.document();
         if doc.ruleset.id.as_str() != ID {
             return Err(Error::WrongRuleset(doc.ruleset.id.clone()));
@@ -572,7 +590,7 @@ impl TryFrom<&ValidDocument> for Song {
                 key: key.clone(),
             });
         }
-        reject_own_keys(&doc.metadata.ext, Location::MetadataExt)?;
+        reject_own_keys(doc.metadata.ext.iter(), Location::MetadataExt)?;
         let charts = doc
             .charts
             .iter()
@@ -616,7 +634,7 @@ impl RulesetPlugin for Plugin {
 
     fn check(
         &self,
-        document: &ValidDocument,
+        document: DocumentView<'_>,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Song::try_from(document)?;
         Ok(())
@@ -630,8 +648,8 @@ impl RulesetPlugin for Plugin {
         "Keys"
     }
 
-    fn timing_format(&self) -> Option<charter_core::TimingFormat> {
-        Some(charter_core::TimingFormat {
+    fn timing_format(&self) -> Option<charter_plugin::TimingFormat> {
+        Some(charter_plugin::TimingFormat {
             name: "osu! timing points",
             extensions: &["osu"],
             example: "[TimingPoints]\n895,288.3229,4,1,0,60,1,0",
@@ -642,7 +660,7 @@ impl RulesetPlugin for Plugin {
         &self,
         text: &str,
         into: &ValidDocument,
-    ) -> Result<charter_core::ImportedTiming, Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<charter_plugin::ImportedTiming, Box<dyn std::error::Error + Send + Sync>> {
         Ok(import::import(text, into)?)
     }
 
@@ -723,7 +741,7 @@ const NEW_SONG_KEYS: [Keys; 15] = [
 
 /// Reads beatmap `c`, checking its settings and supported key count.
 fn read_chart(chart: &CoreChart, c: usize) -> Result<Chart, Error> {
-    reject_own_keys(&chart.ext, Location::ChartExt(c))?;
+    reject_own_keys(chart.ext.iter(), Location::ChartExt(c))?;
     let keys = chart.lanes.and_then(Keys::of).ok_or(Error::Keys {
         at: Location::Chart(c),
         found: chart.lanes,
@@ -766,7 +784,7 @@ fn read_note(object: &Object, at: Location) -> Result<Note, Error> {
             what: "child objects",
         });
     }
-    reject_own_keys(&object.ext, at)?;
+    reject_own_keys(object.ext.iter(), at)?;
     let unsupported = || Error::UnsupportedObject { at };
     let Position::Lane { index, width } = object.position else {
         return Err(unsupported());
@@ -774,9 +792,9 @@ fn read_note(object: &Object, at: Location) -> Result<Note, Error> {
     if width != LaneCount::ONE {
         return Err(unsupported());
     }
-    let hold = match (&object.kind, &object.shape) {
-        (Kind::Tap, Shape::Instant) => None,
-        (Kind::Hold, &Shape::Sustain { duration }) => Some(duration),
+    let hold = match (&object.kind, object.shape.span()) {
+        (Kind::Tap, ShapeSpan::Instant) => None,
+        (Kind::Hold, ShapeSpan::Sustain(duration)) => Some(duration),
         _ => return Err(unsupported()),
     };
     Ok(Note {
@@ -792,32 +810,32 @@ fn read_timing(timing: &CoreTiming, stream: Stream) -> Result<Timing, Error> {
     let mut events = Vec::with_capacity(timing.events.len());
     for (index, event) in timing.events.iter().enumerate() {
         let at = Location::Event { stream, index };
-        reject_own_keys(&event.ext, at)?;
+        reject_own_keys(event.ext.iter(), at)?;
         let unsupported = |what| Error::Unsupported { at, what };
         let kind = match &event.kind {
-            CoreKind::TimeSignature(TimeSignature {
+            &CoreKind::TimeSignature(TimeSignature {
                 numerator,
                 denominator: FOUR,
-            }) => TimingKind::Meter(*numerator),
-            CoreKind::TimeSignature(..) => return Err(unsupported("meters outside quarter notes")),
+            }) => TimingKind::Meter(numerator),
+            CoreKind::TimeSignature(..) => {
+                return Err(unsupported("meters outside quarter notes"));
+            }
             CoreKind::Stop(_) => return Err(unsupported("stops")),
             CoreKind::Delay(_) => return Err(unsupported("delays")),
             CoreKind::Warp(_) => return Err(unsupported("warps")),
-            CoreKind::Other { name, value }
-                if name.is_owned_by(ID) && name.name().as_str() == SCROLL_SPEED =>
-            {
-                TimingKind::ScrollSpeed(
+            CoreKind::Other { name, value } => match Word::parse(name) {
+                Spelled::Known(Word::ScrollSpeed) => TimingKind::ScrollSpeed(
                     ScrollSpeed::deserialize(value)
                         .map_err(|source| Error::Malformed { at, source })?,
-                )
-            }
-            CoreKind::Other { name, .. } if name.is_owned_by(ID) => {
-                return Err(Error::UnknownKey {
-                    at,
-                    key: name.clone(),
-                });
-            }
-            CoreKind::Other { .. } => continue,
+                ),
+                Spelled::Unknown => {
+                    return Err(Error::UnknownKey {
+                        at,
+                        key: name.clone(),
+                    });
+                }
+                Spelled::Foreign => continue,
+            },
         };
         events.push(TimingEvent {
             tick: event.tick,
@@ -833,20 +851,18 @@ fn read_timing(timing: &CoreTiming, stream: Stream) -> Result<Timing, Error> {
 
 /// Fails on a key in this ruleset's namespace, which defines none; other plugins' keys are
 /// theirs to read.
-fn reject_own_keys(ext: &Extensions, at: Location) -> Result<(), Error> {
-    match ext.keys().find(|key| key.is_owned_by(ID)) {
-        Some(key) => Err(Error::UnknownKey {
-            at,
-            key: key.clone(),
-        }),
-        None => Ok(()),
-    }
+fn reject_own_keys<'a>(
+    properties: impl Iterator<Item = (&'a Key, &'a Value)>,
+    at: Location,
+) -> Result<(), Error> {
+    charter_plugin::first_owned(properties.map(|(key, _)| key), ID)
+        .map_or(Ok(()), |key| Err(Error::UnknownKey { at, key }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use charter_core::ValidDocument;
+    use charter_document::ValidDocument;
     use serde_json::{Value, json};
 
     /// A one-chart 7K document holding `objects`.
@@ -911,12 +927,12 @@ mod tests {
             |value: &Value| ValidDocument::from_json(&serde_json::to_vec(value).unwrap()).unwrap();
         assert_eq!(Plugin.id(), ID);
         let song = valid(&document(json!([tap(0, 3)])));
-        Plugin.check(&song).unwrap();
+        Plugin.check(song.view()).unwrap();
         let plane = json!([{ "tick": 0, "position": { "plane": { "x": 0.5, "y": 0.5 } },
                              "kind": "tap", "shape": "instant" }]);
         let not_a_song = valid(&document(plane));
         assert_eq!(
-            Plugin.check(&not_a_song).unwrap_err().to_string(),
+            Plugin.check(not_a_song.view()).unwrap_err().to_string(),
             Song::try_from(&not_a_song).unwrap_err().to_string()
         );
     }
@@ -1284,7 +1300,7 @@ mod tests {
             layout,
             charts: charts
                 .iter()
-                .map(|&name| charter_core::NewChart::named(name))
+                .map(|&name| charter_plugin::NewChart::named(name))
                 .collect(),
         }
     }
@@ -1309,7 +1325,7 @@ mod tests {
         let document = Plugin
             .new_song(&new_song(seven, &["Normal", "Hard"]))
             .unwrap();
-        Plugin.check(&document).unwrap();
+        Plugin.check(document.view()).unwrap();
         let song = Song::try_from(&document).unwrap();
         assert_eq!(song.charts().len(), 2);
         assert!(
@@ -1375,7 +1391,7 @@ mod tests {
         twenty["charts"][0]["objects"][0]["position"]["lane"]["index"] = json!(20);
         assert!(matches!(
             ValidDocument::from_json(&serde_json::to_vec(&twenty).unwrap()),
-            Err(charter_core::Error::Invalid(_))
+            Err(charter_document::Error::Invalid(_))
         ));
     }
 
@@ -1421,7 +1437,7 @@ mod tests {
         invalid["charts"][0]["objects"][0]["shape"]["sustain"]["duration"] = json!(2);
         assert!(matches!(
             ValidDocument::from_json(&serde_json::to_vec(&invalid).unwrap()),
-            Err(charter_core::Error::Invalid(_))
+            Err(charter_document::Error::Invalid(_))
         ));
     }
 }

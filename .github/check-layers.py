@@ -12,20 +12,24 @@ import sys
 
 def violations(metadata):
     allowed = {
-        "charter-core": set(),
-        "charter-editor": {"charter-core"},
+        "charter-primitives": set(),
+        "charter-document": {"charter-primitives"},
+        "charter-plugin": {"charter-document"},
+        "charter-editor": {"charter-document", "charter-plugin"},
         "charter-audio": {"symphonia-wrap"},
-        "charter-autotiming": {"charter-core", "charter-audio"},
+        "charter-autotiming": {"charter-document", "charter-audio"},
         "charter-beatthis-burn": {"charter-audio"},
         "charter-mapperatorinator-burn": {"charter-audio"},
-        "charter-session": {"charter-core", "charter-editor", "charter-audio"},
-        "charter-style": {"charter-core"},
+        "charter-session": {
+            "charter-document", "charter-plugin", "charter-editor", "charter-audio",
+        },
+        "charter-style": {"charter-document"},
         "charter-timing": {
-            "charter-core", "charter-editor", "charter-audio",
+            "charter-document", "charter-editor", "charter-audio",
             "charter-session", "charter-style",
         },
         "charter-ui": {
-            "charter-core", "charter-editor", "charter-audio",
+            "charter-document", "charter-plugin", "charter-editor", "charter-audio",
             "charter-session", "charter-style", "charter-timing",
         },
         "symphonia-wrap": set(),
@@ -41,7 +45,7 @@ def violations(metadata):
         name = package["name"]
         folder = Path(package["manifest_path"]).relative_to(root).parts[0]
         if folder == "plugins":
-            workspace_dependencies = {"charter-core"}
+            workspace_dependencies = {"charter-document", "charter-plugin"}
         elif name == "charter-app":
             workspace_dependencies = names
         elif name in allowed:
@@ -91,36 +95,64 @@ def selftest():
             "packages": packages,
         }
 
-    core = package("charter-core", "crates/charter-core")
+    primitives = package("charter-primitives", "crates/charter-primitives")
+    document = package(
+        "charter-document", "crates/charter-document",
+        [dependency("charter-primitives")],
+    )
+    contract = package(
+        "charter-plugin", "crates/charter-plugin",
+        [dependency("charter-document")],
+    )
+    assert violations(metadata(primitives, document, contract)) == []
+    primitives["dependencies"].append(dependency("charter-document"))
+    assert violations(metadata(primitives, document, contract)) == [
+        "charter-primitives -> charter-document: forbidden workspace dependency"
+    ]
+    primitives["dependencies"].clear()
+    document["dependencies"].append(dependency("charter-plugin"))
+    assert violations(metadata(primitives, document, contract)) == [
+        "charter-document -> charter-plugin: forbidden workspace dependency"
+    ]
+    document["dependencies"].pop()
     plugin = package(
         "charter-stepmania",
         "plugins/stepmania",
-        [dependency("charter-core")],
+        [dependency("charter-document"), dependency("charter-plugin")],
     )
+    assert violations(metadata(primitives, document, contract, plugin)) == []
     editor = package(
         "charter-editor",
         "crates/charter-editor",
-        [dependency("charter-core"), dependency("charter-stepmania", "dev")],
+        [
+            dependency("charter-document"), dependency("charter-plugin"),
+            dependency("charter-stepmania", "dev"),
+        ],
     )
-    assert violations(metadata(core, plugin, editor)) == []
+    assert violations(metadata(document, contract, plugin, editor)) == []
+    contract["dependencies"].append(dependency("charter-editor"))
+    assert violations(metadata(document, contract, plugin, editor)) == [
+        "charter-plugin -> charter-editor: forbidden workspace dependency"
+    ]
+    contract["dependencies"].pop()
 
     editor["dependencies"].append(dependency("charter-stepmania", rename="game"))
-    assert violations(metadata(core, plugin, editor)) == [
+    assert violations(metadata(document, contract, plugin, editor)) == [
         "charter-editor -> charter-stepmania: forbidden workspace dependency"
     ]
     editor["dependencies"].pop()
     editor["dependencies"].append(dependency("egui", optional=True))
-    assert violations(metadata(core, editor)) == [
+    assert violations(metadata(document, contract, editor)) == [
         "charter-editor -> egui: drawing belongs in style, timing, UI or app"
     ]
     editor["dependencies"][-1] = dependency(
         "burn", "build", target='cfg(target_os = "windows")'
     )
-    assert violations(metadata(core, editor)) == [
+    assert violations(metadata(document, contract, editor)) == [
         "charter-editor -> burn: inference dependencies belong in model crates"
     ]
     plugin["dependencies"].append(dependency("charter-editor"))
-    assert violations(metadata(core, plugin, editor)) == [
+    assert violations(metadata(document, contract, plugin, editor)) == [
         "charter-stepmania -> charter-editor: forbidden workspace dependency",
         "charter-editor -> burn: inference dependencies belong in model crates",
     ]
@@ -134,7 +166,7 @@ def selftest():
         "crates/charter-beatthis-burn",
         [dependency("burn")],
     )
-    assert violations(metadata(core, app, model)) == []
+    assert violations(metadata(document, contract, app, model)) == []
     assert violations(metadata(package("new-crate", "crates/new-crate"))) == [
         "new-crate: classify this workspace member in check-layers.py"
     ]

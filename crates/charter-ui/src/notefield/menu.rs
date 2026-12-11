@@ -27,8 +27,7 @@ pub(super) fn menu(
         && let Some(pos) = ui.input(|input| input.pointer.latest_pos().map(|at| flip.back(at)))
     {
         let tick = snap_line(song, field.view, pos);
-        if let Some(chart) = song.chart()
-            && let Some(note) = hit_on_layers(song, field, chart.timing(), pos, visible)
+        if let Some(note) = hit_on_layers(song, field, song.timing(), pos, visible)
             && !song.selection().any(|selected| selected == note)
         {
             actions.push(Action::Select(Some(note), Selecting::Replace));
@@ -82,9 +81,10 @@ pub(super) fn menu_items(
                 for (index, row) in song.layers().iter().enumerate() {
                     let already_there = song.chart().is_some_and(|chart| {
                         chart
-                            .objects()
+                            .objects
+                            .iter()
                             .filter(|object| song.is_selected(object))
-                            .all(|object| chart.layer_index(&object) == Some(index))
+                            .all(|object| chart.layer_index(object) == Some(index))
                     });
                     if !already_there && ui.button(&row.name).clicked() {
                         actions.push(Action::MoveSelectionToLayer(LayerIndex::new(index)));
@@ -141,7 +141,7 @@ pub(super) fn menu_items(
     );
     let changes = song
         .plugin()
-        .map(charter_core::RulesetPlugin::note_changes)
+        .map(charter_plugin::RulesetPlugin::note_changes)
         .unwrap_or_default();
     if !changes.is_empty() {
         ui.add_enabled_ui(chosen, |ui| {
@@ -149,7 +149,7 @@ pub(super) fn menu_items(
                 for (nth, change) in changes.into_iter().enumerate() {
                     let button = ui.button(&change.name).on_hover_text(&change.about);
                     if button.clicked() {
-                        actions.push(Action::ChangeNotes(charter_core::ChangeIndex::new(nth)));
+                        actions.push(Action::ChangeNotes(charter_plugin::ChangeIndex::new(nth)));
                     }
                 }
             });

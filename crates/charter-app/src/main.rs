@@ -21,7 +21,7 @@ mod stretch;
 #[cfg(test)]
 mod test_support;
 
-use charter_core::RulesetPlugin;
+use charter_plugin::RulesetPlugin;
 use charter_session::{Picture, Settings};
 use charter_ui::Window;
 
@@ -260,9 +260,9 @@ mod tests {
     use std::num::NonZeroU32;
     use std::sync::{Arc, Mutex, mpsc};
 
-    use charter_core::{
-        Extensions, FileName, Metadata, NewChart, NewSong, ResourcePath, SongResource,
-    };
+    use charter_document::{Extensions, Metadata};
+    use charter_document::{FileName, ResourcePath};
+    use charter_plugin::{NewChart, NewSong, SongResource};
 
     use super::*;
     use crate::disk::Disk;
@@ -1199,13 +1199,13 @@ mod tests {
 
         fn check(
             &self,
-            _: &charter_core::ValidDocument,
+            _: charter_document::DocumentView<'_>,
         ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             Ok(())
         }
 
-        fn song_formats(&self) -> Vec<charter_core::SongFormat> {
-            vec![charter_core::SongFormat {
+        fn song_formats(&self) -> Vec<charter_plugin::SongFormat> {
+            vec![charter_plugin::SongFormat {
                 name: "track".to_owned(),
                 extensions: vec!["ttr2_track".to_owned()],
                 companions: vec![
@@ -1220,7 +1220,8 @@ mod tests {
             _: usize,
             bytes: &[u8],
             companions: &std::collections::BTreeMap<FileName, Vec<u8>>,
-        ) -> Result<charter_core::ImportedSong, Box<dyn std::error::Error + Send + Sync>> {
+        ) -> Result<charter_plugin::ImportedSong, Box<dyn std::error::Error + Send + Sync>>
+        {
             let found: Vec<String> = companions
                 .iter()
                 .map(|(name, beside)| format!("{name} {}", String::from_utf8_lossy(beside)))

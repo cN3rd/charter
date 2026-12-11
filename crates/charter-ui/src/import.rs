@@ -2,8 +2,9 @@
 //! `[TimingPoints]`, shown for what it holds before it takes the place of the song's. Any ruleset
 //! plugin can read a format; the window offers each one that does.
 
-use charter_core::{ImportedTiming, RulesetPlugin, TimingFormat, TimingKind};
+use charter_document::TimingKind;
 use charter_editor::Song;
+use charter_plugin::{ImportedTiming, RulesetPlugin, TimingFormat};
 use egui::{RichText, Ui};
 
 use crate::style::{self, icon};
@@ -277,7 +278,7 @@ mod tests {
 
         fn check(
             &self,
-            _: &charter_core::ValidDocument,
+            _: charter_document::DocumentView<'_>,
         ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             Ok(())
         }
@@ -293,25 +294,25 @@ mod tests {
         fn import_timing(
             &self,
             text: &str,
-            into: &charter_core::ValidDocument,
+            into: &charter_document::ValidDocument,
         ) -> Result<ImportedTiming, Box<dyn std::error::Error + Send + Sync>> {
             if text != "good" && text != "three" {
                 return Err("bad timing".into());
             }
-            let mut timing = into.document().timing.clone();
+            let mut timing = into.timing.clone();
             if text == "three" {
-                timing.anchors.push(charter_core::Anchor {
-                    tick: charter_core::Tick::new(100_000),
-                    seconds: charter_core::Origin::try_from(50.0)?,
+                timing.anchors.push(charter_document::Anchor {
+                    tick: charter_document::Tick::new(100_000),
+                    seconds: charter_document::Origin::try_from(50.0)?,
                 });
             }
-            timing.events.push(charter_core::TimingEvent {
-                tick: charter_core::Tick::new(0),
+            timing.events.push(charter_document::TimingEvent {
+                tick: charter_document::Tick::new(0),
                 kind: TimingKind::Other {
                     name: "test.scroll".parse()?,
                     value: serde_json::json!(1.5),
                 },
-                ext: std::collections::BTreeMap::new(),
+                ext: std::collections::BTreeMap::new().into(),
             });
             Ok(ImportedTiming {
                 timing,
@@ -334,7 +335,7 @@ mod tests {
 
         fn check(
             &self,
-            _: &charter_core::ValidDocument,
+            _: charter_document::DocumentView<'_>,
         ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             Ok(())
         }
@@ -354,7 +355,7 @@ mod tests {
 
         fn check(
             &self,
-            _: &charter_core::ValidDocument,
+            _: charter_document::DocumentView<'_>,
         ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             Ok(())
         }

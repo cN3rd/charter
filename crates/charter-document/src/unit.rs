@@ -5,13 +5,112 @@ use std::num::{NonZeroU16, NonZeroU32};
 
 use serde::{Deserialize, Serialize};
 
-use crate::number::{decimal, from_millionths};
+use crate::{Decimal, DecimalError};
+
+/// Why a floating-point number cannot form a constrained decimal unit (`Bpm`, `Seconds`, or
+/// `AudioTime`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum UnitError {
+    /// The number is not a valid six-place decimal.
+    #[error(transparent)]
+    Decimal(#[from] DecimalError),
+    /// The unit requires a value strictly above zero.
+    #[error("value must be above 0")]
+    NotPositive,
+    /// The unit requires a value of at least zero.
+    #[error("value must be at least 0")]
+    Negative,
+}
+
+/// Defines a [`Decimal`] unit newtype, optionally restricted to whole millionths admitted by
+/// `$accepts`, written as an ordinary JSON number.
+macro_rules! decimal {
+    (@common $(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(try_from = "f64", into = "f64")]
+        pub struct $name(Decimal);
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.fmt(f)
+            }
+        }
+
+        impl From<$name> for f64 {
+            fn from(value: $name) -> Self {
+                f64::from(value.0)
+            }
+        }
+    };
+    ($(#[$meta:meta])* $name:ident) => {
+        decimal!(@common $(#[$meta])* $name);
+
+        impl $name {
+            /// The value of six places nearest `value`, halves away from zero: for a sum or a
+            /// product, which a double seldom leaves on six places exactly.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`DecimalError`] if `value` is not finite or rounds out of range.
+            pub const fn nearest(value: f64) -> Result<Self, DecimalError> {
+                match Decimal::rounded(value) {
+                    Ok(decimal) => Ok(Self(decimal)),
+                    Err(error) => Err(error),
+                }
+            }
+        }
+
+        impl TryFrom<f64> for $name {
+            type Error = DecimalError;
+
+            fn try_from(value: f64) -> Result<Self, Self::Error> {
+                Decimal::exact(value).map(Self)
+            }
+        }
+    };
+    ($(#[$meta:meta])* $name:ident, |$m:ident| $accepts:expr => $rejected:expr) => {
+        decimal!(@common $(#[$meta])* $name);
+
+        impl $name {
+            /// `decimal` as one of these, if the range check admits it.
+            fn admitted(decimal: Result<Decimal, DecimalError>) -> Result<Self, UnitError> {
+                let decimal = decimal?;
+                let $m = decimal.millionths();
+                if $accepts {
+                    Ok(Self(decimal))
+                } else {
+                    Err($rejected)
+                }
+            }
+
+            /// The value of six places nearest `value`, halves away from zero: for a sum or a
+            /// product, which a double seldom leaves on six places exactly.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`UnitError`] if `value` is not a valid decimal or falls outside this
+            /// unit's sign constraint.
+            pub fn nearest(value: f64) -> Result<Self, UnitError> {
+                Self::admitted(Decimal::rounded(value))
+            }
+        }
+
+        impl TryFrom<f64> for $name {
+            type Error = UnitError;
+
+            fn try_from(value: f64) -> Result<Self, Self::Error> {
+                Self::admitted(Decimal::exact(value))
+            }
+        }
+    };
+}
 
 decimal!(
     /// Tempo, in quarter notes per minute: a decimal above 0.
     ///
     /// ```
-    /// # use charter_core::{Bpm, Timing};
+    /// # use charter_document::{Bpm, Timing};
     /// let tempo = Bpm::try_from(120.0).unwrap();
     /// # let anchors = Vec::new();
     /// # let events = Vec::new();
@@ -21,26 +120,24 @@ decimal!(
     /// A tempo is not a pause, though both are positive:
     ///
     /// ```compile_fail
-    /// # use charter_core::{Bpm, TimingKind};
+    /// # use charter_document::{Bpm, TimingKind};
     /// let tempo = Bpm::try_from(120.0).unwrap();
     /// let _ = TimingKind::Stop(tempo);
     /// ```
-    Bpm,
-    "a tempo above 0 of at most six places",
-    |m| m > 0
+    Bpm, |m| m > 0 => UnitError::NotPositive
 );
 
 impl Bpm {
     /// Seconds that `ticks` last at this tempo and `resolution`.
     pub(crate) fn seconds(self, ticks: Ticks, resolution: TicksPerBeat) -> f64 {
-        f64::from(ticks.0.get()) * 60.0 / (from_millionths(self.0) * f64::from(resolution.0.get()))
+        f64::from(ticks.0.get()) * 60.0 / (f64::from(self.0) * f64::from(resolution.0.get()))
     }
 }
 
 /// Duration of one quarter-note beat in seconds, finite and above zero.
 ///
 /// ```
-/// # use charter_core::BeatLength;
+/// # use charter_document::BeatLength;
 /// let beat: BeatLength = BeatLength::from_bpm(120.0).unwrap();
 /// assert_eq!(beat.seconds(), 0.5);
 /// ```
@@ -48,7 +145,7 @@ impl Bpm {
 /// A signed shift is not a beat length:
 ///
 /// ```compile_fail
-/// # use charter_core::{BeatLength, TimeShift};
+/// # use charter_document::{BeatLength, TimeShift};
 /// let beat: BeatLength = TimeShift::from_seconds(0.5).unwrap();
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
@@ -96,7 +193,7 @@ decimal!(
     /// A length of time in seconds: a decimal above 0.
     ///
     /// ```
-    /// # use charter_core::{Seconds, TimingKind};
+    /// # use charter_document::{Seconds, TimingKind};
     /// let pause = Seconds::try_from(0.5).unwrap();
     /// let _ = TimingKind::Stop(pause);
     /// ```
@@ -104,44 +201,38 @@ decimal!(
     /// A pause is not a tempo:
     ///
     /// ```compile_fail
-    /// # use charter_core::{Seconds, Timing};
+    /// # use charter_document::{Seconds, Timing};
     /// let pause = Seconds::try_from(0.5).unwrap();
     /// # let anchors = Vec::new();
     /// # let events = Vec::new();
     /// let _ = Timing { anchors, tempo: pause, events };
     /// ```
-    Seconds,
-    "a length of time above 0 of at most six places",
-    |m| m > 0
+    Seconds, |m| m > 0 => UnitError::NotPositive
 );
 
 impl Seconds {
     /// Positive duration as floating-point seconds for timing calculations.
     pub(crate) fn seconds(self) -> f64 {
-        from_millionths(self.0)
+        f64::from(self.0)
     }
 }
 
 decimal!(
     /// A point in the audio file, in seconds from its start: a decimal of at least 0.
-    AudioTime,
-    "a time of at least 0 with at most six places",
-    |m| m >= 0
+    AudioTime, |m| m >= 0 => UnitError::Negative
 );
 
 decimal!(
     /// The audio time of tick 0, in seconds from the start of the audio file. Negative when the
     /// chart starts before the audio does.
-    Origin,
-    "a time of at most six places",
-    |_m| true
+    Origin
 );
 
 /// An audio time in seconds, resolved from a timing map rather than stored, so a float, and a
 /// finite one. Negative before the audio starts. Two moments are a [`TimeShift`] apart:
 ///
 /// ```
-/// # use charter_core::{ResolvedTime, TimeShift};
+/// # use charter_document::{ResolvedTime, TimeShift};
 /// let beat = ResolvedTime::from_seconds(1.5).unwrap();
 /// let later = beat + TimeShift::from_seconds(0.25).unwrap();
 /// assert_eq!(later - beat, TimeShift::from_seconds(0.25).unwrap());
@@ -150,7 +241,7 @@ decimal!(
 /// Two moments do not add up to one:
 ///
 /// ```compile_fail
-/// # use charter_core::{ResolvedTime, TimeShift};
+/// # use charter_document::{ResolvedTime, TimeShift};
 /// let beat = ResolvedTime::from_seconds(1.5).unwrap();
 /// let later = beat + ResolvedTime::from_seconds(0.25).unwrap();
 /// ```
@@ -158,6 +249,9 @@ decimal!(
 pub struct ResolvedTime(f64);
 
 impl ResolvedTime {
+    /// Start of the audio file (`0.0` seconds).
+    pub const ZERO: Self = Self(0.0);
+
     /// A computed audio time in seconds, possibly before the audio starts.
     pub(crate) const fn new(seconds: f64) -> Self {
         Self(seconds)
@@ -174,12 +268,18 @@ impl ResolvedTime {
     pub const fn seconds(self) -> f64 {
         self.0
     }
+
+    /// The later of two audio times.
+    #[must_use]
+    pub const fn max(self, other: Self) -> Self {
+        Self(self.0.max(other.0))
+    }
 }
 
 /// How far one audio time is from another, in seconds, later when positive.
 ///
 /// ```
-/// # use charter_core::{ResolvedTime, TimeShift};
+/// # use charter_document::{ResolvedTime, TimeShift};
 /// let nudge = TimeShift::from_seconds(-0.001).unwrap();
 /// let _ = ResolvedTime::from_seconds(2.0).unwrap() + nudge;
 /// ```
@@ -187,7 +287,7 @@ impl ResolvedTime {
 /// A moment is not a shift:
 ///
 /// ```compile_fail
-/// # use charter_core::{ResolvedTime, TimeShift};
+/// # use charter_document::{ResolvedTime, TimeShift};
 /// let nudge = ResolvedTime::from_seconds(-0.001).unwrap();
 /// let _ = ResolvedTime::from_seconds(2.0).unwrap() + nudge;
 /// ```
@@ -234,13 +334,13 @@ impl std::ops::Sub<TimeShift> for ResolvedTime {
 
 impl From<Origin> for ResolvedTime {
     fn from(origin: Origin) -> Self {
-        Self(from_millionths(origin.0))
+        Self(f64::from(origin.0))
     }
 }
 
 impl From<AudioTime> for ResolvedTime {
     fn from(time: AudioTime) -> Self {
-        Self(from_millionths(time.0))
+        Self(f64::from(time.0))
     }
 }
 
@@ -255,7 +355,7 @@ impl std::ops::Add<Seconds> for ResolvedTime {
 /// A length in ticks, never zero.
 ///
 /// ```
-/// # use charter_core::{Shape, Ticks};
+/// # use charter_document::{Shape, Ticks};
 /// let span = Ticks::new(480).unwrap();
 /// let _ = Shape::Sustain { duration: span };
 /// ```
@@ -264,7 +364,7 @@ impl std::ops::Add<Seconds> for ResolvedTime {
 ///
 /// ```compile_fail
 /// # use std::num::NonZeroU32;
-/// # use charter_core::{Shape, Ticks};
+/// # use charter_document::{Shape, Ticks};
 /// let span = NonZeroU32::new(480).unwrap();
 /// let _ = Shape::Sustain { duration: span };
 /// ```
@@ -276,7 +376,7 @@ pub struct Ticks(NonZeroU32);
 /// nothing past the last one, which a valid document never reaches.
 ///
 /// ```
-/// # use charter_core::{Shape, Tick, Ticks};
+/// # use charter_document::{Shape, Tick, Ticks};
 /// let start = Tick::new(-480);
 /// let span = Ticks::new(960).unwrap();
 /// assert_eq!(Shape::Sustain { duration: span }.end(start), Some(Tick::new(480)));
@@ -285,7 +385,7 @@ pub struct Ticks(NonZeroU32);
 /// A position and a length cannot trade places:
 ///
 /// ```compile_fail
-/// # use charter_core::{Shape, Tick, Ticks};
+/// # use charter_document::{Shape, Tick, Ticks};
 /// let start = Tick::new(-480);
 /// let span = Ticks::new(960).unwrap();
 /// assert_eq!(Shape::Sustain { duration: start }.end(span), Some(Tick::new(480)));
@@ -297,7 +397,7 @@ pub struct Tick(i32);
 /// A signed distance in ticks, positive toward later ticks.
 ///
 /// ```
-/// # use charter_core::{Tick, TickOffset};
+/// # use charter_document::{Tick, TickOffset};
 /// let by = Tick::new(-480).offset_to(Tick::new(480));
 /// assert_eq!(Tick::new(-480).checked_offset(by), Some(Tick::new(480)));
 /// ```
@@ -305,7 +405,7 @@ pub struct Tick(i32);
 /// A lane offset cannot move a tick:
 ///
 /// ```compile_fail
-/// # use charter_core::{LaneOffset, Tick};
+/// # use charter_document::{LaneOffset, Tick};
 /// let _ = Tick::new(0).checked_offset(LaneOffset::new(1));
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -314,7 +414,7 @@ pub struct TickOffset(i64);
 /// A lane, counting from 0.
 ///
 /// ```
-/// # use charter_core::{LaneCount, LaneIndex, Position};
+/// # use charter_document::{LaneCount, LaneIndex, Position};
 /// let lane = LaneIndex::new(2);
 /// let _ = Position::Lane { index: lane, width: LaneCount::ONE };
 /// ```
@@ -322,7 +422,7 @@ pub struct TickOffset(i64);
 /// An index is not a width:
 ///
 /// ```compile_fail
-/// # use charter_core::{LaneCount, LaneIndex, Position};
+/// # use charter_document::{LaneCount, LaneIndex, Position};
 /// let lane = LaneIndex::new(2);
 /// let _ = Position::Lane { index: lane, width: lane };
 /// ```
@@ -333,14 +433,14 @@ pub struct LaneIndex(u16);
 /// A signed distance across lanes, positive toward the right.
 ///
 /// ```
-/// # use charter_core::{LaneIndex, LaneOffset};
+/// # use charter_document::{LaneIndex, LaneOffset};
 /// assert_eq!(LaneIndex::new(2).checked_offset(LaneOffset::new(-1)), Some(LaneIndex::new(1)));
 /// ```
 ///
 /// A tick offset cannot move a lane:
 ///
 /// ```compile_fail
-/// # use charter_core::{LaneIndex, TickOffset};
+/// # use charter_document::{LaneIndex, TickOffset};
 /// let _ = LaneIndex::new(2).checked_offset(TickOffset::new(-1));
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -349,7 +449,7 @@ pub struct LaneOffset(i32);
 /// A number of lanes, never zero.
 ///
 /// ```
-/// # use charter_core::{LaneCount, LaneIndex, Position};
+/// # use charter_document::{LaneCount, LaneIndex, Position};
 /// let both = LaneCount::new(2).unwrap();
 /// let _ = Position::Lane { index: LaneIndex::new(1), width: both };
 /// ```
@@ -357,7 +457,7 @@ pub struct LaneOffset(i32);
 /// A count is not an index:
 ///
 /// ```compile_fail
-/// # use charter_core::{LaneCount, LaneIndex, Position};
+/// # use charter_document::{LaneCount, LaneIndex, Position};
 /// let both = LaneCount::new(2).unwrap();
 /// let _ = Position::Lane { index: both, width: both };
 /// ```
@@ -465,7 +565,7 @@ impl LaneSpan {
 /// Divisions of a whole note: 4 is a quarter, 12 an eighth-note triplet, 16 a sixteenth.
 ///
 /// ```
-/// # use charter_core::{NoteValue, Ticks, TicksPerBeat};
+/// # use charter_document::{NoteValue, Ticks, TicksPerBeat};
 /// let sixteenth = NoteValue::new(16).unwrap();
 /// assert_eq!(TicksPerBeat::new(960).unwrap().note_length(sixteenth), Ticks::new(240));
 /// ```
@@ -473,7 +573,7 @@ impl LaneSpan {
 /// A meter's beat count is not a note value:
 ///
 /// ```compile_fail
-/// # use charter_core::{TicksPerBeat, TimeSignature};
+/// # use charter_document::{TicksPerBeat, TimeSignature};
 /// let beats = TimeSignature::default().numerator;
 /// let _ = TicksPerBeat::new(960).unwrap().note_length(beats);
 /// ```
@@ -483,7 +583,7 @@ pub struct NoteValue(NonZeroU16);
 
 impl NoteValue {
     /// A quarter note, one of four divisions of a whole note.
-    pub const QUARTER: Self = Self(NonZeroU16::MIN.saturating_add(3));
+    pub const QUARTER: Self = Self(NonZeroU16::new(4).expect("four is nonzero"));
 
     /// `divisions` of a whole note, if it is not zero.
     #[must_use]
@@ -522,7 +622,7 @@ impl NoteValue {
 ///
 /// ```
 /// # use std::num::NonZeroU16;
-/// # use charter_core::{LaneCount, TicksPerBeat, TimeSignature};
+/// # use charter_document::{LaneCount, TicksPerBeat, TimeSignature};
 /// let seven_eight = TimeSignature { numerator: NonZeroU16::new(7).unwrap(), denominator: NonZeroU16::new(8).unwrap() };
 /// let resolution = TicksPerBeat::new(480).unwrap();
 /// assert!(seven_eight.measure_is_whole(resolution));
@@ -532,7 +632,7 @@ impl NoteValue {
 ///
 /// ```compile_fail
 /// # use std::num::NonZeroU16;
-/// # use charter_core::{LaneCount, TicksPerBeat, TimeSignature};
+/// # use charter_document::{LaneCount, TicksPerBeat, TimeSignature};
 /// let seven_eight = TimeSignature { numerator: NonZeroU16::new(7).unwrap(), denominator: NonZeroU16::new(8).unwrap() };
 /// let resolution = LaneCount::new(480).unwrap();
 /// assert!(seven_eight.measure_is_whole(resolution));
@@ -618,6 +718,16 @@ impl TickOffset {
     #[must_use]
     pub const fn get(self) -> i64 {
         self.0
+    }
+
+    /// Tick distance as a double; differences between `i32` ticks fit in `f64` exactly.
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "differences between i32 ticks are at most 2^32 - 1, exact in f64"
+    )]
+    pub(crate) const fn as_f64(self) -> f64 {
+        self.0 as f64
     }
 }
 
@@ -715,7 +825,7 @@ pub struct TimeSignature {
 impl Default for TimeSignature {
     /// Four quarter notes a measure, the meter a song has unless it says otherwise.
     fn default() -> Self {
-        let four = NonZeroU16::MIN.saturating_add(3);
+        let four = const { NonZeroU16::new(4).expect("four is nonzero") };
         Self {
             numerator: four,
             denominator: four,
@@ -728,18 +838,28 @@ impl TimeSignature {
     /// `resolution`.
     #[must_use]
     pub fn measure_is_whole(self, resolution: TicksPerBeat) -> bool {
+        self.measure_ticks(resolution).is_some()
+    }
+
+    /// Ticks in a measure, `numerator * 4 / denominator` beats at `resolution`, when that is a
+    /// whole number.
+    #[must_use]
+    pub fn measure_ticks(self, resolution: TicksPerBeat) -> Option<u64> {
         let quarters = std::num::NonZeroU64::from(self.numerator)
             .get()
             .saturating_mul(4)
             .saturating_mul(std::num::NonZeroU64::from(resolution.0).get());
-        quarters.is_multiple_of(std::num::NonZeroU64::from(self.denominator).get())
+        let denominator = std::num::NonZeroU64::from(self.denominator).get();
+        quarters
+            .is_multiple_of(denominator)
+            .then(|| quarters.div_euclid(denominator))
     }
 }
 
 impl Default for TicksPerBeat {
     /// 960 ticks a beat, the resolution of a document that does not set one.
     fn default() -> Self {
-        Self(NonZeroU16::MIN.saturating_add(959))
+        Self(const { NonZeroU16::new(960).expect("960 is nonzero") })
     }
 }
 
@@ -791,7 +911,26 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{Position, Shape, TimingEvent, TimingKind};
+    use crate::Position;
+    use crate::{Shape, TimingEvent, TimingKind};
+
+    #[test]
+    fn domain_decimals_keep_rounding_and_range_rules_after_extraction() {
+        assert!((f64::from(Bpm::try_from(150.5).unwrap()) - 150.5).abs() < f64::EPSILON);
+        assert_eq!(Bpm::nearest(128.2 - 1.0), Bpm::try_from(127.2));
+        assert_eq!(
+            AudioTime::nearest(1.234_567_8),
+            AudioTime::try_from(1.234_568)
+        );
+        assert_eq!(Origin::nearest(-0.000_000_4), Origin::try_from(0.0));
+        assert_eq!(Seconds::nearest(0.000_000_4), Err(UnitError::NotPositive));
+        assert_eq!(AudioTime::try_from(-0.1), Err(UnitError::Negative));
+        assert_eq!(
+            Bpm::try_from(0.123_456_7),
+            Err(UnitError::Decimal(DecimalError::TooPrecise))
+        );
+        assert_eq!(Origin::try_from(f64::NAN), Err(DecimalError::NotFinite));
+    }
 
     #[test]
     fn a_time_signature_names_its_parts_and_travels_as_a_pair() {
@@ -1152,7 +1291,7 @@ mod tests {
     }
 }
 
-/// Proofs for Kani, run with `cargo kani -p charter-core`. Each input ranges over every value its
+/// Proofs for Kani, run with `cargo kani -p charter-document`. Each input ranges over every value its
 /// type allows, and Kani also fails a proof on any arithmetic overflow.
 #[cfg(kani)]
 mod proofs {
@@ -1276,8 +1415,8 @@ mod proofs {
     fn meters_over_one_two_or_four_are_whole_at_every_resolution() {
         let denominator = match kani::any::<u8>() % 3 {
             0 => NonZeroU16::MIN,
-            1 => NonZeroU16::MIN.saturating_add(1),
-            _ => NonZeroU16::MIN.saturating_add(3),
+            1 => NonZeroU16::new(2).unwrap(),
+            _ => NonZeroU16::new(4).unwrap(),
         };
         let meter = TimeSignature {
             numerator: kani::any(),

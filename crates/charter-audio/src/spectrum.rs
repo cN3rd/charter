@@ -127,14 +127,18 @@ impl Spectrum {
 
 /// The FFT bins each band sums, as a range from its first to past its last, every band at least
 /// one bin wide.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed band count and its indexes fit their exponent types"
+)]
 fn bands(rate: f64) -> Vec<(usize, usize)> {
     let per_bin = rate / cast::usize_f64(WINDOW);
     let nyquist = WINDOW.div_euclid(2);
-    let ratio =
-        (HIGHEST / LOWEST).powf(1.0 / f64::from(u16::try_from(Spectrum::BANDS).unwrap_or(1)));
+    let ratio = (HIGHEST / LOWEST)
+        .powf(1.0 / f64::from(u16::try_from(Spectrum::BANDS).expect("band count fits u16")));
     (0..Spectrum::BANDS)
         .map(|band| {
-            let low = LOWEST * ratio.powi(i32::try_from(band).unwrap_or(0));
+            let low = LOWEST * ratio.powi(i32::try_from(band).expect("band index fits i32"));
             let high = low * ratio;
             let from = cast::f64_usize((low / per_bin).floor()).min(nyquist);
             let to = cast::f64_usize((high / per_bin).ceil())

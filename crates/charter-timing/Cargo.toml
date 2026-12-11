@@ -10,13 +10,14 @@ workspace = true
 
 [dependencies]
 charter-audio.workspace = true
-charter-core.workspace = true
+charter-document.workspace = true
 charter-editor.workspace = true
 charter-session.workspace = true
 charter-style.workspace = true
 egui.workspace = true
 
 [dev-dependencies]
+charter-plugin.workspace = true
 egui_kittest.workspace = true
 proptest.workspace = true
 serde_json.workspace = true

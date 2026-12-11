@@ -4,7 +4,7 @@ use super::Session;
 use crate::{Request, Sounds};
 use charter_audio::Tone;
 use charter_audio::playback::{Loaded, PlayedAudio};
-use charter_core::{NoteValue, ResolvedTime, Tick, TimeShift};
+use charter_document::{NoteValue, ResolvedTime, Tick, TimeShift};
 use charter_editor::Step;
 use charter_editor::playback::{Click, Mode, Rate};
 
@@ -102,17 +102,17 @@ impl Session {
             };
             let timing = song.timing();
             let resolution = timing.ticks_per_beat();
-            if let Some(zero) = ResolvedTime::from_seconds(0.0) {
-                'measures: for measure in timing.measures_from(timing.latest_tick_by(zero)) {
-                    for (line_tick, kind) in
-                        charter_editor::playback::grid_lines(&measure, resolution, divisions)
-                    {
-                        let at = timing.time_at(line_tick);
-                        if at.seconds() > until {
-                            break 'measures;
-                        }
-                        grid_clicks.push((at, kind));
+            'measures: for measure in
+                timing.measures_from(timing.latest_tick_by(ResolvedTime::ZERO))
+            {
+                for (line_tick, kind) in
+                    charter_editor::playback::grid_lines(&measure, resolution, divisions)
+                {
+                    let at = timing.time_at(line_tick);
+                    if at.seconds() > until {
+                        break 'measures;
                     }
+                    grid_clicks.push((at, kind));
                 }
             }
         }
@@ -142,7 +142,7 @@ impl Session {
         let (Some(song), Some(&Loaded::Ready(seconds))) = (self.song(), self.loaded()) else {
             return;
         };
-        let from = ResolvedTime::from_seconds(from.seconds().max(0.0)).unwrap_or(from);
+        let from = from.max(ResolvedTime::ZERO);
         let looping = mode.loop_region(song.timing());
         let until = looping.map_or(seconds, |region| region.end().seconds().min(seconds));
         let clicks = self.clicks(
@@ -240,7 +240,7 @@ impl Session {
                 .and_then(|open| open.editing.audio_file())
                 .is_none() =>
             {
-                let name = song.document().document().metadata.audio.as_str();
+                let name = song.document().metadata.audio.as_str();
                 Some(match (name == charter_editor::NO_AUDIO, self.no_drops) {
                     (true, false) => "This song has no audio yet: drop an audio file on the \
                         window, or choose one."
@@ -320,7 +320,7 @@ mod tests {
     use super::{PlayedAudio, Sounds};
     use crate::test_support::{PLUGINS, playable};
     use crate::{Action, Answer, Request};
-    use charter_core::Tick;
+    use charter_document::Tick;
     use charter_editor::playback::Mode;
     use charter_editor::{OpenSong, Song};
     use charter_stepmania::demo;
@@ -444,8 +444,9 @@ mod tests {
         let mut document: serde_json::Value =
             serde_json::from_slice(&crate::test_support::four_taps()).unwrap();
         document["metadata"]["audio"] = serde_json::json!(charter_editor::NO_AUDIO);
-        let valid = charter_core::ValidDocument::from_json(&serde_json::to_vec(&document).unwrap())
-            .unwrap();
+        let valid =
+            charter_document::ValidDocument::from_json(&serde_json::to_vec(&document).unwrap())
+                .unwrap();
         let mut session = Session::new(PLUGINS);
         session.install(OpenSong::new(Song::new(valid, PLUGINS), None, None));
         session.update(Action::TogglePlay);
@@ -502,7 +503,7 @@ mod tests {
         session
             .song_mut()
             .unwrap()
-            .set_audio(charter_core::ResourcePath::new("new.ogg").unwrap())
+            .set_audio(charter_document::ResourcePath::new("new.ogg").unwrap())
             .unwrap();
         session.opened_mut().unwrap().editing.audio_file = Some(PathBuf::from("/songs/new.ogg"));
         session.update(Action::CheckAudio);
@@ -527,7 +528,7 @@ mod tests {
         assert!(
             session
                 .update(Action::SetTimingGrid(
-                    charter_core::NoteValue::new(8).unwrap()
+                    charter_document::NoteValue::new(8).unwrap()
                 ))
                 .is_none()
         );
@@ -559,7 +560,7 @@ mod tests {
             .unwrap()
             .set_layer_view(
                 charter_editor::LayerIndex::new(0),
-                charter_core::LayerView::Hidden,
+                charter_document::LayerView::Hidden,
             )
             .unwrap();
         assert!(session.clicks(30.0, false).is_empty());
@@ -640,8 +641,8 @@ mod tests {
     fn a_finished_snippet_pauses_without_moving_the_cursor() {
         let mut session = Session::default();
         session.install(OpenSong::new(Song::new(demo::song(), &[]), None, None));
-        let from = charter_core::ResolvedTime::from_seconds(0.0).unwrap();
-        let until = charter_core::ResolvedTime::from_seconds(0.5).unwrap();
+        let from = charter_document::ResolvedTime::from_seconds(0.0).unwrap();
+        let until = charter_document::ResolvedTime::from_seconds(0.5).unwrap();
         start_test_playing(&mut session, Mode::Snippet { from, until });
         assert!(session.answer(Answer::Playhead(1.0)).is_none());
         assert_eq!(session.song().unwrap().cursor(), Tick::new(0));

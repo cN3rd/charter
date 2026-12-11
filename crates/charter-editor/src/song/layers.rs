@@ -683,7 +683,7 @@ impl Song {
 mod tests {
     use super::*;
     use crate::song::tests::*;
-    use charter_core::{LaneOffset, TickOffset};
+    use charter_document::{LaneOffset, TickOffset};
     use serde_json::{Value, json};
 
     #[test]

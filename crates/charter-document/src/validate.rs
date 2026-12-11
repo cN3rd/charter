@@ -13,6 +13,13 @@ use crate::unit::{LaneSpan, Tick, TicksPerBeat};
 
 /// First cross-field violation in `doc`, or success when every format rule holds.
 pub(crate) fn validate(doc: &Document) -> Result<(), Violation> {
+    structure(doc)?;
+    let used = used_namespaces(doc);
+    check_namespaces(doc, &used).map_err(at(Location::Plugins))
+}
+
+/// Cross-field rules independent of key representation.
+fn structure(doc: &Document) -> Result<(), Violation> {
     let tpb = doc.ticks_per_beat;
     check_timing(&doc.timing, tpb).map_err(at(Location::Timing(Stream::Song)))?;
     check_markers(&doc.markers)?;
@@ -41,7 +48,7 @@ pub(crate) fn validate(doc: &Document) -> Result<(), Violation> {
             })?;
         }
     }
-    check_namespaces(doc).map_err(at(Location::Plugins))
+    Ok(())
 }
 
 /// Markers are sorted by tick, and at most one of each kind sits on a tick.
@@ -126,22 +133,28 @@ fn check_object(doc: &Document, chart: &Chart, object: &Object) -> Result<(), Ru
 }
 
 /// Checks that each used plugin namespace is declared and each declared plugin is used.
-fn check_namespaces(doc: &Document) -> Result<(), Rule> {
+fn check_namespaces(doc: &Document, used: &BTreeSet<&str>) -> Result<(), Rule> {
     let ruleset = &doc.ruleset.id;
     if doc.plugins.contains_key(ruleset) {
         return Err(Rule::RulesetInPlugins(ruleset.clone()));
     }
-    let used = used_namespaces(doc);
     if let Some(undeclared) = used
         .iter()
-        .find(|namespace| **namespace != ruleset && !doc.plugins.contains_key(**namespace))
+        .find(|namespace| **namespace != ruleset.as_str() && !doc.plugins.contains_key(**namespace))
     {
-        return Err(Rule::UndeclaredNamespace((*undeclared).clone()));
+        #[expect(
+            clippy::expect_used,
+            clippy::unwrap_in_result,
+            reason = "namespaces obtained from keys were validated at construction"
+        )]
+        return Err(Rule::UndeclaredNamespace(
+            Namespace::new(*undeclared).expect("key namespace is valid"),
+        ));
     }
     if let Some(unused) = doc
         .plugins
         .keys()
-        .find(|namespace| !used.contains(namespace))
+        .find(|namespace| !used.contains(namespace.as_str()))
     {
         return Err(Rule::UnusedPlugin(unused.clone()));
     }
@@ -158,14 +171,8 @@ fn check_timing(timing: &Timing, ticks_per_beat: TicksPerBeat) -> Result<(), Rul
     if timing.anchors.is_empty() {
         return Err(Rule::NoAnchor);
     }
-    for pair in timing.anchors.windows(2) {
-        let [previous, next] = pair else {
-            return Err(Rule::AnchorsNotIncreasing);
-        };
-        if previous.tick >= next.tick
-            || crate::ResolvedTime::from(previous.seconds).seconds()
-                >= crate::ResolvedTime::from(next.seconds).seconds()
-        {
+    for (previous, next) in timing.anchors.iter().zip(timing.anchors.iter().skip(1)) {
+        if previous.tick >= next.tick || previous.seconds >= next.seconds {
             return Err(Rule::AnchorsNotIncreasing);
         }
     }
@@ -174,7 +181,17 @@ fn check_timing(timing: &Timing, ticks_per_beat: TicksPerBeat) -> Result<(), Rul
     }
     let mut seen = HashSet::with_capacity(timing.events.len());
     let mut warp_end: Option<Tick> = None;
+    let mut anchors = timing.anchors.iter().peekable();
     for event in &timing.events {
+        while let Some(&anchor) = anchors.peek() {
+            if anchor.tick >= event.tick {
+                break;
+            }
+            if warp_end.is_some_and(|end| anchor.tick < end) {
+                return Err(Rule::AnchorInWarp { tick: anchor.tick });
+            }
+            anchors.next();
+        }
         // One event per tick and kind, and per name among `other` events.
         let mut name = None;
         match &event.kind {
@@ -201,24 +218,8 @@ fn check_timing(timing: &Timing, ticks_per_beat: TicksPerBeat) -> Result<(), Rul
             return Err(Rule::DuplicateEvent { tick: event.tick });
         }
     }
-    let mut events = timing.events.iter().peekable();
-    let mut anchor_warp_end = None;
-    for anchor in &timing.anchors {
-        while let Some(&event) = events.peek() {
-            if event.tick > anchor.tick {
-                break;
-            }
-            if let TimingKind::Warp(ticks) = event.kind {
-                anchor_warp_end = Some(
-                    event
-                        .tick
-                        .checked_add(ticks)
-                        .ok_or(Rule::SpanPastLastTick)?,
-                );
-            }
-            events.next();
-        }
-        if anchor_warp_end.is_some_and(|end| anchor.tick < end) {
+    for anchor in anchors {
+        if warp_end.is_some_and(|end| anchor.tick < end) {
             return Err(Rule::AnchorInWarp { tick: anchor.tick });
         }
     }
@@ -242,8 +243,9 @@ fn check_lane_group(
     };
     taken.sort_unstable();
     if taken
-        .windows(2)
-        .any(|pair| matches!(pair, [a, b] if a.overlaps(*b)))
+        .iter()
+        .zip(taken.iter().skip(1))
+        .any(|(a, b)| a.overlaps(*b))
     {
         return Err(Violation {
             at: Location::Object {
@@ -307,7 +309,7 @@ fn check_path(tick: Tick, position: &Position, shape: &Shape) -> Result<(), Rule
 
 /// Every namespace the document uses: in extension keys, kinds, easings, marker kinds and
 /// `other` names.
-fn used_namespaces(doc: &Document) -> BTreeSet<&Namespace> {
+fn used_namespaces(doc: &Document) -> BTreeSet<&str> {
     let mut used = BTreeSet::new();
     add_keys(&mut used, &doc.metadata.ext);
     used.extend(
@@ -337,13 +339,13 @@ fn used_namespaces(doc: &Document) -> BTreeSet<&Namespace> {
 }
 
 /// Adds namespaces owning keys in `ext` to the set of used plugins.
-fn add_keys<'a>(used: &mut BTreeSet<&'a Namespace>, ext: &'a Extensions) {
+fn add_keys<'a>(used: &mut BTreeSet<&'a str>, ext: &'a Extensions) {
     used.extend(ext.keys().map(Key::namespace));
 }
 
 /// Adds namespaces used by an object's kind, extensions and path points.
 fn add_item<'a>(
-    used: &mut BTreeSet<&'a Namespace>,
+    used: &mut BTreeSet<&'a str>,
     kind: &'a Kind,
     shape: &'a Shape,
     ext: &'a Extensions,
@@ -568,8 +570,7 @@ mod tests {
         document.timing.anchors = (0..100_000)
             .map(|tick| Anchor {
                 tick: Tick::new(tick),
-                seconds: Origin::try_from(crate::number::from_millionths(i64::from(tick) * 1_000))
-                    .unwrap(),
+                seconds: Origin::try_from(f64::from(tick) / 1000.0).unwrap(),
             })
             .collect();
         document.timing.events = (0..100_000)

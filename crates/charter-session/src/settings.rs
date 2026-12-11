@@ -3,7 +3,7 @@
 use std::num::NonZeroU32;
 
 use charter_audio::{Kit, Volumes};
-use charter_core::NoteValue;
+use charter_document::NoteValue;
 use charter_editor::playback::Rate;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -313,7 +313,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             auto_jump: true,
-            snap: NoteValue::new(16).unwrap_or(NoteValue::QUARTER),
+            snap: const { NoteValue::new(16).expect("sixteen is a nonzero note value") },
             notes_keep_time: true,
             zoom: ZoomPercent::default(),
             scale: InterfaceScale::default(),

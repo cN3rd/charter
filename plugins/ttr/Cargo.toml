@@ -9,7 +9,8 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-charter-core.workspace = true
+charter-document.workspace = true
+charter-plugin.workspace = true
 midly.workspace = true
 plist.workspace = true
 serde_json.workspace = true

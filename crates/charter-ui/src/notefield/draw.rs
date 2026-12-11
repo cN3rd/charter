@@ -1,8 +1,8 @@
 use super::{
     Canvas, Columns, FontId, Kind, LaneCount, LaneIndex, LaneOffset, MOST_BEATS, MarkerKind,
     Measure, NoteValue, Object, Peaks, Position, Rangef, Rect, Shape, Song, Stroke, StrokeKind,
-    Tick, TickOffset, Ticks, TicksPerBeat, Timing, TimingKind, Valid, View, Visuals, egui,
-    nearest_line, pos2, style, vec2,
+    Tick, TickOffset, Ticks, TicksPerBeat, TimingView, View, Visuals, egui, nearest_line, pos2,
+    style, vec2,
 };
 use egui::Align2;
 
@@ -341,13 +341,13 @@ pub(super) fn events(
         painter.hline(columns.timing, y, Stroke::new(2.0, style::TIMING_MARK));
         let mut point_labels = Vec::new();
         // ponytail: the first 256 details only; at 13 points a row the rest are off any screen.
-        for (row, detail) in (0..=u8::MAX).zip(point) {
+        for (row, detail) in (0..=u8::MAX).zip(timing.events_at(event.tick)) {
             let text = match &detail.kind {
-                TimingKind::Stop(pause) => format!("stop {pause} s"),
-                TimingKind::Delay(pause) => format!("delay {pause} s"),
-                TimingKind::Warp(ticks) => format!("warp {ticks} ticks"),
-                TimingKind::TimeSignature(meter) => meter.to_string(),
-                TimingKind::Other { name, value } => format!("{name} {value}"),
+                charter_document::TimingKind::Stop(pause) => format!("stop {pause} s"),
+                charter_document::TimingKind::Delay(pause) => format!("delay {pause} s"),
+                charter_document::TimingKind::Warp(ticks) => format!("warp {ticks} ticks"),
+                charter_document::TimingKind::TimeSignature(meter) => meter.to_string(),
+                charter_document::TimingKind::Other { name, value } => format!("{name} {value}"),
             };
             let at = pos2(columns.timing.min + 6.0, y + 3.0 + 13.0 * f32::from(row));
             if let Some(rect) = gutter.text_if_clear(
@@ -379,8 +379,8 @@ pub(crate) fn kind_colours(kind: &Kind) -> (egui::Color32, egui::Color32) {
 /// Note-kind colours, optionally tinted by layer and dimmed for reference notes.
 pub(super) fn object_colours(
     kind: &Kind,
-    view: charter_core::LayerView,
-    colour: Option<charter_core::LayerColour>,
+    view: charter_document::LayerView,
+    colour: Option<charter_document::LayerColour>,
     tinted: bool,
 ) -> (egui::Color32, egui::Color32) {
     let (head, body) = kind_colours(kind);
@@ -392,7 +392,7 @@ pub(super) fn object_colours(
     } else {
         (head, body)
     };
-    if view == charter_core::LayerView::Ghosted {
+    if view == charter_document::LayerView::Ghosted {
         (head.gamma_multiply(0.35), body.gamma_multiply(0.35))
     } else {
         (head, body)
@@ -403,13 +403,13 @@ pub(super) fn object_colours(
 pub(super) fn draw_object(
     painter: &Canvas,
     columns: &Columns,
-    timing: Valid<'_, Timing>,
+    timing: TimingView<'_>,
     view: View,
     object: &Object,
     (glyph, selected): (Option<&str>, bool),
     (layer_view, colour, tinted): (
-        charter_core::LayerView,
-        Option<charter_core::LayerColour>,
+        charter_document::LayerView,
+        Option<charter_document::LayerColour>,
         bool,
     ),
 ) {
@@ -474,7 +474,7 @@ pub(super) fn draw_object(
         let colour = style::layer_colour(colour);
         painter.left_stripe(
             rect,
-            if layer_view == charter_core::LayerView::Ghosted {
+            if layer_view == charter_document::LayerView::Ghosted {
                 colour.gamma_multiply(0.35)
             } else {
                 colour
@@ -508,7 +508,7 @@ pub(super) fn draw_object(
 /// The body a hold would have if released on `to`, without covering its existing head.
 pub(super) fn hold_preview_rect(
     columns: &Columns,
-    timing: Valid<'_, Timing>,
+    timing: TimingView<'_>,
     view: View,
     lane: LaneIndex,
     from: Tick,
@@ -536,7 +536,7 @@ pub(super) fn hold_preview_rect(
 /// its tail when it lasts, when that shows between the ticks `first` and `last`.
 pub(super) fn ghost(
     painter: &Canvas,
-    (columns, timing, view): (&Columns, Valid<'_, Timing>, View),
+    (columns, timing, view): (&Columns, TimingView<'_>, View),
     object: &Object,
     (ticks, lanes): (TickOffset, LaneOffset),
     (first, last): (Tick, Tick),
@@ -648,7 +648,8 @@ pub(super) fn now_line(painter: &Canvas, columns: &Columns, now_y: f32) {
 
 #[cfg(test)]
 mod tests {
-    use charter_core::{LaneOffset, RulesetPlugin, TickOffset};
+    use charter_document::{LaneOffset, TickOffset};
+    use charter_plugin::RulesetPlugin;
     use egui::{Modifiers, MouseWheelUnit, TouchPhase, Vec2};
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
@@ -677,7 +678,11 @@ mod tests {
             { "tick": 6000, "position": { "lane": { "index": 1 } }, "kind": "tap", "shape": "instant" },
         ]))
         .unwrap();
-        let shown: Vec<_> = reaching(&objects, Tick::new(4000), Tick::new(5000)).collect();
+        let mut raw = demo::song().into_document();
+        raw.charts[0].objects = objects;
+        let valid = charter_document::ValidDocument::new(raw).unwrap();
+        let live = &valid.document().charts[0].objects;
+        let shown: Vec<_> = reaching(live, Tick::new(4000), Tick::new(5000)).collect();
         assert_eq!(shown, [0, 2]);
     }
 
@@ -695,7 +700,7 @@ mod tests {
             number: 0,
             start: Tick::new(0),
             length: Ticks::new(3840).unwrap(),
-            meter: charter_core::TimeSignature::default(),
+            meter: charter_document::TimeSignature::default(),
         }
     }
 
@@ -800,13 +805,14 @@ mod tests {
         let mut song = Song::new(demo::song(), &[&charter_stepmania::Plugin]);
         song.set_layer_view(
             charter_editor::LayerIndex::new(0),
-            charter_core::LayerView::Hidden,
+            charter_document::LayerView::Hidden,
         )
         .unwrap();
         let field = field(&song);
         let chart = song.chart().unwrap();
         let note = chart
-            .objects()
+            .objects
+            .iter()
             .find(|o| matches!(o.position, Position::Lane { .. }))
             .unwrap();
         let Position::Lane { index, width } = note.position else {
@@ -814,13 +820,13 @@ mod tests {
         };
         let at = pos2(
             field.columns.span(index, width).center(),
-            field.view.y(chart.timing().time_at(note.tick)),
+            field.view.y(song.timing().time_at(note.tick)),
         );
         assert_eq!(
             hit_on_layers(
                 &song,
                 &field,
-                chart.timing(),
+                song.timing(),
                 at,
                 (Tick::new(0), Tick::new(3840))
             ),
@@ -830,18 +836,27 @@ mod tests {
 
     #[test]
     fn ghosted_notes_dim_but_shown_notes_keep_their_kind_colour() {
-        let (shown, _) = object_colours(&Kind::Tap, charter_core::LayerView::Shown, None, false);
-        let (ghost, _) = object_colours(&Kind::Tap, charter_core::LayerView::Ghosted, None, false);
+        let (shown, _) =
+            object_colours(&Kind::Tap, charter_document::LayerView::Shown, None, false);
+        let (ghost, _) = object_colours(
+            &Kind::Tap,
+            charter_document::LayerView::Ghosted,
+            None,
+            false,
+        );
         assert_eq!(shown, style::TAP);
         assert!(ghost.r() < shown.r());
         assert!(ghost.g() < shown.g());
         let (tinted, _) = object_colours(
             &Kind::Tap,
-            charter_core::LayerView::Shown,
-            Some(charter_core::LayerColour::Pink),
+            charter_document::LayerView::Shown,
+            Some(charter_document::LayerColour::Pink),
             true,
         );
-        assert_eq!(tinted, style::layer_colour(charter_core::LayerColour::Pink));
+        assert_eq!(
+            tinted,
+            style::layer_colour(charter_document::LayerColour::Pink)
+        );
     }
 
     #[test]
@@ -851,7 +866,8 @@ mod tests {
         let field = field(&song);
         let chart = song.chart().unwrap();
         let object = chart
-            .objects()
+            .objects
+            .iter()
             .find(|note| matches!(note.position, Position::Lane { .. }))
             .unwrap();
         for direction in Direction::ALL {
@@ -862,13 +878,13 @@ mod tests {
                 draw_object(
                     &canvas,
                     &field.columns,
-                    chart.timing(),
+                    song.timing(),
                     field.view,
-                    &object,
+                    object,
                     (None, false),
                     (
-                        charter_core::LayerView::Shown,
-                        Some(charter_core::LayerColour::Blue),
+                        charter_document::LayerView::Shown,
+                        Some(charter_document::LayerColour::Blue),
                         false,
                     ),
                 );
@@ -884,7 +900,7 @@ mod tests {
                     }
                 })
                 .collect();
-            let layer = style::layer_colour(charter_core::LayerColour::Blue);
+            let layer = style::layer_colour(charter_document::LayerColour::Blue);
             let stripes: Vec<_> = rects
                 .iter()
                 .filter(|(_, fill)| *fill == layer)
@@ -912,7 +928,7 @@ mod tests {
         let song = Song::new(demo::song(), &[&charter_stepmania::Plugin]);
         let field = field(&song);
         let chart = song.chart().unwrap();
-        let object = chart.objects().next().unwrap();
+        let object = &chart.objects[0];
         let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 800.0));
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -926,11 +942,11 @@ mod tests {
             draw_object(
                 &canvas,
                 &field.columns,
-                chart.timing(),
+                song.timing(),
                 field.view,
-                &object,
+                object,
                 (Some("M"), false),
-                (charter_core::LayerView::Shown, None, false),
+                (charter_document::LayerView::Shown, None, false),
             );
         });
         let painted = output.shapes.iter().any(
@@ -968,7 +984,7 @@ mod tests {
         assert!(painted_taps(&song) > 0);
         song.set_layer_view(
             charter_editor::LayerIndex::new(0),
-            charter_core::LayerView::Hidden,
+            charter_document::LayerView::Hidden,
         )
         .unwrap();
         assert_eq!(painted_taps(&song), 0);
@@ -981,7 +997,8 @@ mod tests {
         let first = song
             .chart()
             .unwrap()
-            .objects()
+            .objects
+            .iter()
             .find(|o| matches!(o.position, Position::Lane { .. }))
             .unwrap();
         let Position::Lane { index, .. } = first.position else {
@@ -1293,13 +1310,13 @@ mod tests {
     }
 
     fn demo_with_markers(second_tick: i32) -> Song {
-        let mut document = serde_json::to_value(demo::song().document()).unwrap();
+        let mut document = serde_json::to_value(demo::song().document().clone()).unwrap();
         document["markers"] = serde_json::json!([
             { "tick": 480, "kind": "section", "text": "A long first section name" },
             { "tick": second_tick, "kind": "section", "text": "Next section" }
         ]);
         let document =
-            charter_core::ValidDocument::from_json(&serde_json::to_vec(&document).unwrap())
+            charter_document::ValidDocument::from_json(&serde_json::to_vec(&document).unwrap())
                 .unwrap();
         Song::new(document, &[])
     }
@@ -1371,26 +1388,26 @@ mod tests {
 
     /// The demo song with `events` ahead of its own timing events.
     fn demo_with_events(events: impl IntoIterator<Item = serde_json::Value>) -> Song {
-        let mut document = serde_json::to_value(demo::song().document()).unwrap();
+        let mut document = serde_json::to_value(demo::song().document().clone()).unwrap();
         let timing_events = document["timing"]["events"].as_array_mut().unwrap();
         for (at, event) in events.into_iter().enumerate() {
             timing_events.insert(at, event);
         }
         let document =
-            charter_core::ValidDocument::from_json(&serde_json::to_vec(&document).unwrap())
+            charter_document::ValidDocument::from_json(&serde_json::to_vec(&document).unwrap())
                 .unwrap();
         Song::new(document, &[])
     }
 
     fn demo_with_close_anchors() -> Song {
-        let mut document = serde_json::to_value(demo::song().document()).unwrap();
+        let mut document = serde_json::to_value(demo::song().document().clone()).unwrap();
         document["timing"]["anchors"] = serde_json::json!([
             { "tick": 0, "seconds": 0.0 },
             { "tick": 2880, "seconds": 1.0 },
             { "tick": 2920, "seconds": 1.014 }
         ]);
         let document =
-            charter_core::ValidDocument::from_json(&serde_json::to_vec(&document).unwrap())
+            charter_document::ValidDocument::from_json(&serde_json::to_vec(&document).unwrap())
                 .unwrap();
         Song::new(document, &[])
     }
@@ -1735,7 +1752,7 @@ mod tests {
         let song = song();
         let field = field(&song);
         let chart = song.chart().unwrap();
-        let timing = chart.timing();
+        let timing = song.timing();
         let x = field
             .columns
             .span(LaneIndex::new(3), LaneCount::ONE)
@@ -1873,14 +1890,14 @@ mod tests {
             );
             ghost(
                 &canvas,
-                (&field.columns, chart.timing(), field.view),
+                (&field.columns, song.timing(), field.view),
                 object,
                 (TickOffset::new(960), LaneOffset::new(-1)),
                 (Tick::new(0), Tick::new(3840)),
             );
             ghost(
                 &canvas,
-                (&field.columns, chart.timing(), field.view),
+                (&field.columns, song.timing(), field.view),
                 object,
                 (TickOffset::new(960), LaneOffset::new(-1)),
                 (Tick::new(10000), Tick::new(11000)),
@@ -1913,7 +1930,7 @@ mod tests {
         let lane = field.columns.span(LaneIndex::new(2), LaneCount::ONE);
         assert!((head.center().x - lane.center()).abs() < 0.01);
         assert!(
-            (head.center().y - field.view.y(chart.timing().time_at(Tick::new(960)))).abs() < 0.01
+            (head.center().y - field.view.y(song.timing().time_at(Tick::new(960)))).abs() < 0.01
         );
     }
 
@@ -2076,10 +2093,10 @@ mod tests {
         let game = &charter_ttr::Plugin;
         let mut document: serde_json::Value = serde_json::from_slice(
             &game
-                .new_song(&charter_core::NewSong {
-                    metadata: demo::song().document().metadata.clone(),
+                .new_song(&charter_plugin::NewSong {
+                    metadata: demo::song().metadata.clone(),
                     layout: 0,
-                    charts: vec![charter_core::NewChart::named("Hard")],
+                    charts: vec![charter_plugin::NewChart::named("Hard")],
                 })
                 .unwrap()
                 .to_json()
@@ -2093,7 +2110,7 @@ mod tests {
             "shape": "instant"
         }]);
         let document =
-            charter_core::ValidDocument::from_json(&serde_json::to_vec(&document).unwrap())
+            charter_document::ValidDocument::from_json(&serde_json::to_vec(&document).unwrap())
                 .unwrap();
         let mut song = Song::new(document, &[game]);
         song.select_all();

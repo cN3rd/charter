@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
+use charter_primitives::string_newtype;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_json::Value;
 
-use crate::error::InvalidValue;
-use crate::ident::{Ease, Key, Kind, LayerName, MarkerKind, Namespace, string_newtype};
-use crate::number::Decimal;
+use crate::Decimal;
+use crate::ident::{Ease, Key, Kind, LayerName, MarkerKind, Namespace};
 use crate::path::ResourcePath;
 use crate::unit::{
     AudioTime, Bpm, LaneCount, LaneIndex, LaneOffset, LaneSpan, Origin, Seconds, Tick, TickOffset,
@@ -43,7 +43,7 @@ impl<'de> Deserialize<'de> for CurrentFormat {
 }
 
 /// Plugin data keyed by `<namespace>.<name>`, opaque to the core.
-pub type Extensions = BTreeMap<Key, Value>;
+pub type Extensions = crate::properties::Extensions<Key>;
 
 /// A named point in the song, such as the start of a section.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,7 +159,7 @@ pub struct Metadata {
     /// The kind of music, as a song list sorts it, such as `Dance`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub genre: Option<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "Extensions::is_empty")]
     /// Plugin-owned song metadata.
     pub ext: Extensions,
 }
@@ -207,7 +207,7 @@ pub struct TimingEvent {
     /// Timing change or plugin-owned data.
     pub kind: TimingKind,
     /// Plugin-owned properties of the event.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "Extensions::is_empty")]
     pub ext: Extensions,
 }
 
@@ -269,19 +269,17 @@ impl LayerColour {
 
     /// First unused palette entry, cycling through the palette when all are used.
     #[must_use]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the remainder is within the nonempty fixed palette"
+    )]
     pub fn next_unused(used: impl IntoIterator<Item = Self>) -> Self {
         let used: Vec<_> = used.into_iter().collect();
         Self::ALL
             .iter()
             .copied()
             .find(|colour| !used.contains(colour))
-            .unwrap_or_else(|| {
-                Self::ALL
-                    .into_iter()
-                    .cycle()
-                    .nth(used.len())
-                    .unwrap_or(Self::Red)
-            })
+            .unwrap_or_else(|| Self::ALL[used.len().rem_euclid(Self::ALL.len())])
     }
 }
 
@@ -361,7 +359,7 @@ pub struct Chart {
     /// Notes in tick order.
     pub objects: Vec<Object>,
     /// Plugin-owned chart data.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "Extensions::is_empty")]
     pub ext: Extensions,
 }
 
@@ -401,15 +399,24 @@ pub struct Object {
     /// Notes contained within this one's span.
     pub children: Vec<Child>,
     /// Plugin-owned properties of this note.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "Extensions::is_empty")]
     pub ext: Extensions,
 }
+
+/// Text was empty where a non-empty [`SampleId`] was required.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("sample id cannot be empty")]
+pub struct EmptySampleId;
 
 string_newtype!(
     /// Key into the file-level sample bank: any non-empty text.
     SampleId,
-    "a non-empty sample id",
-    |v| !v.is_empty()
+    EmptySampleId,
+    |v| if v.is_empty() {
+        Err(EmptySampleId)
+    } else {
+        Ok(())
+    }
 );
 
 /// An object contained by another, with no children of its own.
@@ -428,7 +435,7 @@ pub struct Child {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample: Option<SampleId>,
     /// Plugin-owned properties of this child.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "Extensions::is_empty")]
     pub ext: Extensions,
 }
 
@@ -497,23 +504,24 @@ impl Position {
 }
 
 impl Object {
-    /// This object with every tick and position it owns mapped by `tick` and `position`.
+    /// This object with every tick and position it owns mapped by `tick` and `position`, or
+    /// none when either refuses a value.
     #[must_use]
     pub fn map_ticks_positions(
         &self,
         mut tick: impl FnMut(Tick) -> Option<Tick>,
         mut position: impl FnMut(Position) -> Option<Position>,
     ) -> Option<Self> {
-        let mut moved = self.clone();
-        moved.tick = tick(self.tick)?;
-        moved.position = position(self.position)?;
-        moved.shape = map_shape_ticks_positions(&self.shape, &mut tick, &mut position)?;
-        for (child, was) in moved.children.iter_mut().zip(&self.children) {
-            child.tick = tick(was.tick)?;
-            child.position = position(was.position)?;
-            child.shape = map_shape_ticks_positions(&was.shape, &mut tick, &mut position)?;
+        let mut object = self.clone();
+        object.tick = tick(object.tick)?;
+        object.position = position(object.position)?;
+        map_shape_ticks_positions(&mut object.shape, &mut tick, &mut position)?;
+        for child in &mut object.children {
+            child.tick = tick(child.tick)?;
+            child.position = position(child.position)?;
+            map_shape_ticks_positions(&mut child.shape, &mut tick, &mut position)?;
         }
-        Some(moved)
+        Some(object)
     }
 
     /// This object moved `ticks` later and `lanes` to the right, with negative values moving it
@@ -527,28 +535,19 @@ impl Object {
     }
 }
 
-/// `shape` with its path's ticks and positions mapped.
+/// Map the ticks and positions of a shape's owned path points in place.
 fn map_shape_ticks_positions(
-    shape: &Shape,
+    shape: &mut Shape,
     tick: &mut impl FnMut(Tick) -> Option<Tick>,
     position: &mut impl FnMut(Position) -> Option<Position>,
-) -> Option<Shape> {
-    let Shape::Path { points } = shape else {
-        return Some(shape.clone());
-    };
-    let points = points
-        .as_slice()
-        .iter()
-        .map(|point| {
-            let mut point = point.clone();
+) -> Option<()> {
+    if let Shape::Path { points } = shape {
+        for point in &mut points.0 {
             point.tick = tick(point.tick)?;
             point.position = position(point.position)?;
-            Some(point)
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some(Shape::Path {
-        points: Points::new(points).ok()?,
-    })
+        }
+    }
+    Some(())
 }
 
 /// Whether a note is instantaneous, sustained or follows a path.
@@ -569,7 +568,28 @@ pub enum Shape {
     },
 }
 
+/// Duration classification independent of stored vocabulary or path payloads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShapeSpan {
+    /// Instantaneous shape.
+    Instant,
+    /// Fixed tick duration.
+    Sustain(Ticks),
+    /// Path-defined shape.
+    Path,
+}
+
 impl Shape {
+    /// Duration classification for consumers that do not inspect path data.
+    #[must_use]
+    pub const fn span(&self) -> ShapeSpan {
+        match self {
+            Self::Instant => ShapeSpan::Instant,
+            Self::Sustain { duration } => ShapeSpan::Sustain(*duration),
+            Self::Path { .. } => ShapeSpan::Path,
+        }
+    }
+
     /// The tick where an object starting at `tick` with this shape ends, or `None` past the last
     /// tick.
     #[must_use]
@@ -582,6 +602,11 @@ impl Shape {
     }
 }
 
+/// Path points list was empty where at least one [`PathPoint`] was required.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("path must have at least one point")]
+pub struct EmptyPoints;
+
 /// The points of a path after the object's own position. Never empty.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<PathPoint>")]
@@ -592,10 +617,10 @@ impl Points {
     ///
     /// # Errors
     ///
-    /// Returns [`InvalidValue`] if `points` is empty.
-    pub fn new(points: Vec<PathPoint>) -> Result<Self, InvalidValue> {
+    /// Returns [`EmptyPoints`] if `points` is empty.
+    pub fn new(points: Vec<PathPoint>) -> Result<Self, EmptyPoints> {
         if points.is_empty() {
-            Err(InvalidValue::new("at least one path point", "none"))
+            Err(EmptyPoints)
         } else {
             Ok(Self(points))
         }
@@ -605,6 +630,12 @@ impl Points {
     #[must_use]
     pub fn as_slice(&self) -> &[PathPoint] {
         &self.0
+    }
+
+    /// Consume the nonempty path without copying its points.
+    #[must_use]
+    pub fn into_vec(self) -> Vec<PathPoint> {
+        self.0
     }
 
     /// # Panics
@@ -618,7 +649,7 @@ impl Points {
 }
 
 impl TryFrom<Vec<PathPoint>> for Points {
-    type Error = InvalidValue;
+    type Error = EmptyPoints;
 
     fn try_from(points: Vec<PathPoint>) -> Result<Self, Self::Error> {
         Self::new(points)
@@ -635,7 +666,7 @@ pub struct PathPoint {
     pub position: Position,
     /// Shapes the segment arriving at this point.
     pub ease: Ease,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "Extensions::is_empty")]
     /// Plugin-owned properties of this point.
     pub ext: Extensions,
 }
@@ -645,6 +676,90 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+
+    #[test]
+    fn mapping_visits_ticks_in_traversal_order_and_moves_paths_and_children() {
+        let position = |index| Position::Lane {
+            index: LaneIndex::new(index),
+            width: LaneCount::ONE,
+        };
+        let path = |tick, index| Shape::Path {
+            points: Points::new(vec![PathPoint {
+                tick: Tick::new(tick),
+                position: position(index),
+                ease: Ease::Linear,
+                ext: Extensions::new(),
+            }])
+            .unwrap(),
+        };
+        let object = Object {
+            tick: Tick::new(10),
+            position: position(1),
+            kind: Kind::Tap,
+            shape: path(30, 2),
+            layer: None,
+            sample: None,
+            children: vec![Child {
+                tick: Tick::new(20),
+                position: position(3),
+                kind: Kind::Tap,
+                shape: path(25, 4),
+                sample: None,
+                ext: Extensions::new(),
+            }],
+            ext: Extensions::new(),
+        };
+        let mut visited = Vec::new();
+        let mapped = object
+            .map_ticks_positions(
+                |tick| {
+                    visited.push(tick);
+                    tick.checked_offset(TickOffset::new(100))
+                },
+                |was| was.shifted_by_lanes(LaneOffset::new(-1)),
+            )
+            .unwrap();
+        assert_eq!(visited, [10, 30, 20, 25].map(Tick::new));
+        assert_eq!(mapped.tick, Tick::new(110));
+        assert_eq!(mapped.position, position(0));
+        assert_eq!(mapped.children[0].tick, Tick::new(120));
+        assert_eq!(mapped.children[0].position, position(2));
+        let Shape::Path {
+            points: parent_points,
+        } = &mapped.shape
+        else {
+            panic!("parent keeps its path");
+        };
+        assert_eq!(parent_points.last().tick, Tick::new(130));
+        assert_eq!(parent_points.last().position, position(1));
+        let Shape::Path {
+            points: child_points,
+        } = &mapped.children[0].shape
+        else {
+            panic!("child keeps its path");
+        };
+        assert_eq!(child_points.last().tick, Tick::new(125));
+        assert_eq!(child_points.last().position, position(3));
+    }
+
+    #[test]
+    fn a_refused_child_mapping_keeps_the_borrowed_source_unchanged() {
+        let mut document = parse(&chart_of(json!([{
+            "tick": 10, "position": {"lane": {"index": 1}},
+            "kind": "hold", "shape": {"sustain": {"duration": 30}},
+            "children": [{
+                "tick": 20, "position": {"lane": {"index": 1}},
+                "kind": "tap", "shape": "instant"
+            }]
+        }])))
+        .unwrap();
+        let object = document.charts[0].objects.remove(0);
+        let before = object.clone();
+        let mapped = object
+            .map_ticks_positions(|tick| (tick != Tick::new(20)).then(|| Tick::new(100)), Some);
+        assert!(mapped.is_none());
+        assert_eq!(object, before);
+    }
 
     fn minimal() -> Value {
         json!({

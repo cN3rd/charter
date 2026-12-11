@@ -109,7 +109,13 @@ impl Song {
     #[must_use]
     pub fn end(&self) -> Tick {
         self.chart()
-            .and_then(|chart| chart.objects().map(|object| object.end()).max())
+            .and_then(|chart| {
+                chart
+                    .objects
+                    .iter()
+                    .filter_map(|object| object.shape.end(object.tick))
+                    .max()
+            })
             .unwrap_or(Tick::new(0))
     }
 
@@ -178,7 +184,7 @@ mod tests {
     }
 
     fn markers(song: &Song) -> Value {
-        serde_json::to_value(&song.document().document().markers).unwrap()
+        serde_json::to_value(&song.document().document().clone().markers).unwrap()
     }
 
     #[test]

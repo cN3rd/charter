@@ -290,7 +290,7 @@ impl Song {
             return Err(Refusal::NoChart);
         }
         let edited = ValidDocument::new(document)?;
-        plugin.check(&edited).map_err(Refusal::Game)?;
+        plugin.check(edited.view()).map_err(Refusal::Game)?;
         Ok(edited)
     }
 

@@ -2,7 +2,8 @@
 
 use crate::{LoopRegion, Picture, Saved, Tracker};
 use charter_audio::{Peaks, Spectrum};
-use charter_core::{FileName, ResolvedTime, SongResource};
+use charter_document::{FileName, ResolvedTime};
+use charter_plugin::SongResource;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -139,7 +140,7 @@ pub enum Request {
         /// Audio to analyse for beats.
         file: PathBuf,
         /// Resolution of the song receiving the timing.
-        ticks_per_beat: charter_core::TicksPerBeat,
+        ticks_per_beat: charter_document::TicksPerBeat,
         /// The model to find it with.
         tracker: Tracker,
     },
@@ -396,7 +397,7 @@ pub enum Answer {
 #[derive(Debug)]
 pub enum TimingJob {
     /// Timing found, or why the search failed.
-    Found(Result<charter_core::Timing, String>),
+    Found(Result<charter_document::Timing, String>),
     /// The search was refused before starting.
     Refused {
         /// Why the host could not start it.
