@@ -57,6 +57,10 @@ complete.
 Audio decoding and per-file waveform and onset results are handled by `charter-audio` through
 `symphonia-wrap`. Playback rate changes the
 audio's speed and keeps or follows its pitch without changing the chart.
+Timing searches share the player's original-rate decoded `Arc<Track>` when the file and current
+audio-load ticket match. Reopening the same path does not reuse an earlier generation's track.
+If decoding has not finished, the finder can still decode the file itself; its chosen source
+stays with the search through model downloading and CPU fallback.
 
 Automatic timing has two trackers. `charter-beatthis-burn` runs the Beat This! model on the CPU,
 and `charter-autotiming` turns its beats and downbeats into a tempo map.

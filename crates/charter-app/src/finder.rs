@@ -4,6 +4,7 @@
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
 use charter_audio::{Onset, Track};
@@ -47,6 +48,8 @@ struct Job {
     ticket: Ticket,
     /// Song audio.
     file: PathBuf,
+    /// Native-rate source shared with the player, if its current load was already decoded.
+    decoded: Option<Arc<Track>>,
     /// Chart resolution.
     ticks_per_beat: TicksPerBeat,
     /// Already found audio onsets, if any.
@@ -157,10 +160,15 @@ impl Finder {
 
     /// Starts finding the timing of the audio in `file` at `ticks_per_beat` with `tracker`, with
     /// the `onsets` already found in it, or asks the host to let the weights download first.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the host supplies the decoded track alongside the existing request parameters"
+    )]
     pub(crate) fn find(
         &mut self,
         ticket: Ticket,
         file: PathBuf,
+        decoded: Option<Arc<Track>>,
         ticks_per_beat: TicksPerBeat,
         onsets: Option<Vec<Onset>>,
         tracker: Tracker,
@@ -179,6 +187,7 @@ impl Finder {
             Job {
                 ticket,
                 file,
+                decoded,
                 ticks_per_beat,
                 onsets,
                 tracker,
@@ -223,6 +232,7 @@ impl Finder {
         let Job {
             ticket,
             file,
+            decoded,
             ticks_per_beat,
             onsets,
             tracker,
@@ -234,6 +244,7 @@ impl Finder {
             self.state = State::NeedsWeights(Job {
                 ticket,
                 file,
+                decoded,
                 ticks_per_beat,
                 onsets,
                 tracker,
@@ -255,17 +266,30 @@ impl Finder {
             // model exposes a cancellation checkpoint.
             let tell = |share| send.send(Progress::Finding(share)).is_ok();
             let found = match tracker {
-                Tracker::BeatThis => timing_of(&file, &weights, ticks_per_beat, onsets),
-                Tracker::Mapperatorinator if on_cpu => {
-                    mapperatorinator(&file, &weights, ticks_per_beat, Device::Cpu, tell)
+                Tracker::BeatThis => {
+                    timing_of(&file, decoded.as_ref(), &weights, ticks_per_beat, onsets)
                 }
-                Tracker::Mapperatorinator if gpu() => {
-                    mapperatorinator(&file, &weights, ticks_per_beat, Device::Gpu, tell)
-                }
+                Tracker::Mapperatorinator if on_cpu => mapperatorinator(
+                    &file,
+                    decoded.as_ref(),
+                    &weights,
+                    ticks_per_beat,
+                    Device::Cpu,
+                    tell,
+                ),
+                Tracker::Mapperatorinator if gpu() => mapperatorinator(
+                    &file,
+                    decoded.as_ref(),
+                    &weights,
+                    ticks_per_beat,
+                    Device::Gpu,
+                    tell,
+                ),
                 Tracker::Mapperatorinator => {
                     drop(send.send(Progress::NoGpu(Job {
                         ticket,
                         file,
+                        decoded,
                         ticks_per_beat,
                         onsets,
                         tracker,
@@ -392,20 +416,34 @@ impl Finder {
     }
 }
 
+/// Audio from the current host load, or a fresh decode if the player is still loading.
+fn track_for(
+    file: &Path,
+    decoded: Option<Arc<Track>>,
+    read: impl FnOnce(&Path) -> io::Result<Vec<u8>>,
+) -> Result<Arc<Track>, String> {
+    if let Some(track) = decoded {
+        return Ok(track);
+    }
+    let bytes = read(file).map_err(|why| format!("{}: {}", file.display(), chain(&why)))?;
+    let extension = file.extension().and_then(|extension| extension.to_str());
+    Track::decode(bytes, extension)
+        .map(Arc::new)
+        .map_err(|why| chain(&why).to_string())
+}
+
 /// The timing of the audio in `file`: its beats from the tracker with the weights at `weights`,
 /// and a tempo map fitted to them and to `onsets`, or the audio's own when they are not given.
 fn timing_of(
     file: &Path,
+    decoded: Option<&Arc<Track>>,
     weights: &Path,
     ticks_per_beat: TicksPerBeat,
     onsets: Option<Vec<Onset>>,
 ) -> Result<Timing, String> {
     // ponytail: the tracker reads its weights by path and a song's audio is read once here, so
     // the finder goes to the file system directly rather than through the host's Disk.
-    let bytes =
-        std::fs::read(file).map_err(|why| format!("{}: {}", file.display(), chain(&why)))?;
-    let extension = file.extension().and_then(|extension| extension.to_str());
-    let track = Track::decode(bytes, extension).map_err(|why| chain(&why).to_string())?;
+    let track = track_for(file, decoded.cloned(), |path| std::fs::read(path))?;
     let mono = track.to_mono();
     let tracker = charter_beatthis_burn::Tracker::from_checkpoint(weights)
         .map_err(|why| format!("{}: {}", weights.display(), chain(&why)))?;
@@ -441,15 +479,13 @@ fn gpu() -> bool {
 /// `weights`, finds it on `device`, telling `progress` the share of the way it has got.
 fn mapperatorinator(
     file: &Path,
+    decoded: Option<&Arc<Track>>,
     weights: &Path,
     ticks_per_beat: TicksPerBeat,
     device: charter_mapperatorinator_burn::Device,
     mut progress: impl FnMut(f32) -> bool,
 ) -> Result<Timing, String> {
-    let bytes =
-        std::fs::read(file).map_err(|why| format!("{}: {}", file.display(), chain(&why)))?;
-    let extension = file.extension().and_then(|extension| extension.to_str());
-    let track = Track::decode(bytes, extension).map_err(|why| chain(&why).to_string())?;
+    let track = track_for(file, decoded.cloned(), |path| std::fs::read(path))?;
     let mono = track.to_mono();
     let model =
         std::fs::read(weights).map_err(|why| format!("{}: {}", weights.display(), chain(&why)))?;
@@ -618,10 +654,50 @@ mod tests {
         Job {
             ticket: crate::test_support::ticket(),
             file: PathBuf::from("/songs/a.ogg"),
+            decoded: None,
             ticks_per_beat: TicksPerBeat::default(),
             onsets: None,
             tracker,
         }
+    }
+
+    #[test]
+    fn finder_uses_the_players_original_rate_without_reading_audio_again() {
+        let source = Arc::new(Track::from_frames(22_050, vec![[0.25, -0.5]; 80]));
+        let found = track_for(Path::new("/missing.wav"), Some(Arc::clone(&source)), |_| {
+            panic!("must not re-read decoded audio")
+        });
+        assert!(found.is_ok());
+        let found = found.unwrap();
+        assert!(Arc::ptr_eq(&source, &found));
+        assert_eq!(found.rate().get(), 22_050);
+        assert_eq!(found.frames()[0], [0.25, -0.5]);
+    }
+
+    #[test]
+    #[expect(
+        clippy::little_endian_bytes,
+        reason = "WAV fixture has little-endian fields"
+    )]
+    fn finder_decodes_audio_when_playback_has_not_loaded_it() {
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&40_u32.to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16_u32.to_le_bytes());
+        for field in [1_u16, 2] {
+            wav.extend_from_slice(&field.to_le_bytes());
+        }
+        wav.extend_from_slice(&8000_u32.to_le_bytes());
+        wav.extend_from_slice(&32000_u32.to_le_bytes());
+        for field in [4_u16, 16] {
+            wav.extend_from_slice(&field.to_le_bytes());
+        }
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&4_u32.to_le_bytes());
+        wav.extend_from_slice(&[0, 0, 0, 0]);
+        let found = track_for(Path::new("/missing.wav"), None, |_| Ok(wav));
+        assert!(found.is_ok());
+        assert_eq!(found.unwrap().rate().get(), 8000);
     }
 
     #[test]
@@ -755,6 +831,7 @@ mod tests {
         finder.find(
             crate::test_support::ticket(),
             PathBuf::from("/songs/b.ogg"),
+            None,
             TicksPerBeat::default(),
             None,
             Tracker::BeatThis,
@@ -771,6 +848,7 @@ mod tests {
     #[test]
     fn no_graphics_card_asks_first_and_keeps_the_whole_job_for_the_cpu() {
         let mut answers = Vec::new();
+        let decoded = Arc::new(Track::silence(22_050, 16));
         let (send, receive) = std::sync::mpsc::channel();
         let mut finder = Finder {
             state: State::Finding((crate::test_support::ticket(), receive)),
@@ -784,6 +862,7 @@ mod tests {
         send.send(Progress::NoGpu(Job {
             ticket: crate::test_support::ticket(),
             file: PathBuf::from("/songs/a.ogg"),
+            decoded: Some(Arc::clone(&decoded)),
             ticks_per_beat: TicksPerBeat::default(),
             onsets: Some(found.clone()),
             tracker: Tracker::Mapperatorinator,
@@ -796,6 +875,11 @@ mod tests {
         };
         assert_eq!(job.file, Path::new("/songs/a.ogg"));
         assert_eq!(job.tracker, Tracker::Mapperatorinator);
+        assert!(
+            job.decoded
+                .as_ref()
+                .is_some_and(|track| Arc::ptr_eq(track, &decoded))
+        );
         // The onsets were measured before the graphics card was ruled out, so the CPU run must not
         // have to measure them again.
         assert_eq!(job.onsets.as_deref(), Some(found.as_slice()));
@@ -1033,6 +1117,7 @@ mod tests {
         finder.find(
             crate::test_support::ticket(),
             PathBuf::from("/songs/a.ogg"),
+            None,
             TicksPerBeat::default(),
             None,
             Tracker::Mapperatorinator,

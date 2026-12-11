@@ -176,7 +176,7 @@ pub(crate) struct Player {
     /// Background decoder job and its results, if audio is loading.
     loading: Option<Loading>,
     /// The audio, decoded and as sound kira plays.
-    loaded: Option<(PathBuf, Arc<Track>, StaticSoundData)>,
+    loaded: Option<(Ticket, PathBuf, Arc<Track>, StaticSoundData)>,
     /// Audio that failed to load, which is not tried again until the window wants other audio.
     failed: Option<PathBuf>,
     /// Sound currently playing the song, if any.
@@ -205,7 +205,7 @@ impl std::fmt::Debug for Player {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Player")
             .field("loading", &self.loading.as_ref().map(|(_, path, _)| path))
-            .field("loaded", &self.loaded.as_ref().map(|(path, ..)| path))
+            .field("loaded", &self.loaded.as_ref().map(|(_, path, ..)| path))
             .field("failed", &self.failed)
             .field("playing", &self.playing.is_some())
             .finish_non_exhaustive()
@@ -213,6 +213,16 @@ impl std::fmt::Debug for Player {
 }
 
 impl Player {
+    /// Decoded source audio for the current load, not a resampled playback buffer.
+    pub(crate) fn decoded_for(
+        &self,
+        file: &Path,
+        audio_ticket: Option<Ticket>,
+    ) -> Option<Arc<Track>> {
+        let (ticket, path, track, _) = self.loaded.as_ref()?;
+        (Some(*ticket) == audio_ticket && path == file).then(|| Arc::clone(track))
+    }
+
     /// Reports load results and playback position. Loading starts only with a
     /// [`Request::LoadAudio`] carrying its ticket. Says whether another frame is needed.
     pub(crate) fn update(&mut self, answers: &mut Vec<Answer>) -> bool {
@@ -300,7 +310,7 @@ impl Player {
                             });
                         }
                         let data = sound(&track);
-                        self.loaded = Some((path.clone(), track, data));
+                        self.loaded = Some((ticket, path.clone(), track, data));
                     }
                     Ok(Loaded::Audio(Err(why))) => {
                         answers.push(Answer::Audio {
@@ -355,7 +365,7 @@ impl Player {
                 let (from, rate, volumes, looping, keep_pitch) =
                     (*from, *rate, *volumes, *looping, *keep_pitch);
                 self.stop();
-                let Some((path, track, data)) = &self.loaded else {
+                let Some((_, path, track, data)) = &self.loaded else {
                     answers.push(Answer::PlaybackEnded);
                     return;
                 };
@@ -1044,7 +1054,7 @@ mod tests {
         crate::test_support::start_audio(&mut player, &mut session, &mut answers);
         player.update(&mut answers);
         player.update(&mut answers);
-        let (path, _, data) = player.loaded.as_ref().unwrap();
+        let (_, path, _, data) = player.loaded.as_ref().unwrap();
         assert_eq!(path, Path::new("/s/a.wav"));
         assert_eq!(data.frames.len(), 2000);
         assert!(answers.iter().any(|answer| matches!(answer, Answer::Audio { result: AudioJob::Ready { file, .. }, .. } if file == Path::new("/s/a.wav"))));
@@ -1055,6 +1065,32 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    #[test]
+    fn finder_borrows_only_the_current_audio_generation() {
+        let mut player = player(silent);
+        let mut session = song_session();
+        let mut answers = Vec::new();
+        let ticket = session.audio_ticket();
+        assert!(player.decoded_for(Path::new("/s/a.wav"), ticket).is_none());
+        crate::test_support::start_audio(&mut player, &mut session, &mut answers);
+        player.update(&mut answers);
+        assert!(player.decoded_for(Path::new("/s/a.wav"), ticket).is_some());
+        let borrowed = player.decoded_for(Path::new("/s/a.wav"), ticket).unwrap();
+        assert_eq!(borrowed.rate().get(), 1000);
+        assert!(player.decoded_for(Path::new("/s/b.wav"), ticket).is_none());
+        session.answer(Answer::Opened {
+            path: "/s/other.json".into(),
+            bytes: SONG.to_vec(),
+        });
+        session.update(charter_session::Action::CheckAudio);
+        assert_ne!(ticket, session.audio_ticket());
+        assert!(
+            player
+                .decoded_for(Path::new("/s/a.wav"), session.audio_ticket())
+                .is_none()
+        );
     }
 
     #[test]
@@ -1110,7 +1146,7 @@ mod tests {
         crate::test_support::start_audio(&mut player, &mut session, &mut answers);
         player.update(&mut answers);
         assert_eq!(
-            player.loaded.as_ref().map(|(path, ..)| path.as_path()),
+            player.loaded.as_ref().map(|(_, path, ..)| path.as_path()),
             Some(Path::new("/s/b.wav"))
         );
         assert_eq!(player.failed, None);
@@ -1134,7 +1170,7 @@ mod tests {
         ));
         assert!(!player.update(&mut answers));
         assert_eq!(
-            player.loaded.as_ref().map(|(path, ..)| path.as_path()),
+            player.loaded.as_ref().map(|(_, path, ..)| path.as_path()),
             Some(Path::new("/s/a.wav"))
         );
         assert!(player.failed.is_none());
@@ -1198,11 +1234,14 @@ mod tests {
         crate::test_support::start_audio(&mut player, &mut session, &mut answers);
         player.update(&mut answers);
         assert_eq!(
-            player.loaded.as_ref().map(|(path, ..)| path.as_path()),
+            player.loaded.as_ref().map(|(_, path, ..)| path.as_path()),
             Some(Path::new("/s/b.wav"))
         );
         assert_eq!(
-            player.loaded.as_ref().map(|(_, _, data)| data.frames.len()),
+            player
+                .loaded
+                .as_ref()
+                .map(|(_, _, _, data)| data.frames.len()),
             Some(2000)
         );
         assert!(!answers.iter().any(|answer| matches!(answer, Answer::Audio { result: AudioJob::Ready { file, .. }, .. } if file == Path::new("/s/a.wav"))));

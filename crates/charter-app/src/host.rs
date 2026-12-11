@@ -245,8 +245,16 @@ impl<D: Disk> Service<D> {
                     .analysis()
                     .onsets(audio_file.as_deref())
                     .map(<[_]>::to_vec);
-                self.finder
-                    .find(ticket, file, ticks_per_beat, onsets, tracker, answers);
+                let decoded = self.player.decoded_for(&file, session.audio_ticket());
+                self.finder.find(
+                    ticket,
+                    file,
+                    decoded,
+                    ticks_per_beat,
+                    onsets,
+                    tracker,
+                    answers,
+                );
             }
             Request::DownloadWeights { ticket } => self.finder.download(ticket, answers),
             Request::InstallFfmpeg { ticket } => {

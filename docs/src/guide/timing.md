@@ -136,6 +136,8 @@ the song and offer what they find.
 The first run of each asks before downloading its model into charter's data folder, and checks
 the download against its published SHA-256 before keeping it. The song itself is never sent
 anywhere.
+When the song's audio is already loaded, the search uses that same decoded audio, unaffected by
+playback speed. A search started before loading finishes decodes the file separately.
 
 ![The status bar reading "Finding the timing... (Shift+Esc to stop waiting)"](images/status-finding.png)
 
