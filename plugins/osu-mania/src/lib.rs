@@ -958,7 +958,7 @@ mod tests {
         let song = read(&value).unwrap();
         assert_eq!(
             song.charts()[0].notes[0].keysound,
-            Some(charter_core::SampleId::new("kick").unwrap())
+            Some(SampleId::new("kick").unwrap())
         );
         let mut out = expected(objects);
         out["samples"] = value["samples"].clone();
@@ -996,7 +996,7 @@ mod tests {
         assert_eq!(
             kinds,
             [
-                TimingKind::Meter(std::num::NonZeroU16::new(3).unwrap()),
+                TimingKind::Meter(NonZeroU16::new(3).unwrap()),
                 TimingKind::ScrollSpeed(ScrollSpeed::new(Decimal::try_from(0.5).unwrap()).unwrap()),
             ]
         );
@@ -1266,12 +1266,12 @@ mod tests {
         ));
     }
 
-    fn new_song(layout: usize, charts: &[&str]) -> charter_core::NewSong {
-        charter_core::NewSong {
+    fn new_song(layout: usize, charts: &[&str]) -> NewSong {
+        NewSong {
             metadata: Metadata {
                 title: "t".to_owned(),
                 artist: "a".to_owned(),
-                audio: charter_core::ResourcePath::new("audio.ogg").unwrap(),
+                audio: ResourcePath::new("audio.ogg").unwrap(),
                 preview: None,
                 artwork: None,
                 genre: None,

@@ -1,9 +1,11 @@
-#![expect(clippy::mod_module_files, reason = "requested directory layout")]
+#![expect(
+    clippy::mod_module_files,
+    reason = "the module and its per-concern files share one directory"
+)]
 //! The notefield view and interaction model.
 //!
-//! The module keeps the public surface (`show`, [`Zoom`], [`View`] and related helper types) at
-//! `crate::notefield`, while drawing, gestures, context menus, spectrum tiles and wheel math live
-//! in focused submodules.
+//! [`show`], [`Zoom`] and [`View`] live here; drawing, gestures, context menus, spectrum tiles
+//! and wheel math each have their own file.
 
 use charter_audio::{Peaks, Spectrum};
 use charter_core::{
@@ -14,9 +16,10 @@ use charter_core::{
 use charter_editor::{NoteAt, Selecting, Song, Step};
 use egui::{self, FontId, Pos2, Rangef, Rect, Sense, Stroke, StrokeKind, Ui, Visuals, pos2, vec2};
 
-use crate::flip::{Canvas, Direction, Flip};
+use crate::flip::{Canvas, Flip};
 use crate::style;
 use crate::{Action, Note};
+use charter_session::Direction;
 
 /// Grid, audio, marker and object drawing.
 mod draw;
@@ -38,7 +41,6 @@ use menu::menu;
 use spectrum::frequencies;
 use wheel::measure_steps;
 
-pub(crate) use draw::GRIDS;
 use draw::ObjectOrder;
 pub(crate) use draw::kind_colours;
 use gesture::Gesture;
@@ -70,11 +72,6 @@ impl Zoom {
     pub(crate) const CLOSEST: f32 = 3000.0;
     /// Lowest permitted scale, in points per second.
     pub(crate) const FARTHEST: f32 = 30.0;
-    /// Lowest and highest zoom percentages offered as a setting.
-    pub(crate) const PERCENT_RANGE: (f32, f32) = (
-        Self::FARTHEST / Self::USUAL * 100.0,
-        Self::CLOSEST / Self::USUAL * 100.0,
-    );
     /// How much one zoom step scales by.
     pub(crate) const STEP: f32 = 1.25;
 
@@ -137,20 +134,7 @@ impl View {
 }
 
 /// The line of a grid `step` ticks apart from tick 0 that is drawn nearest to `at`.
-pub(crate) fn nearest_line(timing: Valid<'_, Timing>, at: ResolvedTime, step: Ticks) -> Tick {
-    let latest = timing.latest_tick_by(at);
-    let below = latest
-        .next_on(step)
-        .and_then(|next| next.previous_on(step))
-        .unwrap_or(latest);
-    let above = below.next_on(step).unwrap_or(below);
-    let off = |line: Tick| (timing.time_at(line) - at).seconds().abs();
-    if off(above) < off(below) {
-        above
-    } else {
-        below
-    }
-}
+pub(crate) use charter_editor::editing::nearest_line;
 
 /// The first tick an object on which is hit at or after `at`.
 pub(crate) fn earliest_tick_from(timing: Valid<'_, Timing>, at: ResolvedTime) -> Tick {
@@ -613,7 +597,7 @@ pub(crate) struct State {
 
 /// How the notefield is shown: how close, which way it runs, and the waveform of the song's
 /// audio when there is one to draw.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub(crate) struct Shown<'a> {
     /// Vertical scale in screen points per audio second.
     pub zoom: Zoom,
@@ -628,12 +612,12 @@ pub(crate) struct Shown<'a> {
 }
 
 /// What the audio strip beside the lanes draws.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub enum Strip<'a> {
     /// Peak amplitude for each visible audio interval.
     Waveform(&'a Peaks),
     /// How loud each band of pitch is over time, low on the strip's left and high on its right.
-    Frequencies(&'a Tiles),
+    Frequencies(&'a mut Tiles),
 }
 
 #[cfg(test)]

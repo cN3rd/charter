@@ -186,13 +186,13 @@ pub(crate) fn menu_bar(
                 (
                     "Find timing with Beat This!…",
                     "Beat This! finds the beats; charter fits tempo sections to them",
-                    crate::Tracker::BeatThis,
+                    charter_session::Tracker::BeatThis,
                 ),
                 (
                     "Find timing with Mapperatorinator…",
                     "Mapperatorinator's timing model writes the timing points itself; it runs on \
                      the graphics card and takes a minute or two",
-                    crate::Tracker::Mapperatorinator,
+                    charter_session::Tracker::Mapperatorinator,
                 ),
             ];
             let unavailable = find_timing_unavailable(song, audio_ready, searching);

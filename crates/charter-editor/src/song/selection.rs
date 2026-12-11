@@ -18,7 +18,7 @@ impl Song {
     /// Whether an object of the open chart belongs to the selection.
     #[must_use]
     pub fn is_selected(&self, object: &Object) -> bool {
-        super::notes::note_at(object).is_some_and(|note| self.selection.contains(&note))
+        notes::note_at(object).is_some_and(|note| self.selection.contains(&note))
     }
 
     /// Meets the selection with those of `notes` that the open chart has.
@@ -54,7 +54,7 @@ impl Song {
                     .objects
                     .iter()
                     .filter(inside)
-                    .filter_map(super::notes::note_at)
+                    .filter_map(notes::note_at)
                     .collect()
             }
             _ => Vec::new(),
@@ -71,7 +71,7 @@ impl Song {
                     .objects
                     .iter()
                     .filter(|object| self.is_editable(object))
-                    .filter_map(super::notes::note_at)
+                    .filter_map(notes::note_at)
                     .collect()
             })
             .unwrap_or_default();
@@ -110,9 +110,9 @@ impl Song {
     pub(super) fn remap_selection(&mut self, edit: &Edit) {
         for op in &edit.0 {
             if let Op::Replace { old, new, .. } = op
-                && let Some(old) = super::notes::note_at(old)
+                && let Some(old) = notes::note_at(old)
                 && self.selection.remove(&old)
-                && let Some(new) = super::notes::note_at(new)
+                && let Some(new) = notes::note_at(new)
             {
                 self.selection.insert(new);
             }

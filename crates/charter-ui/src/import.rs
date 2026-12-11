@@ -7,7 +7,7 @@ use charter_editor::Song;
 use egui::{RichText, Ui};
 
 use crate::style::{self, icon};
-use crate::window::Action;
+use charter_session::Action;
 
 /// Whether the window shows, which format it reads, and what has been pasted into it.
 #[derive(Debug, Default)]

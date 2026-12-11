@@ -1,16 +1,15 @@
-//! The protocol between the window and the program hosting it: what the window asks for, and what the host answers.
+//! Host requests and asynchronous answers, independent of drawing.
 
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::wildcard_imports,
-        reason = "window submodules share one private implementation vocabulary"
-    )
-)]
-use super::*;
+use crate::{LoopRegion, Picture, Saved, Tracker};
+use charter_audio::{Peaks, Spectrum};
+use charter_core::{FileName, ResolvedTime, SongResource};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
 
-/// The name an autosave this run could not read is set aside under, beside the kept changes.
-pub const UNREADABLE_AUTOSAVE: &str = "recovery-unreadable.json";
+/// Identity of one asynchronous host job, minted by the session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ticket(pub(crate) u64);
 
 /// Something only the program hosting the window can do. The host answers a save through
 /// [`Answer::Saved`], and an open by passing the file to [`Answer::Opened`].
@@ -22,6 +21,13 @@ pub enum Request {
         path: PathBuf,
         /// Serialised chart document to write.
         bytes: Vec<u8>,
+    },
+    /// Begin loading and analysing the current song's audio, replacing any previous load.
+    LoadAudio {
+        /// Identity to echo with the load's answers.
+        ticket: Ticket,
+        /// Audio to load, or none when the song closed.
+        file: Option<PathBuf>,
     },
     /// Ask where to save the song, suggesting the file name `name`, then write `bytes` there.
     SaveAs {
@@ -38,56 +44,18 @@ pub enum Request {
         /// File last used to open this song.
         path: PathBuf,
     },
-    /// Write `bytes`, the song as its file holds it, as a dated copy named after `name` into each
-    /// of `folders`, keeping the newest `kept` copies of it there; say what fails with
-    /// [`Answer::SnapshotFailed`].
-    ///
-    /// A request must keep at least one copy:
-    /// ```
-    /// # use std::num::NonZeroU32;
-    /// # use charter_ui::Request;
-    /// let _ = Request::Snapshot {
-    ///     name: String::new(), bytes: Vec::new(), folders: Vec::new(),
-    ///     kept: NonZeroU32::MIN,
-    /// };
-    /// ```
-    /// ```compile_fail
-    /// # use charter_ui::Request;
-    /// let _ = Request::Snapshot {
-    ///     name: String::new(), bytes: Vec::new(), folders: Vec::new(),
-    ///     kept: 0,
-    /// };
-    /// ```
-    Snapshot {
-        /// Name used for the dated copies.
-        name: String,
-        /// Serialised song to preserve.
-        bytes: Vec<u8>,
-        /// Destinations for the copies.
-        folders: Vec<PathBuf>,
-        /// Nonzero maximum number of copies to retain per destination.
-        kept: NonZeroU32,
-    },
     /// Ask the user for a folder to keep snapshots in, and pass it to
     /// [`Answer::UsedSnapshotFolder`].
     ChooseSnapshotFolder,
     /// Ask the user to choose an `FFmpeg` binary, and pass it to [`Answer::UsedFfmpegPath`].
     ChooseFfmpeg,
     /// Install a verified `FFmpeg` release after the user agrees.
-    InstallFfmpeg,
-    /// Keep `bytes`, the song's unsaved changes, where the next run finds them, in place of any
-    /// kept before. The host passes them to [`Answer::Recovered`] when it starts, and says through
-    /// [`Answer::AutosaveFailed`] if they could not be kept.
-    Autosave {
-        /// Serialised autosave and its original file path.
-        bytes: Vec<u8>,
+    InstallFfmpeg {
+        /// Identity to echo with installation progress and result.
+        ticket: Ticket,
     },
     /// Remove the kept changes: they were saved or thrown away.
     DropAutosave,
-    /// Move the kept changes, which this run could not read, aside to [`UNREADABLE_AUTOSAVE`]
-    /// beside them, where later autosaves leave them for repair, in place of any set aside
-    /// before.
-    SetAsideAutosave,
     /// Copy the song's audio from `from` to `to`, beside the song, unless a file is there. The
     /// host says through [`Answer::AudioNotCopied`] if it could not.
     CopyAudio {
@@ -158,9 +126,11 @@ pub enum Request {
         file: PathBuf,
     },
     /// Find the timing of the audio in `file` at `ticks_per_beat` and pass it to
-    /// [`Answer::TimingFound`], or call [`Answer::WeightsNeeded`] when the beat tracker's
+    /// [`TimingJob::Found`], or call [`TimingJob::WeightsNeeded`] when the beat tracker's
     /// weights are not there yet.
     FindTiming {
+        /// Identity to echo in every result of this search.
+        ticket: Ticket,
         /// Audio to analyse for beats.
         file: PathBuf,
         /// Resolution of the song receiving the timing.
@@ -200,21 +170,47 @@ pub enum Request {
         resources: Vec<(PathBuf, PathBuf, SongResource)>,
     },
     /// Download the beat tracker's weights, the user having agreed, telling
-    /// [`Answer::WeightsProgress`] how far it has got, then find the timing asked for.
-    DownloadWeights,
+    /// [`TimingJob::WeightsProgress`] how far it has got, then find the timing asked for.
+    DownloadWeights {
+        /// Identity of the search waiting for these weights.
+        ticket: Ticket,
+    },
     /// Find the timing asked for on the CPU, the user having agreed after
-    /// [`Answer::GpuMissing`].
-    FindTimingOnCpu,
+    /// [`TimingJob::GpuMissing`].
+    FindTimingOnCpu {
+        /// Identity of the search waiting for the CPU.
+        ticket: Ticket,
+    },
 }
 
 /// What the host did about a [`Request`], or noticed without being asked. The host hands each one
-/// to [`Window::answer`], the one way anything reaches the window from outside it.
+/// to `Window::answer`, the one way anything reaches the window from outside it.
 ///
-/// A variant carries its data owned, since the window keeps most of it. Several name the file they
-/// concern, so the window can tell an answer about the open song from one about a song it has since
-/// closed.
+/// A variant carries its data owned, since the window keeps most of it. Background results
+/// require a ticket and a result type identifying the job that produced them.
 #[derive(Debug)]
 pub enum Answer {
+    /// Progress or result of an automatic timing search.
+    Timing {
+        /// Identity of the search that produced the result.
+        ticket: Ticket,
+        /// What the finder reported.
+        result: TimingJob,
+    },
+    /// Progress or result of loading audio and analysing it.
+    Audio {
+        /// Identity of the load that produced the result.
+        ticket: Ticket,
+        /// What the decoder reported.
+        result: AudioJob,
+    },
+    /// Progress or result of installing `FFmpeg`.
+    Ffmpeg {
+        /// Identity of the installation that produced the result.
+        ticket: Ticket,
+        /// What the installer reported.
+        result: FfmpegJob,
+    },
     /// The song in `path` was read, holding `bytes`.
     Opened {
         /// File the song was read from.
@@ -226,10 +222,15 @@ pub enum Answer {
     OpenedDemo,
     /// A save finished, for better or worse.
     Saved(Saved),
-    /// An autosave or snapshot holding `bytes` was found to offer the user.
+    /// A recovery file was parsed and is ready to offer the user.
     Recovered {
-        /// The recovered song as it was stored.
-        bytes: Vec<u8>,
+        /// The recovered song and its file identity.
+        kept: Box<charter_editor::recovery::Kept>,
+    },
+    /// A host operation failed; display its explanation without changing the song.
+    Failed {
+        /// Explanation to show.
+        why: String,
     },
     /// The file at `path` could not be opened, because `why`.
     Refused {
@@ -245,18 +246,11 @@ pub enum Answer {
         /// Audio file the song now plays.
         file: PathBuf,
     },
-    /// `file` was decoded and runs for `seconds`.
-    AudioReady {
-        /// Audio file that was decoded.
+    /// Playback (not decoding) of `file` failed because `why`.
+    PlaybackFailed {
+        /// Audio file that could not be played.
         file: PathBuf,
-        /// How long it runs.
-        seconds: f64,
-    },
-    /// `file` would not decode, because `why`.
-    AudioFailed {
-        /// Audio file that would not decode.
-        file: PathBuf,
-        /// What stopped it, in the user's words.
+        /// Why playback failed.
         why: String,
     },
     /// The audio could not be copied beside the saved song, because `why`.
@@ -273,27 +267,6 @@ pub enum Answer {
         /// Artist the tags gave, if any.
         artist: Option<String>,
     },
-    /// `file`'s waveform `peaks` were measured.
-    WaveformReady {
-        /// Audio file the peaks were measured from.
-        file: PathBuf,
-        /// Peaks to draw.
-        peaks: Arc<Peaks>,
-    },
-    /// `file`'s `spectrum` was measured.
-    SpectrumReady {
-        /// Audio file the spectrum was measured from.
-        file: PathBuf,
-        /// Spectrum to draw.
-        spectrum: Arc<Spectrum>,
-    },
-    /// `file`'s `onsets` were found.
-    OnsetsReady {
-        /// Audio file the onsets were found in.
-        file: PathBuf,
-        /// Onsets to draw and to time against.
-        onsets: Arc<[charter_audio::Onset]>,
-    },
     /// Playback reached the end of the audio, or was stopped.
     PlaybackEnded,
     /// Playback is this many seconds into the audio.
@@ -302,16 +275,6 @@ pub enum Answer {
     UsedSnapshotFolder {
         /// Folder the user chose for snapshots.
         folder: PathBuf,
-    },
-    /// A snapshot could not be written, because `why`.
-    SnapshotFailed {
-        /// What stopped it, in the user's words.
-        why: String,
-    },
-    /// An autosave could not be written, because `why`.
-    AutosaveFailed {
-        /// What stopped it, in the user's words.
-        why: String,
     },
     /// A song in another program's format was read from `path`, holding `bytes`, with the
     /// `companions` found beside it.
@@ -375,13 +338,6 @@ pub enum Answer {
         /// The picture, where it decoded.
         picture: Option<Picture>,
     },
-    /// Finding the timing from the audio ended, with the timing or with why it could not.
-    TimingFound(Result<charter_core::Timing, String>),
-    /// The timing was not looked for, because `why`.
-    TimingRefused {
-        /// What stopped it, in the user's words.
-        why: String,
-    },
     /// A timing file was read, holding `text`.
     TimingFileRead {
         /// The timing file's contents.
@@ -392,34 +348,91 @@ pub enum Answer {
         /// What stopped it, in the user's words.
         why: String,
     },
-    /// Finding the timing is this far along, from zero to one.
-    FindingProgress(f32),
-    /// The beat tracker's weights are missing, so the user is asked to download them.
-    WeightsNeeded,
-    /// Downloading the weights is this far along, from zero to one.
-    WeightsProgress(f32),
-    /// No graphics card the tracker can use was found, so the user is asked about the CPU.
-    GpuMissing,
     /// `FFmpeg` was looked for and found at `binary`, or not found at all.
     FfmpegFound {
         /// Where `FFmpeg` is, if anywhere.
         binary: Option<PathBuf>,
     },
-    /// `FFmpeg` could not be installed, because `why`.
-    FfmpegFailed {
-        /// What stopped it, in the user's words.
-        why: String,
-    },
-    /// `FFmpeg` was installed to `path`.
-    FfmpegInstalled {
-        /// Where the installed binary went.
-        path: PathBuf,
-    },
-    /// Installing `FFmpeg` is this far along, from zero to one.
-    FfmpegProgress(f32),
     /// `FFmpeg` is the binary at `path` from now on.
     UsedFfmpegPath {
         /// Binary the user chose.
         path: PathBuf,
     },
+}
+
+/// Progress and outcome of one automatic timing search.
+#[derive(Debug)]
+pub enum TimingJob {
+    /// Timing found, or why the search failed.
+    Found(Result<charter_core::Timing, String>),
+    /// The search was refused before starting.
+    Refused {
+        /// Why the host could not start it.
+        why: String,
+    },
+    /// Share of the search completed, from zero to one.
+    FindingProgress(f32),
+    /// Model weights must be downloaded before searching.
+    WeightsNeeded,
+    /// Share of the weights downloaded, from zero to one.
+    WeightsProgress(f32),
+    /// The model needs permission to run on the CPU.
+    GpuMissing,
+}
+
+/// Progress and outcome of decoding and analysing one audio file.
+#[derive(Debug)]
+pub enum AudioJob {
+    /// The file was decoded and runs for `seconds`.
+    Ready {
+        /// Decoded audio file.
+        file: PathBuf,
+        /// Duration of the decoded audio.
+        seconds: f64,
+    },
+    /// The file could not be decoded.
+    Failed {
+        /// Audio file the host could not decode.
+        file: PathBuf,
+        /// Why decoding failed.
+        why: String,
+    },
+    /// Waveform peaks were measured.
+    WaveformReady {
+        /// Audio file the peaks belong to.
+        file: PathBuf,
+        /// Peaks to draw.
+        peaks: Arc<Peaks>,
+    },
+    /// Frequency analysis was measured.
+    SpectrumReady {
+        /// Audio file the spectrum belongs to.
+        file: PathBuf,
+        /// Spectrum to draw.
+        spectrum: Arc<Spectrum>,
+    },
+    /// Transients were detected.
+    OnsetsReady {
+        /// Audio file the onsets belong to.
+        file: PathBuf,
+        /// Onsets to draw and to time against.
+        onsets: Arc<[charter_audio::Onset]>,
+    },
+}
+
+/// Progress and outcome of installing an `FFmpeg` binary.
+#[derive(Debug)]
+pub enum FfmpegJob {
+    /// The release could not be installed.
+    Failed {
+        /// Why installation failed.
+        why: String,
+    },
+    /// The release was installed.
+    Installed {
+        /// Where the installed binary went.
+        path: PathBuf,
+    },
+    /// Share of the release downloaded, from zero to one.
+    Progress(f32),
 }

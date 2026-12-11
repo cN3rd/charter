@@ -25,7 +25,9 @@ decimal!(
     /// let tempo = Bpm::try_from(120.0).unwrap();
     /// let _ = TimingKind::Stop(tempo);
     /// ```
-    Bpm, "a tempo above 0 of at most six places", |m| m > 0
+    Bpm,
+    "a tempo above 0 of at most six places",
+    |m| m > 0
 );
 
 impl Bpm {
@@ -108,7 +110,9 @@ decimal!(
     /// # let events = Vec::new();
     /// let _ = Timing { anchors, tempo: pause, events };
     /// ```
-    Seconds, "a length of time above 0 of at most six places", |m| m > 0
+    Seconds,
+    "a length of time above 0 of at most six places",
+    |m| m > 0
 );
 
 impl Seconds {
@@ -120,13 +124,17 @@ impl Seconds {
 
 decimal!(
     /// A point in the audio file, in seconds from its start: a decimal of at least 0.
-    AudioTime, "a time of at least 0 with at most six places", |m| m >= 0
+    AudioTime,
+    "a time of at least 0 with at most six places",
+    |m| m >= 0
 );
 
 decimal!(
     /// The audio time of tick 0, in seconds from the start of the audio file. Negative when the
     /// chart starts before the audio does.
-    Origin, "a time of at most six places", |_m| true
+    Origin,
+    "a time of at most six places",
+    |_m| true
 );
 
 /// An audio time in seconds, resolved from a timing map rather than stored, so a float, and a

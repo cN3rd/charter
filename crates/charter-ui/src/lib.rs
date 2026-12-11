@@ -68,16 +68,6 @@ mod cast {
     pub(crate) const fn f32_i32(value: f32) -> i32 {
         value as i32
     }
-
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        reason = "bounded audio pitch in cents fits in i16"
-    )]
-    /// An audio pitch offset in cents narrowed to the track's pitch type.
-    pub(crate) const fn f64_i16(value: f64) -> i16 {
-        value as i16
-    }
 }
 mod flip;
 mod import;
@@ -87,43 +77,19 @@ mod minimap;
 mod new_song;
 mod notefield;
 mod panels;
-mod recovery;
 mod settings;
 // Every window shares one look; the name keeps `crate::style` paths as they were.
 use charter_style as style;
 mod timing_panel;
 mod window;
 
+use charter_session::{Action, Note};
 #[expect(
     clippy::pub_use,
     clippy::useless_attribute,
-    reason = "host-supplied decoded artwork is part of charter-ui's flat host API"
+    reason = "the host reaches the view through its window"
 )]
-pub use artwork::Picture;
-#[expect(
-    clippy::pub_use,
-    clippy::useless_attribute,
-    reason = "the host's flip direction is part of charter-ui's flat host API"
-)]
-pub use flip::Direction;
-#[expect(
-    clippy::pub_use,
-    clippy::useless_attribute,
-    reason = "persisted UI settings are part of charter-ui's flat host API"
-)]
-pub use settings::{
-    AlternateRate, AutosaveSeconds, InterfaceScale, LatencyMs, Settings, SnapshotMinutes,
-    SnapshotsKept, SnippetMs, Sound, ZoomPercent,
-};
-use window::{Action, Note};
-#[expect(
-    clippy::pub_use,
-    clippy::useless_attribute,
-    reason = "the window and its host requests are charter-ui's flat host API"
-)]
-pub use window::{
-    Answer, FfmpegPlatform, LoopRegion, Request, Saved, Tracker, UNREADABLE_AUTOSAVE, Window,
-};
+pub use window::Window;
 
 /// Property tests run from a fixed seed and keep no regression files, so they repeat exactly
 /// and touch no files.

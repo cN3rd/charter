@@ -1,44 +1,8 @@
 //! Which way the notefield runs on screen. The notefield lays itself out one way, lanes across
 //! and later notes lower, and [`Flip`] turns that onto the screen for each [`Direction`].
 
+use charter_session::Direction;
 use egui::{Align, Align2, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
-use serde::{Deserialize, Serialize};
-
-/// Which way notes travel past the now line as the song plays.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Direction {
-    /// Later notes below, as StepMania scrolls.
-    #[default]
-    Up,
-    /// Later notes above, as guitar games scroll.
-    Down,
-    /// Later notes to the right, as Taiko scrolls.
-    Left,
-    /// Later notes to the left.
-    Right,
-}
-
-impl Direction {
-    /// Directions offered in the display settings, in menu order.
-    pub(crate) const ALL: [Self; 4] = [Self::Up, Self::Down, Self::Left, Self::Right];
-
-    /// What the settings call it.
-    #[must_use]
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::Up => "Vertical, notes travel up",
-            Self::Down => "Vertical, notes travel down",
-            Self::Left => "Horizontal, notes travel left",
-            Self::Right => "Horizontal, notes travel right",
-        }
-    }
-
-    /// Whether time runs across the screen rather than down it.
-    const fn across(self) -> bool {
-        matches!(self, Self::Left | Self::Right)
-    }
-}
 
 /// Turns the notefield's own layout, lanes across and later notes lower, onto `area` of the
 /// screen, and back.

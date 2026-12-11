@@ -13,7 +13,7 @@ pub struct Tiles {
     /// Frequency frames shared by tiles at every level of detail.
     spectrum: std::sync::Arc<Spectrum>,
     /// Each level's tiles, by index, once made.
-    pub(super) made: std::cell::RefCell<Vec<Vec<Option<egui::TextureHandle>>>>,
+    pub(super) made: Vec<Vec<Option<egui::TextureHandle>>>,
 }
 
 impl Tiles {
@@ -22,18 +22,18 @@ impl Tiles {
     pub const fn new(spectrum: std::sync::Arc<Spectrum>) -> Self {
         Self {
             spectrum,
-            made: std::cell::RefCell::new(Vec::new()),
+            made: Vec::new(),
         }
     }
 
     /// Tile `index` of `level`, made now unless it was before, or none past the song's end.
     pub(super) fn tile(
-        &self,
+        &mut self,
         ctx: &egui::Context,
         level: u32,
         index: usize,
     ) -> Option<egui::TextureId> {
-        let mut made = self.made.borrow_mut();
+        let made = &mut self.made;
         let level_at = usize::try_from(level).ok()?;
         // Past the track there is no tile, and no room is made for one: a long stop puts the
         // view's time far past the end.
@@ -130,7 +130,7 @@ pub(super) fn frequencies(
     painter: &Canvas,
     ctx: &egui::Context,
     (columns, view, rows): (&Columns, View, Rangef),
-    tiles: &Tiles,
+    tiles: &mut Tiles,
 ) {
     let strip = columns.wave.shrink(2.0);
     let pixels = view.zoom.points_per_second() * ctx.pixels_per_point();

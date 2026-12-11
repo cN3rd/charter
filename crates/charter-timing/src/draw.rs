@@ -167,21 +167,7 @@ pub(crate) fn rows(
 
 #[cfg(test)]
 mod tests {
-    #![allow(
-        unused_imports,
-        reason = "shared imports keep moved tests close to their original form"
-    )]
 
-    use charter_audio::Onset;
-    use charter_core::{Bpm, Tick, ValidDocument};
-    use charter_editor::{Pin, Song};
-    use egui::{Key, Modifiers, Pos2, vec2};
-    use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
-    use serde_json::json;
-
-    use super::*;
-    use crate::test_support::*;
     use crate::*;
 
     #[test]
@@ -191,7 +177,7 @@ mod tests {
         let mut below = 0.0;
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
+                Pos2::ZERO,
                 egui::vec2(420.0, 320.0),
             )),
             ..egui::RawInput::default()

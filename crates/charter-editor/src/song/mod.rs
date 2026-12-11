@@ -1,6 +1,6 @@
 #![expect(
     clippy::mod_module_files,
-    reason = "the refactor deliberately uses a song/mod.rs module directory"
+    reason = "the module and its per-concern files share one directory"
 )]
 //! The editor song model, split by concern: layers, notes, selection, timing, markers,
 //! history, cursor movement and metadata.

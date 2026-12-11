@@ -623,6 +623,7 @@ pub(super) const fn note(tick: Tick, lane: LaneIndex, kind: Kind) -> Object {
 
 #[cfg(test)]
 mod tests {
+    use super::note;
     use super::*;
     use crate::song::tests::*;
     use charter_core::{LaneOffset, TickOffset};
@@ -645,7 +646,7 @@ mod tests {
     fn adding_notes_can_keep_the_original_layer_or_use_the_active_one() {
         let mut song = Song::new(document(json!([])), EDITABLE);
         song.add_layer().unwrap();
-        let mut source = super::note(at(0), lane(0), Kind::Tap);
+        let mut source = note(at(0), lane(0), Kind::Tap);
         source.layer = Some(LayerName::new("Layer 0").unwrap());
         song.add(vec![source.clone()], NoteLayer::Original).unwrap();
         source.tick = at(240);

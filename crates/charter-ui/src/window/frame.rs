@@ -1,14 +1,14 @@
 //! Per-frame egui integration and drawing.
 
 use super::{
-    AUDIO, Action, Direction, Discard, Finding, Leaving, Loaded, NO_AUDIO, PendingPaste, Request,
-    Restoring, Song, Sounds, Ui, Waiting, Window, editable_lanes, file_name, import, keys, latency,
+    AUDIO, Action, Answer, Direction, FfmpegOffer, Finding, Leaving, Loaded, NO_AUDIO,
+    PendingPaste, Restoring, Song, Ui, Window, editable_lanes, file_name, import, keys, latency,
     minimap, new_song, notefield, panels, settings, shown_grid, shown_strip, style, timing_panel,
 };
 
 impl Window {
     /// Opens dropped chart files and assigns dropped audio files to the open song.
-    pub(super) fn open_dropped(&mut self, ui: &Ui) {
+    pub(super) fn open_dropped(&mut self, session: &mut super::Session, ui: &Ui) {
         // Taken out of the input first, so no song is parsed while egui's context is locked.
         let dropped = ui.input(|input| input.raw.dropped_files.clone());
         for file in dropped {
@@ -16,90 +16,127 @@ impl Window {
             let extension = path.extension().and_then(|extension| extension.to_str());
             if extension.is_some_and(|extension| AUDIO.contains(&extension.to_lowercase().as_str()))
             {
-                self.use_audio(path);
+                self.answer(
+                    session,
+                    Answer::UsedAudio {
+                        file: path.to_path_buf(),
+                    },
+                );
                 continue;
             }
-            match file.bytes() {
-                Ok(bytes) => self.open(path, &bytes),
-                Err(error) => self.refuse(path, &error),
-            }
+            let path = path.to_path_buf();
+            let answer = match file.bytes() {
+                Ok(bytes) => Answer::Opened { path, bytes },
+                Err(error) => Answer::Refused {
+                    path,
+                    why: error,
+                    not_found: false,
+                },
+            };
+            self.answer(session, answer);
         }
     }
     /// Draws modal questions and answers their choices.
-    pub(super) fn dialogs(&mut self, ui: &Ui) {
+    pub(super) fn dialogs(&mut self, session: &mut super::Session, ui: &Ui) {
         if self.dialogs.ffmpeg
-            && let Some(answer) = panels::ask_to_install_ffmpeg(
-                ui,
-                self.ffmpeg_platform,
-                self.ffmpeg_install_command.as_deref(),
-            )
+            && let Some(answer) = panels::ask_to_install_ffmpeg(ui, &self.ffmpeg_help)
         {
             self.dialogs.ffmpeg = false;
             if answer == panels::FfmpegAnswer::CopyCommand
-                && let Some(command) = &self.ffmpeg_install_command
+                && let FfmpegOffer::Command(command) = &self.ffmpeg_help.offer
             {
                 ui.ctx().copy_text(command.clone());
             }
             if answer == panels::FfmpegAnswer::Download
                 && matches!(&self.ffmpeg_status, settings::FfmpegStatus::Missing)
             {
-                self.requests.push(Request::InstallFfmpeg);
+                self.apply(session, Action::InstallFfmpeg);
                 self.ffmpeg_progress(0.0);
             }
         }
-        if let Some(draft) = &mut self.dialogs.new_song {
-            match new_song::show(ui, self.plugins, draft, self.no_drops) {
+        self.sync_draft_audio(session);
+        if matches!(
+            session.files().prompt(),
+            Some(charter_session::Prompt::NewSong)
+        ) && let Some(draft) = &mut self.dialogs.new_song
+        {
+            match new_song::show(ui, session.plugins(), draft, session.no_drops()) {
                 Some(new_song::Answer::Create { plugin, song }) => {
-                    self.create(plugin, &song);
+                    self.apply(
+                        session,
+                        Action::CreateSong {
+                            ruleset: plugin.id().to_owned(),
+                            song,
+                        },
+                    );
+                    if let Some(form) = &mut self.dialogs.new_song {
+                        form.error = session.failure().map(str::to_owned);
+                    }
                 }
-                Some(new_song::Answer::ChooseAudio) => self.requests.push(Request::ChooseAudio),
-                Some(new_song::Answer::Cancel) => self.dialogs.new_song = None,
+                Some(new_song::Answer::ChooseAudio) => self.apply(session, Action::ChooseAudio),
+                Some(new_song::Answer::Cancel) => {
+                    self.dialogs.new_song = None;
+                    self.apply(session, Action::CancelNewSong);
+                }
                 None => {}
             }
         }
-        if let Some(offered) = &self.dialogs.offer
+        if matches!(
+            session.files().prompt(),
+            Some(charter_session::Prompt::OfferTags)
+        ) && let Some(offered) = &session.files().offer
             && let Some(answer) =
                 panels::offer_tags(ui, offered.title.as_deref(), offered.artist.as_deref())
         {
-            let taken = self.dialogs.offer.take();
             match answer {
                 panels::OfferTags::Import => {
-                    if let Some(taken) = taken {
-                        self.take_tags(
-                            taken.target,
-                            taken.title.as_deref(),
-                            taken.artist.as_deref(),
-                        );
-                    }
+                    self.apply(session, Action::AcceptTags);
+                    self.sync_draft_tags(session);
                 }
-                panels::OfferTags::KeepMine => {}
+                panels::OfferTags::KeepMine => self.apply(session, Action::DismissTags),
             }
         }
-        if let Some(Restoring { path, song, .. }) = &self.dialogs.restoring
+        if matches!(
+            session.files().prompt(),
+            Some(charter_session::Prompt::Restore)
+        ) && let Some(Restoring { path, song, .. }) = &session.files().restoring
             && let Some(restore) = panels::ask_to_restore(ui, &file_name(path.as_deref(), song))
         {
-            self.answer_restore(restore);
+            self.answer_restore(session, restore);
         }
-        if matches!(self.dialogs.pending, Some(Waiting::Asking(_))) {
-            let name = self.song.as_ref().map(|song| self.file_name(song));
+        if matches!(
+            session.files().prompt(),
+            Some(charter_session::Prompt::SaveChanges)
+        ) {
+            let name = session.song().map(|song| Self::file_name(session, song));
             if let Some(answer) = panels::ask_to_save(ui, name.as_deref().unwrap_or_default()) {
-                self.answer_save_changes(answer);
+                self.answer_save_changes(session, answer);
             }
         }
-        self.review_found_timing(ui);
+        if let Some(charter_session::Prompt::ChooseFormat { options, importing }) =
+            session.files().prompt()
+        {
+            self.choose_format(session, ui, &options, importing);
+        }
+        self.review_found_timing(session, ui);
     }
     /// Filters raw key actions through focused text fields, modals and the timing window.
-    pub(super) fn keyboard(&mut self, ui: &Ui) -> Vec<Action> {
+    pub(super) fn keyboard(&mut self, session: &super::Session, ui: &Ui) -> Vec<Action> {
         let lanes = if self.calibration.is_open() {
             0
         } else {
-            self.song.as_ref().map_or(0, editable_lanes)
+            session.song().map_or(0, editable_lanes)
         };
-        let lane_keys = &mut self.typing.lane_keys;
+        let mut empty_keys = keys::LaneKeys::default();
+        let lane_keys = self
+            .open
+            .as_mut()
+            .map_or(&mut empty_keys, |open| &mut open.typing.lane_keys);
         let asked = ui.input(|input| keys::key_actions(input, lanes, lane_keys));
         // A focused widget or a question takes the keyboard, but a lane key coming up still ends
         // its chord.
-        let asking = self.dialogs.asking() || self.calibration.is_open();
+        let asking =
+            self.dialogs.asking(session.files(), session.search()) || self.calibration.is_open();
         // A button that Tab focused wants no letters, so only a text field counts.
         let typing = ui
             .ctx()
@@ -145,44 +182,49 @@ impl Window {
         clippy::cognitive_complexity,
         reason = "one frame, panels in drawing order"
     )]
-    pub fn ui(&mut self, ui: &mut Ui) {
+    pub fn ui(&mut self, ui: &mut Ui, session: &mut super::Session) {
         style::apply(ui.ctx(), &self.fallback_fonts);
         self.frame_time = ui.input(|input| input.time);
-        let scale = self.settings.scale.factor();
+        let scale = session.settings().scale.factor();
         if (ui.ctx().zoom_factor() - scale).abs() > f32::EPSILON {
             ui.ctx().set_zoom_factor(scale);
         }
-        if self.dialogs.leaving == Leaving::Now {
+        if session.files().leaving == Leaving::Now {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-            self.dialogs.leaving = Leaving::Going;
+            self.apply(session, Action::CloseSent);
         }
         if ui.input(|input| input.viewport().close_requested())
-            && self.dialogs.leaving == Leaving::Staying
+            && session.files().leaving == Leaving::Staying
         {
-            if self.modified() {
+            self.apply(session, Action::CloseRequested);
+            if session.files().leaving == Leaving::Staying {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.dialogs.pending = Some(Waiting::Asking(Discard::Close));
-            } else {
-                self.dialogs.leaving = Leaving::Going;
             }
         }
-        self.dialogs(ui);
-        self.open_dropped(ui);
-        self.forget_stale_audio();
-        let mut actions = self.keyboard(ui);
-        let song = self.song.as_ref();
-        let audio_state = self.audio_state();
+        self.dialogs(session, ui);
+        self.open_dropped(session, ui);
+        self.sync_song_view(session);
+        self.apply(session, Action::CheckAudio);
+        let mut actions = self.keyboard(session, ui);
+        let song = session.song();
+        let audio_state = self.audio_state(session);
         let mut dismissed = false;
-        let playing = self.playback.playing.is_some();
+        let playing = session.playback().playing.is_some();
         egui::Panel::top("menu")
             .frame(style::chrome())
             .show(ui, |ui| {
-                let importable = import::offered(self.plugins);
-                let audio_ready = self.audio_file().is_some();
-                let searching = self.dialogs.finding != Finding::Idle;
-                let recent = &self.settings.recent;
-                let formats = (self.songs_importable(), self.song_exportable());
+                let importable = import::offered(session.plugins());
+                let audio_ready = session
+                    .opened()
+                    .and_then(|open| open.editing.audio_file())
+                    .is_some();
+                let searching = session.search().phase() != Finding::Idle;
+                let recent = &session.settings().recent;
+                let formats = (
+                    Self::songs_importable(session),
+                    Self::song_exportable(session),
+                );
                 panels::menu_bar(
                     ui,
                     (song, recent),
@@ -190,80 +232,81 @@ impl Window {
                         playing,
                         importable,
                         (audio_ready, searching),
-                        self.settings.colour_notes_by_layer,
+                        session.settings().colour_notes_by_layer,
                     ),
                     formats,
                     &mut actions,
                 );
             });
         let sounds = (
-            self.settings.metronome,
-            (self.settings.note_ticks, self.settings.tuned_lanes),
-            self.settings.volumes,
+            session.settings().metronome,
+            (
+                session.settings().note_ticks,
+                session.settings().tuned_lanes,
+            ),
+            session.settings().volumes,
         );
         let view = (
-            self.zoom,
-            self.playback.rate,
-            self.playback.playing.is_some(),
-            self.settings.song_panel,
-            self.settings.grid,
+            self.open
+                .as_ref()
+                .map_or_else(notefield::Zoom::default, |open| open.zoom),
+            session.playback().rate,
+            session.playback().playing.is_some(),
+            session.settings().song_panel,
+            session.settings().grid,
         );
         egui::Panel::top("transport")
             .frame(style::toolbar())
             .show(ui, |ui| {
-                panels::transport_bar(ui, self.song.as_ref(), view, sounds, &mut actions);
+                panels::transport_bar(ui, session.song(), view, sounds, &mut actions);
             });
         egui::Panel::bottom("status")
             .frame(style::chrome())
             .show(ui, |ui| {
                 panels::status_bar(
                     ui,
-                    self.song.as_ref(),
-                    (&audio_state, self.playback.playing.is_some()),
+                    session.song(),
+                    (&audio_state, session.playback().playing.is_some()),
                     matches!(&self.ffmpeg_status, settings::FfmpegStatus::Downloading(_))
                         .then_some(audio_state.as_str()),
                     &mut actions,
                 );
             });
-        self.follow_artwork();
-        // The ticks and metronome are mixed in, and the pitch kept or not, as playback starts,
-        // so a change to them plays again from where it is, once the pointer lets go.
-        let changed = self.playback.played_sounds != Some(Sounds::of(&self.settings));
-        if self.playback.playing.is_some() && changed && !ui.input(|input| input.pointer.any_down())
-        {
-            self.replay();
-        }
-        if let Some(text) = self.clipboard.out.take() {
+        if let Some(text) = session.take_clipboard_text() {
             ui.ctx().copy_text(text);
         }
-        if std::mem::take(&mut self.clipboard.request_paste) {
+        if std::mem::take(&mut self.request_paste) {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
         }
         // No text on the clipboard sends no paste, so the notes copied last go instead.
-        match self.clipboard.pasting {
-            Some(PendingPaste { tick, wait: 0 }) => {
-                self.clipboard.pasting = None;
-                self.apply(Action::Here(tick, Box::new(Action::Paste(None))));
+        match self.open.as_ref().and_then(|open| open.pasting) {
+            Some(PendingPaste { wait: 0 }) => {
+                if let Some(open) = &mut self.open {
+                    open.pasting = None;
+                }
+                self.apply(session, Action::Paste(None));
             }
-            Some(PendingPaste { tick, wait }) => {
-                self.clipboard.pasting = Some(PendingPaste {
-                    tick,
-                    wait: wait.saturating_sub(1),
-                });
+            Some(PendingPaste { wait }) => {
+                if let Some(open) = &mut self.open {
+                    open.pasting = Some(PendingPaste {
+                        wait: wait.saturating_sub(1),
+                    });
+                }
                 ui.ctx().request_repaint();
             }
             None => {}
         }
-        let artwork = self
-            .artwork
-            .current
-            .as_mut()
-            .map(|artwork| artwork.shown(ui.ctx()));
-        if let Some(panel_song) = self.song.as_ref().filter(|_| self.settings.song_panel) {
-            let timing = &mut self.timing_drafts;
-            let facts = &mut self.song_drafts;
-            let section = &mut self.section_draft;
+        if let (Some(open), Some(panel_song)) = (
+            self.open.as_mut().filter(|_| session.settings().song_panel),
+            session.song(),
+        ) {
+            let artwork = session
+                .artwork_display()
+                .map(|display| open.artwork.current.shown(ui.ctx(), display));
+            let timing = &mut open.timing_drafts;
+            let facts = &mut open.song_drafts;
+            let section = &mut open.section_draft;
             let refused = egui::Panel::left("song")
                 .frame(style::panel())
                 .default_size(300.0)
@@ -283,51 +326,52 @@ impl Window {
                         .inner
                 })
                 .inner;
-            if refused.is_some() {
-                self.failure = refused;
+            if let Some(why) = refused {
+                self.apply(session, Action::Fail(why));
             }
         }
         egui::CentralPanel::default()
             .frame(style::canvas())
             .show(ui, |ui| {
-                if let Some(failure) = &self.failure {
+                if let Some(failure) = session.failure() {
                     // Over the canvas rather than in its layout, so the notefield never moves
                     // under a drag when a message comes or goes.
                     dismissed = panels::toast(ui, failure);
                 }
-                if let Some(why) = self.song.as_ref().and_then(Song::read_only) {
+                if let Some(why) = session.song().and_then(Song::read_only) {
                     panels::read_only(ui, why);
                 }
-                if let Some(open_song) = self.song.as_ref().filter(|open_song| {
+                if let Some(open_song) = session.song().filter(|open_song| {
                     open_song.document().document().metadata.audio.as_str() == NO_AUDIO
                 }) {
                     panels::no_audio(
                         ui,
-                        self.no_drops,
+                        session.no_drops(),
                         open_song.read_only().is_none(),
                         &mut actions,
                     );
                 }
-                if let Some(active_song) = &self.song {
+                let file = session.opened().and_then(|open| open.editing.audio_file());
+                let length = match Self::loaded(session) {
+                    Some(Loaded::Ready(seconds)) => Some(*seconds),
+                    _ => None,
+                };
+                if let (Some(open), Some(active_song)) = (&mut self.open, session.song()) {
                     let shown = notefield::Shown {
-                        zoom: self.zoom,
-                        direction: self.settings.direction,
+                        zoom: open.zoom,
+                        direction: session.settings().direction,
                         strip: shown_strip(
-                            &self.settings,
-                            self.analysis.waveform.as_ref(),
-                            self.analysis.spectrum.as_ref(),
-                            self.audio_file().as_deref(),
+                            session.settings(),
+                            session.analysis().waveform.as_ref(),
+                            self.spectrum.as_mut(),
+                            file.as_deref(),
                         ),
-                        grid: shown_grid(self.settings.grid, active_song.snap()),
-                        colour_notes_by_layer: self.settings.colour_notes_by_layer,
+                        grid: shown_grid(session.settings().grid, active_song.snap()),
+                        colour_notes_by_layer: session.settings().colour_notes_by_layer,
                     };
-                    let map = self.settings.minimap && active_song.chart().is_some();
-                    let length = match self.loaded() {
-                        Some(Loaded::Ready(seconds)) => Some(*seconds),
-                        _ => None,
-                    };
-                    let reversed = self.settings.direction == Direction::Down;
-                    let notefield = &mut self.notefield;
+                    let map = session.settings().minimap && active_song.chart().is_some();
+                    let reversed = session.settings().direction == Direction::Down;
+                    let notefield = &mut open.notefield;
                     style::stage().show(ui, |ui| {
                         ui.set_min_size(ui.available_size());
                         let whole = ui.available_rect_before_wrap();
@@ -358,28 +402,32 @@ impl Window {
                         ui.allocate_rect(whole, egui::Sense::hover());
                     });
                 } else {
-                    let recent = &self.settings.recent;
-                    let games: Vec<_> = self
-                        .plugins
+                    let recent = &session.settings().recent;
+                    let games: Vec<_> = session
+                        .plugins()
                         .iter()
                         .filter(|plugin| !plugin.song_formats().is_empty())
                         .map(|plugin| plugin.name())
                         .collect();
-                    panels::empty(ui, (self.no_drops, &games, recent), &mut actions);
+                    panels::empty(ui, (session.no_drops(), &games, recent), &mut actions);
                 }
             });
+        let mut settings = session.settings().clone();
         let asked = settings::show(
             ui.ctx(),
-            &mut self.settings,
+            &mut settings,
             &mut self.settings_open,
-            self.autosave.data_folder.as_deref(),
+            session.files().data_folder.as_deref(),
             &self.ffmpeg_status,
         );
+        if &settings != session.settings() {
+            self.apply(session, Action::ReplaceSettings(Box::new(settings)));
+        }
         if asked == Some(settings::Asked::ChooseSnapshotFolder) {
-            self.requests.push(Request::ChooseSnapshotFolder);
+            self.apply(session, Action::ChooseSnapshotFolder);
         }
         if asked == Some(settings::Asked::ChooseFfmpeg) {
-            self.requests.push(Request::ChooseFfmpeg);
+            self.apply(session, Action::ChooseFfmpeg);
         }
         if asked == Some(settings::Asked::InstallFfmpeg)
             && matches!(&self.ffmpeg_status, settings::FfmpegStatus::Missing)
@@ -389,36 +437,37 @@ impl Window {
         if asked == Some(settings::Asked::Calibrate) {
             self.calibration.set_open(true);
         }
-        let kit = self.settings.metronome_sound;
-        let time = (self.frame_time, kit, self.calibration_beat());
-        if let Some(request) =
-            latency::show(ui.ctx(), &mut self.calibration, time, &mut self.settings)
-        {
-            self.requests.push(request);
+        let kit = session.settings().metronome_sound;
+        let time = (self.frame_time, kit, Self::calibration_beat(session));
+        let mut calibration_settings = session.settings().clone();
+        let preview = latency::show(
+            ui.ctx(),
+            &mut self.calibration,
+            time,
+            &mut calibration_settings,
+        );
+        if &calibration_settings != session.settings() {
+            self.apply(
+                session,
+                Action::ReplaceSettings(Box::new(calibration_settings)),
+            );
         }
-        if self.dialogs.finding == Finding::Asking
-            && let Some(download) = panels::ask_to_download_weights(ui, self.dialogs.tracker)
-        {
-            match download {
-                panels::DownloadWeights::Download => {
-                    self.requests.push(Request::DownloadWeights);
-                    self.dialogs.finding = Finding::Downloading(0.0);
-                }
-                panels::DownloadWeights::Cancel => self.dialogs.finding = Finding::Idle,
-            }
+        if let Some(clicks) = preview {
+            self.apply(session, Action::Preview(clicks));
         }
-        if self.dialogs.finding == Finding::NoGpu
+        if session.search().phase() == Finding::Asking
+            && let Some(download) = panels::ask_to_download_weights(ui, session.search().tracker())
+        {
+            self.apply(
+                session,
+                Action::AnswerWeights(download == panels::DownloadWeights::Download),
+            );
+        }
+        if session.search().phase() == Finding::NoGpu
             && let Some(on_cpu) = panels::ask_to_run_on_cpu(ui)
         {
-            match on_cpu {
-                panels::RunOnCpu::Run => {
-                    self.requests.push(Request::FindTimingOnCpu);
-                    self.dialogs.finding = Finding::Running(None);
-                }
-                panels::RunOnCpu::Cancel => self.dialogs.finding = Finding::Idle,
-            }
+            self.apply(session, Action::AnswerCpu(on_cpu == panels::RunOnCpu::Run));
         }
-        self.choose_format(ui);
         if self.dialogs.resetting
             && let Some(answer) = panels::ask_to_reset_timing(ui)
         {
@@ -437,39 +486,36 @@ impl Window {
                 };
                 (f64::from(beat) * 0.5, tone)
             });
-            self.requests.push(Request::Preview {
-                clicks: clicks.collect(),
-                volumes: self.settings.volumes,
-            });
+            self.apply(session, Action::Preview(clicks.collect()));
         }
         import::show(
             ui.ctx(),
-            self.song.as_ref(),
-            self.plugins,
+            session.song(),
+            session.plugins(),
             &mut self.import,
             &mut actions,
         );
         if self.sync.is_open() {
             // The timing window shows the audio whether or not the notefield's waveform is on.
-            let file = self.audio_file();
-            let peaks = self
-                .analysis
+            let file = session.opened().and_then(|open| open.editing.audio_file());
+            let peaks = session
+                .analysis()
                 .waveform
                 .as_ref()
                 .filter(|analysis| Some(analysis.file.as_path()) == file.as_deref())
                 .map(|analysis| analysis.value.as_ref());
-            let onsets = self
-                .analysis
+            let onsets = session
+                .analysis()
                 .onsets
                 .as_ref()
                 .filter(|analysis| Some(analysis.file.as_path()) == file.as_deref())
                 .map_or(&[][..], |analysis| analysis.value.as_ref());
             let inputs = charter_timing::Inputs {
-                song: self.song.as_ref(),
+                song: session.song(),
                 peaks,
                 onsets,
-                playing: self.playback.playing.is_some(),
-                latency_ms: self.settings.audio_latency_ms.ms(),
+                playing: session.playback().playing.is_some(),
+                latency_ms: session.settings().audio_latency_ms.ms(),
             };
             let mut commands = Vec::new();
             charter_timing::show(ui.ctx(), inputs, &mut self.sync, &mut commands);
@@ -478,7 +524,7 @@ impl Window {
                     charter_timing::Command::Edit(edit) => actions.push(Action::Timing(edit)),
                     charter_timing::Command::PlayFrom(tick) => {
                         actions.push(Action::JumpTo(tick));
-                        if self.playback.playing.is_none() {
+                        if session.playback().playing.is_none() {
                             actions.push(Action::TogglePlay);
                         }
                     }
@@ -498,28 +544,19 @@ impl Window {
             }
         }
         if dismissed {
-            self.failure = None;
+            self.apply(session, Action::DismissFailure);
         }
         panels::shortcuts(ui.ctx(), &mut self.help.shortcuts, &mut self.help_filter);
         panels::about(ui.ctx(), &mut self.help.about);
-        let before = self.song.as_ref().map(Song::cursor);
+        let before = session.song().map(Song::cursor);
         for action in actions {
-            self.apply(action);
+            self.apply(session, action);
         }
-        if self.playback.playing.is_some()
-            && let Some(playing_song) = &self.song
-            && Some(playing_song.cursor()) != before
-        {
-            let to = playing_song.timing().time_at(playing_song.cursor());
-            self.requests.push(Request::Seek(to));
-        }
-        self.follow_volumes(ui);
-        if let Some(saving) = self.saving.take() {
-            self.save(saving);
-        }
-        self.autosave(ui.ctx());
-        self.snapshot(ui.ctx());
-        let title = self.title();
+        session.update(Action::EndFrame {
+            cursor_before: before,
+            pointer_down: ui.input(|input| input.pointer.any_down()),
+        });
+        let title = self.title(session);
         if title != self.shown_title {
             self.shown_title.clone_from(&title);
             ui.ctx()
@@ -585,19 +622,19 @@ mod tests {
         harness.get_by_label("Choose FFmpeg").click();
         harness.run();
         assert_eq!(harness.state_mut().take_requests(), [Request::ChooseFfmpeg]);
-        harness
-            .state_mut()
-            .use_ffmpeg_path(std::path::Path::new("/tools/ffmpeg"));
+        harness.state_mut().answer(Answer::UsedFfmpegPath {
+            path: "/tools/ffmpeg".into(),
+        });
         harness.run();
         assert_eq!(harness.state().settings().ffmpeg_path, "/tools/ffmpeg");
     }
 
     #[test]
     fn settings_show_where_the_host_found_ffmpeg_or_that_it_is_missing() {
-        let mut harness = window(Window::new(PLUGINS));
-        harness
-            .state_mut()
-            .ffmpeg_found(Some("/tools/ffmpeg".into()));
+        let mut harness = window(Editor::new(PLUGINS));
+        harness.state_mut().answer(Answer::FfmpegFound {
+            binary: Some("/tools/ffmpeg".into()),
+        });
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
         harness.run();
         harness.get_by_label("Sounds").click();
@@ -605,7 +642,9 @@ mod tests {
         harness.get_by_label("FFmpeg binary").scroll_to_me();
         harness.run();
         assert!(harness.query_by_label("Found: /tools/ffmpeg").is_some());
-        harness.state_mut().ffmpeg_found(None);
+        harness
+            .state_mut()
+            .answer(Answer::FfmpegFound { binary: None });
         harness.run();
         assert!(
             harness
@@ -616,11 +655,11 @@ mod tests {
 
     #[test]
     fn missing_ffmpeg_is_offered_once_even_when_the_user_declines() {
-        let mut first = Window::new(PLUGINS).with_ffmpeg_help(
-            FfmpegPlatform::Linux,
-            Some("sudo apt install ffmpeg".into()),
-        );
-        first.ffmpeg_found(None);
+        let mut first = Editor::new(PLUGINS).with_ffmpeg_help(FfmpegHelp {
+            text: String::new(),
+            offer: FfmpegOffer::Command("sudo apt install ffmpeg".into()),
+        });
+        first.answer(Answer::FfmpegFound { binary: None });
         let mut harness = window(first);
         assert!(harness.query_by_label("Install ffmpeg?").is_some());
         harness.get_by_label("Not now").click();
@@ -632,13 +671,13 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&kept).unwrap()["ffmpeg_offered"],
             true
         );
-        let mut next = Window::new(PLUGINS)
+        let mut next = Editor::new(PLUGINS)
             .with_settings(Settings::from_kept(&kept))
-            .with_ffmpeg_help(
-                FfmpegPlatform::Linux,
-                Some("sudo apt install ffmpeg".into()),
-            );
-        next.ffmpeg_found(None);
+            .with_ffmpeg_help(FfmpegHelp {
+                text: String::new(),
+                offer: FfmpegOffer::Command("sudo apt install ffmpeg".into()),
+            });
+        next.answer(Answer::FfmpegFound { binary: None });
         let next_harness = window(next);
         assert!(next_harness.query_by_label("Install ffmpeg?").is_none());
     }
@@ -649,13 +688,13 @@ mod tests {
             ffmpeg_offered: true,
             ..Settings::default()
         };
-        let mut app = Window::new(PLUGINS)
+        let mut app = Editor::new(PLUGINS)
             .with_settings(settings)
-            .with_ffmpeg_help(
-                FfmpegPlatform::Linux,
-                Some("sudo apt install ffmpeg".into()),
-            );
-        app.ffmpeg_found(None);
+            .with_ffmpeg_help(FfmpegHelp {
+                text: String::new(),
+                offer: FfmpegOffer::Command("sudo apt install ffmpeg".into()),
+            });
+        app.answer(Answer::FfmpegFound { binary: None });
         let mut harness = window(app);
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
         harness.run();
@@ -669,9 +708,9 @@ mod tests {
         harness.get_by_label("Not now").click();
         harness.run();
 
-        harness
-            .state_mut()
-            .ffmpeg_found(Some("/usr/bin/ffmpeg".into()));
+        harness.state_mut().answer(Answer::FfmpegFound {
+            binary: Some("/usr/bin/ffmpeg".into()),
+        });
         harness.run();
         harness.get_by_label("Install help").click();
         harness.run();
@@ -680,11 +719,11 @@ mod tests {
 
     #[test]
     fn linux_install_command_button_copies_the_exact_command() {
-        let mut app = Window::new(PLUGINS).with_ffmpeg_help(
-            FfmpegPlatform::Linux,
-            Some("sudo apt install ffmpeg".into()),
-        );
-        app.ffmpeg_found(None);
+        let mut app = Editor::new(PLUGINS).with_ffmpeg_help(FfmpegHelp {
+            text: String::new(),
+            offer: FfmpegOffer::Command("sudo apt install ffmpeg".into()),
+        });
+        app.answer(Answer::FfmpegFound { binary: None });
         let mut harness = window(app);
         let at = harness.get_by_label("Copy command").rect().center();
         harness.hover_at(at);
@@ -704,15 +743,18 @@ mod tests {
 
     #[test]
     fn ffmpeg_download_progress_is_visible_without_an_open_song() {
-        let mut app = Window::new(PLUGINS).with_ffmpeg_help(FfmpegPlatform::Windows, None);
-        app.ffmpeg_found(None);
+        let mut app = Editor::new(PLUGINS).with_ffmpeg_help(FfmpegHelp {
+            text: String::new(),
+            offer: FfmpegOffer::Download,
+        });
+        app.answer(Answer::FfmpegFound { binary: None });
         let mut harness = window(app);
         harness.get_by_label("Download").click();
         harness.run();
-        assert_eq!(
-            harness.state_mut().take_requests(),
-            [Request::InstallFfmpeg]
-        );
+        assert!(matches!(
+            harness.state_mut().take_requests().as_slice(),
+            [Request::InstallFfmpeg { .. }]
+        ));
         harness.state_mut().ffmpeg_progress(0.42);
         harness.run();
         assert!(harness.query_by_label("Downloading ffmpeg, 42%").is_some());
@@ -720,13 +762,18 @@ mod tests {
 
     #[test]
     fn an_ffmpeg_download_failure_is_shown_and_install_help_can_be_retried() {
-        let mut app = Window::new(PLUGINS).with_ffmpeg_help(FfmpegPlatform::Windows, None);
-        app.ffmpeg_found(None);
+        let mut app = Editor::new(PLUGINS).with_ffmpeg_help(FfmpegHelp {
+            text: String::new(),
+            offer: FfmpegOffer::Download,
+        });
+        app.answer(Answer::FfmpegFound { binary: None });
         let mut harness = window(app);
         harness.get_by_label("Download").click();
         harness.run();
         harness.state_mut().ffmpeg_progress(0.8);
-        harness.state_mut().ffmpeg_failed("checksum mismatch");
+        harness.state_mut().answer_ffmpeg(FfmpegJob::Failed {
+            why: "checksum mismatch".into(),
+        });
         harness.run();
         assert!(
             harness
@@ -746,13 +793,17 @@ mod tests {
 
     #[test]
     fn a_downloaded_binary_becomes_the_configured_path() {
-        let mut app = Window::new(PLUGINS).with_ffmpeg_help(FfmpegPlatform::MacOs, None);
-        app.ffmpeg_found(None);
+        let mut app = Editor::new(PLUGINS).with_ffmpeg_help(FfmpegHelp {
+            text: String::new(),
+            offer: FfmpegOffer::Download,
+        });
+        app.answer(Answer::FfmpegFound { binary: None });
         let mut harness = window(app);
+        harness.state_mut().apply(Action::InstallFfmpeg);
         harness.state_mut().ffmpeg_progress(1.0);
-        harness
-            .state_mut()
-            .ffmpeg_installed(std::path::Path::new("/data/ffmpeg/ffmpeg"));
+        harness.state_mut().answer_ffmpeg(FfmpegJob::Installed {
+            path: "/data/ffmpeg/ffmpeg".into(),
+        });
         harness.run();
         assert_eq!(
             harness.state().settings().ffmpeg_path,
@@ -767,7 +818,7 @@ mod tests {
             scale: 1.5.into(),
             ..Settings::default()
         };
-        let harness = window(Window::new(PLUGINS).with_settings(settings));
+        let harness = window(Editor::new(PLUGINS).with_settings(settings));
         assert!((harness.ctx.zoom_factor() - 1.5).abs() < f32::EPSILON);
     }
 }

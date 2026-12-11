@@ -1,6 +1,6 @@
 //! Timing import and automatic timing discovery.
 
-use super::{Finding, Request, Tracker, Window, found_message, panels};
+use super::{Action, Window, panels};
 
 impl Window {
     /// Loads pasted timing text from a file into the import window.
@@ -8,80 +8,9 @@ impl Window {
         text.clone_into(&mut self.import.text);
         self.import.set_open(true);
     }
-    /// Shows why the chosen timing file could not be read.
-    pub(crate) fn timing_file_failed(&mut self, why: &str) {
-        self.failure = Some(format!("Could not read the timing: {why}"));
-    }
-    /// Shows why another timing job could not start without ending the current one.
-    pub(crate) fn timing_refused(&mut self, why: &str) {
-        self.failure = Some(format!("Finding the timing was refused: {why}"));
-    }
-    /// Starts automatic timing, or asks for tracker weights before it can.
-    pub(super) fn find_timing(&mut self, tracker: Tracker) {
-        if self.dialogs.finding != Finding::Idle {
-            return;
-        }
-        let (Some(song), Some(file)) = (&self.song, self.audio_file()) else {
-            self.failure = Some("Finding the timing needs the song's audio".to_owned());
-            return;
-        };
-        let ticks_per_beat = song.document().document().ticks_per_beat;
-        self.requests.push(Request::FindTiming {
-            file: file.clone(),
-            ticks_per_beat,
-            tracker,
-        });
-        self.dialogs.finding = Finding::Running(None);
-        self.dialogs.finding_for = Some((file, ticks_per_beat));
-        self.dialogs.tracker = tracker;
-    }
-    /// Stops waiting for the search; its late progress and result must not change the song.
-    pub(super) const fn cancel_timing(&mut self) {
-        if matches!(
-            self.dialogs.finding,
-            Finding::Running(_) | Finding::Downloading(_)
-        ) {
-            // ponytail: cancellation stops waiting, not model computation; pass a cancellation
-            // token into the tracker when its worker exposes checkpoints.
-            self.dialogs.finding = Finding::Cancelled;
-        }
-    }
-    /// Offers timing from the host for review, or shows why none was found. Timing found for
-    /// audio or a resolution the open song no longer has is left out.
-    pub(crate) fn timing_found(&mut self, found: Result<charter_core::Timing, String>) {
-        if self.dialogs.finding == Finding::Cancelled {
-            self.dialogs.finding = Finding::Idle;
-            self.dialogs.finding_for = None;
-            return;
-        }
-        self.dialogs.finding = Finding::Idle;
-        let asked = self.dialogs.finding_for.take();
-        let open = self.audio_file().zip(
-            self.song
-                .as_ref()
-                .map(|song| song.document().document().ticks_per_beat),
-        );
-        if self.song.is_none() {
-            return;
-        }
-        match found {
-            Ok(_) if asked != open => {
-                self.failure = Some(
-                    "The timing found no longer fits the open song, so it was not used".into(),
-                );
-            }
-            Ok(timing) => {
-                self.dialogs.finding = Finding::Review;
-                self.dialogs.finding_for = asked;
-                self.dialogs.found = Some(timing);
-                self.failure = None;
-            }
-            Err(why) => self.failure = Some(format!("No timing found: {why}")),
-        }
-    }
     /// Applies the timing the user accepted, or leaves their chart alone.
-    pub(super) fn review_found_timing(&mut self, ui: &egui::Ui) {
-        let Some(timing) = self.dialogs.found.as_ref() else {
+    pub(super) fn review_found_timing(&mut self, session: &mut super::Session, ui: &egui::Ui) {
+        let Some(timing) = session.search().review() else {
             return;
         };
         let count = timing.anchors.len();
@@ -90,28 +19,10 @@ impl Window {
         let Some(answer) = panels::ask_to_use_timing(ui, &summary) else {
             return;
         };
-        let Some(accepted) = self.dialogs.found.take() else {
-            return;
-        };
-        self.dialogs.finding = Finding::Idle;
-        let asked = self.dialogs.finding_for.take();
-        if answer == panels::FoundTiming::Keep {
-            return;
-        }
-        let open = self.audio_file().zip(
-            self.song
-                .as_ref()
-                .map(|song| song.document().document().ticks_per_beat),
+        self.apply(
+            session,
+            Action::ReviewFoundTiming(answer != panels::FoundTiming::Keep),
         );
-        if asked != open {
-            self.failure =
-                Some("The timing found no longer fits the open song, so it was not used".into());
-        } else if let Some(song) = &mut self.song {
-            self.failure = Some(match song.replace_timing(accepted) {
-                Ok(()) => found_message(song),
-                Err(refusal) => format!("The timing found was refused: {refusal}"),
-            });
-        }
     }
 }
 
@@ -120,47 +31,16 @@ mod tests {
     use crate::window::test_support::*;
 
     #[test]
-    fn hidden_notes_stop_ticking_but_the_metronome_keeps_playing() {
-        let mut song = Song::new(charter_editor::demo::song(), PLUGINS);
-        let settings = Settings {
-            note_ticks: true,
-            ..Settings::default()
-        };
-        let before = clicks(
-            &song,
-            &settings,
-            false,
-            (0.0, 30.0),
-            charter_timing::grid::Grid::default(),
-        );
-        assert!(!before.is_empty());
-        song.set_layer_view(LayerIndex::new(0), charter_core::LayerView::Hidden)
-            .unwrap();
-        let after = clicks(
-            &song,
-            &settings,
-            false,
-            (0.0, 30.0),
-            charter_timing::grid::Grid::default(),
-        );
-        assert!(after.is_empty());
-        let metronome = clicks(
-            &song,
-            &settings,
-            true,
-            (0.0, 1.0),
-            charter_timing::grid::Grid::default(),
-        );
-        assert!(!metronome.is_empty());
-    }
-    #[test]
     #[expect(
         clippy::non_ascii_literal,
         reason = "the test locates the Choose audio menu label with its ellipsis"
     )]
     fn read_only_songs_disable_menu_items_that_would_edit_them() {
-        let mut app = Window::new(PLUGINS);
-        app.open(Path::new("example.json"), example());
+        let mut app = Editor::new(PLUGINS);
+        app.answer(Answer::Opened {
+            path: (Path::new("example.json")).to_path_buf(),
+            bytes: (example()).to_vec(),
+        });
         let mut harness = window(app);
 
         harness.get_by_label("File").click();
@@ -215,7 +95,11 @@ mod tests {
         assert!((heard - seconds).abs() < 1e-3, "{heard} {seconds}");
 
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
-        harness.state_mut().settings.notes_keep_time = false;
+        let mut settings = harness.state().settings().clone();
+        settings.notes_keep_time = false;
+        harness
+            .state_mut()
+            .apply(Action::ReplaceSettings(Box::new(settings)));
         harness.run();
         enter_bpm(&mut harness, "175.5", egui::Key::Enter);
         assert_eq!(first_note(&harness).0, tick);
@@ -265,7 +149,7 @@ mod tests {
         harness.set_size(egui::vec2(1000.0, 1100.0));
         harness.run();
         assert!(harness.query_by_label("Remove this timing point").is_none());
-        let add = |view: &Harness<'_, Window>| {
+        let add = |view: &Harness<'_, Editor>| {
             view.get_by_label("Add a timing point here")
                 .accesskit_node()
                 .is_disabled()
@@ -332,7 +216,7 @@ mod tests {
             .type_text("160");
         harness.key_press(egui::Key::Enter);
         harness.run();
-        let song = harness.state().song.as_ref().unwrap();
+        let song = harness.state().song().unwrap();
         assert_eq!(
             song.timing().bpm_at(Tick::new(0)).map(f64::from),
             Some(160.0)
@@ -350,7 +234,7 @@ mod tests {
         harness.run();
         harness.key_press(egui::Key::Enter);
         harness.run();
-        let song = harness.state().song.as_ref().unwrap();
+        let song = harness.state().song().unwrap();
         let meter = song
             .timing()
             .measures_from(Tick::new(0))
@@ -373,8 +257,8 @@ mod tests {
     }
     #[test]
     fn a_read_only_song_shows_its_tempo_without_changing_it() {
-        let mut harness = window(Window::new(&[]));
-        harness.state_mut().open_demo();
+        let mut harness = window(Editor::new(&[]));
+        harness.state_mut().apply(Action::OpenDemo);
         harness.run();
         assert!(
             harness
@@ -421,8 +305,8 @@ mod tests {
     }
     #[test]
     fn a_read_only_song_jumps_to_markers_without_editing_them() {
-        let mut harness = window(Window::new(&[]));
-        harness.state_mut().open_demo();
+        let mut harness = window(Editor::new(&[]));
+        harness.state_mut().apply(Action::OpenDemo);
         harness.run();
         click_in_panel(&mut harness, "Verse");
         assert!(cursor_shows(&harness, "8:0:0"));
@@ -463,7 +347,7 @@ mod tests {
         space(&mut harness);
         harness.state_mut().take_requests();
         // 0.63 s is tick 1209 at 120 BPM; the nearest sixteenth is 1200.
-        harness.state_mut().playhead(0.63);
+        harness.state_mut().answer(Answer::Playhead(0.63));
         harness.run();
         assert!(lanes_at(&harness, 1200).is_empty());
         harness.key_press(egui::Key::Num1);
@@ -484,8 +368,8 @@ mod tests {
         harness.key_up(egui::Key::Num1);
         harness.key_up(egui::Key::Num2);
         harness.run();
-        let bpm = |view: &Harness<'_, Window>| {
-            let song = view.state().song.as_ref().unwrap();
+        let bpm = |view: &Harness<'_, Editor>| {
+            let song = view.state().song().unwrap();
             song.timing().tempo_at(Tick::new(0)).bpm()
         };
         let raised = bpm(&harness);
@@ -531,15 +415,16 @@ mod tests {
             metronome_sound: Kit::PureSine,
             ..Settings::default()
         };
-        let mut app = Window::new(PLUGINS).with_settings(settings);
-        app.open(
-            Path::new("/songs/timed.json"),
-            &serde_json::to_vec(&song).unwrap(),
-        );
+        let mut app = Editor::new(PLUGINS).with_settings(settings);
+        app.answer(Answer::Opened {
+            path: (Path::new("/songs/timed.json")).to_path_buf(),
+            bytes: serde_json::to_vec(&song).unwrap(),
+        });
         let mut harness = window(app);
-        harness
-            .state_mut()
-            .audio_ready(Path::new("/songs/a.ogg"), 4.2);
+        harness.state_mut().answer_audio(AudioJob::Ready {
+            file: (Path::new("/songs/a.ogg")).to_path_buf(),
+            seconds: 4.2,
+        });
         harness.run();
         let clicks = clicks_played(&mut harness);
         let (a, b) = (Tone::Accent(Kit::PureSine), Tone::Beat(Kit::PureSine));
@@ -676,14 +561,16 @@ mod tests {
         let mut harness = syncing();
         let waiting = "The waveform shows once the song's audio loads.";
         assert!(harness.query_by_label(waiting).is_some());
-        harness
-            .state_mut()
-            .waveform_ready(Path::new("other.ogg"), peaks());
+        harness.state_mut().answer_audio(AudioJob::WaveformReady {
+            file: (Path::new("other.ogg")).to_path_buf(),
+            peaks: peaks(),
+        });
         harness.run();
         assert!(harness.query_by_label(waiting).is_some());
-        harness
-            .state_mut()
-            .waveform_ready(Path::new("a.ogg"), peaks());
+        harness.state_mut().answer_audio(AudioJob::WaveformReady {
+            file: (Path::new("a.ogg")).to_path_buf(),
+            peaks: peaks(),
+        });
         harness.run();
         assert!(harness.query_by_label(waiting).is_none());
         assert!(harness.output().shapes.iter().any(|shape| matches!(
@@ -705,7 +592,7 @@ mod tests {
             .type_text("140");
         harness.key_press(egui::Key::Enter);
         harness.run();
-        let song = harness.state().song.as_ref().unwrap();
+        let song = harness.state().song().unwrap();
         assert_eq!(
             song.timing().bpm_at(Tick::new(0)).map(f64::from),
             Some(140.0)
@@ -716,14 +603,16 @@ mod tests {
     fn finding_timing_asks_the_host_to_find_it_in_the_songs_audio() {
         let mut harness = playable();
         find_from_the_menu(&mut harness);
-        assert_eq!(
-            harness.state_mut().take_requests(),
+        assert!(matches!(
+            harness.state_mut().take_requests().as_slice(),
             [Request::FindTiming {
-                file: PathBuf::from("/songs/a.ogg"),
-                ticks_per_beat: charter_core::TicksPerBeat::default(),
-                tracker: crate::Tracker::BeatThis,
-            }]
-        );
+                file,
+                ticks_per_beat,
+                tracker: Tracker::BeatThis,
+                ..
+            }] if file == &PathBuf::from("/songs/a.ogg")
+                && *ticks_per_beat == charter_core::TicksPerBeat::default()
+        ));
         assert!(
             harness
                 .query_by_label_contains("Finding the timing")
@@ -735,7 +624,7 @@ mod tests {
         let mut harness = playable();
         find_from_the_menu(&mut harness);
         harness.state_mut().take_requests();
-        harness.state_mut().weights_needed();
+        harness.state_mut().answer_timing(TimingJob::WeightsNeeded);
         harness.run();
         assert!(harness.query_by_label_contains("81 MB").is_some());
         harness.get_by_label("Cancel").click();
@@ -749,15 +638,17 @@ mod tests {
 
         find_from_the_menu(&mut harness);
         harness.state_mut().take_requests();
-        harness.state_mut().weights_needed();
+        harness.state_mut().answer_timing(TimingJob::WeightsNeeded);
         harness.run();
         harness.get_by_label("Download").click();
         harness.run();
-        assert_eq!(
-            harness.state_mut().take_requests(),
-            [Request::DownloadWeights]
-        );
-        harness.state_mut().weights_progress(0.42);
+        assert!(matches!(
+            harness.state_mut().take_requests().as_slice(),
+            [Request::DownloadWeights { .. }]
+        ));
+        harness
+            .state_mut()
+            .answer_timing(TimingJob::WeightsProgress(0.42));
         harness.run();
         assert!(harness.query_by_label_contains("42%").is_some());
     }
@@ -774,20 +665,24 @@ mod tests {
             .get_by_label("Find timing with Mapperatorinator…")
             .click();
         harness.run();
-        assert_eq!(
-            harness.state_mut().take_requests(),
+        assert!(matches!(
+            harness.state_mut().take_requests().as_slice(),
             [Request::FindTiming {
-                file: PathBuf::from("/songs/a.ogg"),
-                ticks_per_beat: charter_core::TicksPerBeat::default(),
-                tracker: crate::Tracker::Mapperatorinator,
-            }]
-        );
-        harness.state_mut().weights_needed();
+                file,
+                ticks_per_beat,
+                tracker: Tracker::Mapperatorinator,
+                ..
+            }] if file == &PathBuf::from("/songs/a.ogg")
+                && *ticks_per_beat == charter_core::TicksPerBeat::default()
+        ));
+        harness.state_mut().answer_timing(TimingJob::WeightsNeeded);
         harness.run();
         assert!(harness.query_by_label_contains("416 MB").is_some());
         harness.get_by_label("Download").click();
         harness.run();
-        harness.state_mut().weights_progress(0.5);
+        harness
+            .state_mut()
+            .answer_timing(TimingJob::WeightsProgress(0.5));
         harness.run();
         assert!(
             harness
@@ -801,7 +696,7 @@ mod tests {
         let mut harness = playable();
         find_from_the_menu(&mut harness);
         harness.state_mut().take_requests();
-        harness.state_mut().gpu_missing();
+        harness.state_mut().answer_timing(TimingJob::GpuMissing);
         harness.run();
         assert!(
             harness
@@ -819,15 +714,17 @@ mod tests {
 
         find_from_the_menu(&mut harness);
         harness.state_mut().take_requests();
-        harness.state_mut().gpu_missing();
+        harness.state_mut().answer_timing(TimingJob::GpuMissing);
         harness.run();
         harness.get_by_label("Run on the CPU").click();
         harness.run();
-        assert_eq!(
-            harness.state_mut().take_requests(),
-            [Request::FindTimingOnCpu]
-        );
-        harness.state_mut().finding_progress(0.25);
+        assert!(matches!(
+            harness.state_mut().take_requests().as_slice(),
+            [Request::FindTimingOnCpu { .. }]
+        ));
+        harness
+            .state_mut()
+            .answer_timing(TimingJob::FindingProgress(0.25));
         harness.run();
         assert!(
             harness
@@ -847,7 +744,9 @@ mod tests {
             "events": []
         }))
         .unwrap();
-        harness.state_mut().timing_found(Ok(found));
+        harness
+            .state_mut()
+            .answer_timing(TimingJob::Found(Ok(found)));
         harness.run();
         assert_eq!(anchor_seconds(&harness), before);
         assert!(harness.query_by_label("Use the timing found?").is_some());
@@ -868,9 +767,11 @@ mod tests {
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
         harness.run();
         assert_eq!(anchor_seconds(&harness), before);
-        harness
-            .state_mut()
-            .timing_found(Err("the tracker would not load".to_owned()));
+        find_from_the_menu(&mut harness);
+        harness.state_mut().take_requests();
+        harness.state_mut().answer_timing(TimingJob::Found(Err(
+            "the tracker would not load".to_owned()
+        )));
         harness.run();
         assert!(harness.query_by_label_contains("would not load").is_some());
     }
@@ -886,7 +787,9 @@ mod tests {
             "events": []
         }))
         .unwrap();
-        harness.state_mut().timing_found(Ok(found));
+        harness
+            .state_mut()
+            .answer_timing(TimingJob::Found(Ok(found)));
         harness.run();
         assert_eq!(anchor_seconds(&harness), before);
         harness.get_by_label("Keep the current timing").click();
@@ -900,8 +803,19 @@ mod tests {
         let mut harness = playable();
         let before = anchor_seconds(&harness);
         find_from_the_menu(&mut harness);
-        harness.state_mut().take_requests();
-        harness.state_mut().finding_progress(0.25);
+        let requests = harness.state_mut().take_requests();
+        let [
+            Request::FindTiming {
+                ticket: requested, ..
+            },
+        ] = requests.as_slice()
+        else {
+            panic!("expected timing request");
+        };
+        let ticket = *requested;
+        harness
+            .state_mut()
+            .answer_timing(TimingJob::FindingProgress(0.25));
         harness.run();
         assert!(
             harness
@@ -915,7 +829,10 @@ mod tests {
                 .query_by_label_contains("Finding the timing")
                 .is_none()
         );
-        harness.state_mut().finding_progress(0.9);
+        harness.state_mut().answer(Answer::Timing {
+            ticket,
+            result: TimingJob::FindingProgress(0.9),
+        });
         harness.run();
         assert!(
             harness
@@ -928,7 +845,10 @@ mod tests {
             "events": []
         }))
         .unwrap();
-        harness.state_mut().timing_found(Ok(found));
+        harness.state_mut().answer(Answer::Timing {
+            ticket,
+            result: TimingJob::Found(Ok(found)),
+        });
         harness.run();
         assert_eq!(anchor_seconds(&harness), before);
         assert!(harness.state().message().is_none());
@@ -943,16 +863,27 @@ mod tests {
     fn the_download_status_offers_cancellation_and_does_not_resume_when_cancelled() {
         let mut harness = playable();
         find_from_the_menu(&mut harness);
-        harness.state_mut().take_requests();
-        harness.state_mut().weights_needed();
+        let requests = harness.state_mut().take_requests();
+        let [
+            Request::FindTiming {
+                ticket: requested, ..
+            },
+        ] = requests.as_slice()
+        else {
+            panic!("expected timing request");
+        };
+        let ticket = *requested;
+        harness.state_mut().answer_timing(TimingJob::WeightsNeeded);
         harness.run();
         harness.get_by_label("Download").click();
         harness.run();
-        assert_eq!(
-            harness.state_mut().take_requests(),
-            [Request::DownloadWeights]
-        );
-        harness.state_mut().weights_progress(0.42);
+        assert!(matches!(
+            harness.state_mut().take_requests().as_slice(),
+            [Request::DownloadWeights { .. }]
+        ));
+        harness
+            .state_mut()
+            .answer_timing(TimingJob::WeightsProgress(0.42));
         harness.run();
         assert!(
             harness
@@ -961,12 +892,16 @@ mod tests {
         );
         harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Escape);
         harness.run();
-        harness.state_mut().weights_progress(0.8);
+        harness.state_mut().answer(Answer::Timing {
+            ticket,
+            result: TimingJob::WeightsProgress(0.8),
+        });
         harness.run();
         assert!(harness.query_by_label_contains("Downloading the").is_none());
-        harness
-            .state_mut()
-            .timing_found(Err("download could not finish".to_owned()));
+        harness.state_mut().answer(Answer::Timing {
+            ticket,
+            result: TimingJob::Found(Err("download could not finish".to_owned())),
+        });
         harness.run();
         assert!(harness.state().message().is_none());
     }
@@ -975,9 +910,9 @@ mod tests {
         let mut harness = playable();
         find_from_the_menu(&mut harness);
         harness.state_mut().take_requests();
-        harness
-            .state_mut()
-            .timing_refused("a timing search is already running");
+        harness.state_mut().answer_timing(TimingJob::Refused {
+            why: ("a timing search is already running").to_owned(),
+        });
 
         assert!(
             harness
@@ -986,7 +921,10 @@ mod tests {
                 .unwrap()
                 .contains("already running")
         );
-        assert_eq!(harness.state().dialogs.finding, Finding::Running(None));
+        assert_eq!(
+            harness.state().session.search().phase(),
+            Finding::Running(None)
+        );
 
         let found: charter_core::Timing = serde_json::from_value(serde_json::json!({
             "anchors": [ { "tick": 0, "seconds": 3.616 } ],
@@ -994,7 +932,9 @@ mod tests {
             "events": []
         }))
         .unwrap();
-        harness.state_mut().timing_found(Ok(found));
+        harness
+            .state_mut()
+            .answer_timing(TimingJob::Found(Ok(found)));
         harness.run();
         assert_eq!(anchor_seconds(&harness), [0.0]);
         harness.get_by_label("Use it").click();
@@ -1004,25 +944,15 @@ mod tests {
     #[test]
     fn resetting_the_timing_asks_first_then_leaves_120_bpm_from_zero_in_one_step() {
         let mut harness = editable_demo();
-        let before = harness
-            .state()
-            .song
-            .as_ref()
-            .unwrap()
-            .timing()
-            .events
-            .clone();
+        let before = harness.state().song().unwrap().timing().events.clone();
         reset_from_the_menu(&mut harness);
         harness.get_by_label("Cancel").click();
         harness.run();
-        assert_eq!(
-            harness.state().song.as_ref().unwrap().timing().events,
-            before
-        );
+        assert_eq!(harness.state().song().unwrap().timing().events, before);
         reset_from_the_menu(&mut harness);
         harness.get_by_label("Reset").click();
         harness.run();
-        let song = harness.state().song.as_ref().unwrap();
+        let song = harness.state().song().unwrap();
         assert_eq!(song.timing().tempo.to_string(), "120");
         assert_eq!(
             serde_json::to_value(song.timing().anchors[0].seconds).unwrap(),
@@ -1030,10 +960,7 @@ mod tests {
         );
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
         harness.run();
-        assert_eq!(
-            harness.state().song.as_ref().unwrap().timing().events,
-            before
-        );
+        assert_eq!(harness.state().song().unwrap().timing().events, before);
     }
     #[test]
     fn v_lays_the_rows_out_in_seconds_and_a_click_anchors_the_moment_under_it() {
@@ -1268,11 +1195,11 @@ mod tests {
         };
         let first = charter_stepmania::Plugin.new_song(&draft).unwrap();
         let second = charter_ttr::Plugin.new_song(&draft).unwrap();
-        let mut app = Window::new(CONTEXT_IMPORTING);
-        app.open(
-            Path::new("/songs/stepmania.json"),
-            &first.to_json().unwrap(),
-        );
+        let mut app = Editor::new(CONTEXT_IMPORTING);
+        app.answer(Answer::Opened {
+            path: (Path::new("/songs/stepmania.json")).to_path_buf(),
+            bytes: first.to_json().unwrap(),
+        });
         let mut harness = window(app);
 
         harness.state_mut().timing_file_read("0.895");
@@ -1284,9 +1211,10 @@ mod tests {
         );
         harness.get_by_label("Close window").click();
         harness.run();
-        harness
-            .state_mut()
-            .open(Path::new("/songs/ttr.json"), &second.to_json().unwrap());
+        harness.state_mut().answer(Answer::Opened {
+            path: (Path::new("/songs/ttr.json")).to_path_buf(),
+            bytes: second.to_json().unwrap(),
+        });
         harness.run();
         harness.query_all_by_label("Timing").next().unwrap().click();
         harness.run();
@@ -1377,8 +1305,7 @@ mod tests {
         let meter = serde_json::json!({ "tick": 960, "kind": { "time_signature": [3, 4] } });
         let mut document = harness
             .state()
-            .song
-            .as_ref()
+            .song()
             .unwrap()
             .document()
             .document()
@@ -1388,7 +1315,10 @@ mod tests {
             .events
             .push(serde_json::from_value(meter).unwrap());
         let bytes = serde_json::to_vec(&document).unwrap();
-        harness.state_mut().open(Path::new("timed.json"), &bytes);
+        harness.state_mut().answer(Answer::Opened {
+            path: (Path::new("timed.json")).to_path_buf(),
+            bytes,
+        });
         harness.run();
         let x = field(&harness).columns.timing_x();
         let (from, to) = (on_line(&harness, x, 960), on_line(&harness, x, 1920));
@@ -1414,11 +1344,14 @@ mod tests {
     }
     #[test]
     fn the_handles_of_a_read_only_song_stay_put() {
-        let mut harness = timed_song();
-        harness.state_mut().plugins = &[];
-        let song = harness.state().song.as_ref().unwrap().document().clone();
-        harness.state_mut().song = Some(Song::new(song, &[]));
-        harness.run();
+        let timed = timed_song();
+        let bytes = timed.state().song().unwrap().document().to_json().unwrap();
+        let mut app = Editor::new(&[]);
+        app.answer(Answer::Opened {
+            path: PathBuf::from("timed.json"),
+            bytes,
+        });
+        let mut harness = window(app);
         let before = moments(&harness);
         let x = field(&harness).columns.timing_x();
         let (from, to) = (on_line(&harness, x, 960), on_line(&harness, x, 1920));
@@ -1437,11 +1370,11 @@ mod tests {
             "timing": { "offset_seconds": 0.0, "events": [ { "tick": 0, "kind": { "bpm": 120.0 } } ] },
             "charts": [ { "name": "Easy", "lanes": 4 } ]
         });
-        let mut app = Window::new(PICKY);
-        app.open(
-            Path::new("small.json"),
-            &serde_json::to_vec(&small).unwrap(),
-        );
+        let mut app = Editor::new(PICKY);
+        app.answer(Answer::Opened {
+            path: (Path::new("small.json")).to_path_buf(),
+            bytes: serde_json::to_vec(&small).unwrap(),
+        });
         let mut harness = window(app);
         harness.key_press(egui::Key::Num4);
         harness.run();
@@ -1538,34 +1471,6 @@ mod tests {
         assert!(harness.query_by_label("Row at 0.0 s").is_some());
     }
     #[test]
-    fn a_read_only_song_refuses_edits_from_actions_without_changing_its_document() {
-        let mut app = Window::new(&[]);
-        app.open(Path::new("four.json"), &four_taps());
-        let before = app.song.as_ref().unwrap().document().to_json().unwrap();
-        for action in [
-            Action::Place {
-                tick: Tick::new(1920),
-                lane: LaneIndex::new(0),
-                note: Note::Tap,
-            },
-            Action::SetSection("Verse".to_owned()),
-            Action::ToggleBookmark,
-            Action::NudgeBpm(1.0),
-            Action::SetOffset(charter_core::Origin::try_from(0.1).unwrap()),
-        ] {
-            app.apply(action);
-            assert!(
-                app.message()
-                    .is_some_and(|message| message.starts_with("Refused:"))
-            );
-            assert_eq!(
-                app.song.as_ref().unwrap().document().to_json().unwrap(),
-                before
-            );
-        }
-        assert!(!app.song.as_ref().unwrap().is_modified());
-    }
-    #[test]
     fn a_failed_timing_search_keeps_the_original_timing_and_stops_searching() {
         let mut harness = playable();
         let before = anchor_seconds(&harness);
@@ -1573,7 +1478,7 @@ mod tests {
         harness.state_mut().take_requests();
         harness
             .state_mut()
-            .timing_found(Err("no beats detected".to_owned()));
+            .answer_timing(TimingJob::Found(Err("no beats detected".to_owned())));
         harness.run();
         assert_eq!(anchor_seconds(&harness), before);
         assert!(
@@ -1592,9 +1497,11 @@ mod tests {
         let mut harness = playable();
         find_from_the_menu(&mut harness);
         harness.state_mut().take_requests();
-        harness
-            .state_mut()
-            .open(Path::new("/other/four.json"), &four_taps());
+        let ticket = harness.state().session.timing_ticket().unwrap();
+        harness.state_mut().answer(Answer::Opened {
+            path: (Path::new("/other/four.json")).to_path_buf(),
+            bytes: four_taps(),
+        });
         harness.run();
         let before = anchor_seconds(&harness);
         let found = serde_json::from_value(serde_json::json!({
@@ -1603,23 +1510,29 @@ mod tests {
             "events": []
         }))
         .unwrap();
-        harness.state_mut().timing_found(Ok(found));
+        harness.state_mut().answer(Answer::Timing {
+            ticket,
+            result: TimingJob::Found(Ok(found)),
+        });
         harness.run();
         assert_eq!(anchor_seconds(&harness), before);
     }
     #[test]
     fn a_timing_result_for_a_song_that_cannot_be_edited_is_refused() {
-        let mut app = Window::new(&[]);
-        app.open(Path::new("four.json"), &four_taps());
-        let before = app.song.as_ref().unwrap().document().to_json().unwrap();
+        let mut app = Editor::new(&[]);
+        app.answer(Answer::Opened {
+            path: (Path::new("four.json")).to_path_buf(),
+            bytes: four_taps(),
+        });
+        let before = app.song().unwrap().document().to_json().unwrap();
         let found = serde_json::from_value(serde_json::json!({
             "anchors": [{ "tick": 0, "seconds": 1.0 }],
             "tempo": 120.0,
             "events": []
         }))
         .unwrap();
-        app.find_timing(Tracker::BeatThis);
-        app.timing_found(Ok(found));
+        app.apply(Action::FindTiming(Tracker::BeatThis));
+        app.answer_timing(TimingJob::Found(Ok(found)));
         let mut harness = window(app);
         harness.get_by_label("Use it").click();
         harness.run();
@@ -1630,29 +1543,33 @@ mod tests {
                 .is_some_and(|message| message.contains("timing found was refused"))
         );
         assert_eq!(
-            reviewed
-                .song
-                .as_ref()
-                .unwrap()
-                .document()
-                .to_json()
-                .unwrap(),
+            reviewed.song().unwrap().document().to_json().unwrap(),
             before
         );
 
-        let mut empty = Window::new(PLUGINS);
-        empty.weights_needed();
-        empty.timing_found(Ok(fresh_timing()));
-        assert_eq!(empty.dialogs.finding, Finding::Idle);
-        assert!(empty.song.is_none());
+        let mut empty = Editor::new(PLUGINS);
+        empty.apply(Action::InstallFfmpeg);
+        let unrelated = empty.session.ffmpeg_ticket().unwrap();
+        empty.answer(Answer::Timing {
+            ticket: unrelated,
+            result: TimingJob::WeightsNeeded,
+        });
+        empty.answer(Answer::Timing {
+            ticket: unrelated,
+            result: TimingJob::Found(Ok(fresh_timing())),
+        });
+        assert_eq!(empty.session.search().phase(), Finding::Idle);
+        assert!(empty.open.is_none());
     }
     #[test]
     fn a_timing_file_read_opens_the_import_and_a_read_failure_explains_it() {
-        let mut app = Window::new(PLUGINS);
+        let mut app = Editor::new(PLUGINS);
         app.timing_file_read("not timing");
         assert!(app.import.is_open());
         assert_eq!(app.import.text, "not timing");
-        app.timing_file_failed("permission denied");
+        app.answer(Answer::TimingFileFailed {
+            why: ("permission denied").to_owned(),
+        });
         assert_eq!(
             app.message(),
             Some("Could not read the timing: permission denied")

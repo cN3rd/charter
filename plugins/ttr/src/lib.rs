@@ -1037,7 +1037,7 @@ fn track_folder(
     if audio.is_none() {
         report.add("how long the audio lasts, which info.plist holds, as the audio has not loaded");
     }
-    let common = charter_core::TimeSignature::default().numerator;
+    let common = TimeSignature::default().numerator;
     let tempo = track.levels.iter().flat_map(|level| &level.tempo);
     if tempo.into_iter().any(|change| change.meter != common) {
         report.add("the meter, which a .ttr2_track does not hold");
@@ -1840,8 +1840,8 @@ mod tests {
         ));
     }
 
-    fn new_song(layout: usize, charts: &[&str]) -> charter_core::NewSong {
-        charter_core::NewSong {
+    fn new_song(layout: usize, charts: &[&str]) -> NewSong {
+        NewSong {
             metadata: Metadata {
                 title: "t".to_owned(),
                 artist: "a".to_owned(),
@@ -1859,8 +1859,8 @@ mod tests {
         }
     }
 
-    fn levelled(charts: &[(&str, usize)]) -> charter_core::NewSong {
-        charter_core::NewSong {
+    fn levelled(charts: &[(&str, usize)]) -> NewSong {
+        NewSong {
             charts: charts
                 .iter()
                 .map(|&(name, level)| charter_core::NewChart {

@@ -10,7 +10,7 @@ use std::f32::consts::FRAC_PI_2;
 use super::{Beat, Direction, Lanes};
 
 /// A made-up song in one ruleset, and how that ruleset draws its column.
-pub struct Mock {
+pub(crate) struct Mock {
     /// The game, as the mock switcher names it.
     pub game: &'static str,
     /// Name shown in the song panel, independent of the ruleset.
@@ -48,23 +48,23 @@ pub struct Mock {
 
 impl Mock {
     /// Number of playable lanes, capped to the lane count's `u16` range.
-    pub fn lanes(&self) -> u16 {
+    pub(crate) fn lanes(&self) -> u16 {
         u16::try_from(self.keys.len()).unwrap_or(u16::MAX)
     }
 
     /// How wide the lanes and any playfield beyond them are.
-    pub fn playfield_w(&self) -> f32 {
+    pub(crate) fn playfield_w(&self) -> f32 {
         f32::from(self.lanes()) * self.lane_w + 2.0 * self.sky_w
     }
 
     /// How wide the ruleset's column is, side view included.
-    pub fn width(&self) -> f32 {
+    pub(crate) fn width(&self) -> f32 {
         self.playfield_w() + self.side.map_or(0.0, |(_, width)| width)
     }
 }
 
 /// Songs offered by the ruleset switcher, in display order.
-pub const ALL: [&Mock; 5] = [
+pub(crate) const ALL: [&Mock; 5] = [
     &STEPMANIA,
     &TAP_TAP_REVENGE,
     &OSU_MANIA,
@@ -98,7 +98,7 @@ const GREY: Color32 = Color32::from_gray(150);
 const SKY: Color32 = Color32::from_rgba_unmultiplied_const(70, 90, 180, 28);
 
 /// Mock dance chart with stops, a tempo change and a warp warning.
-pub const STEPMANIA: Mock = Mock {
+pub(crate) const STEPMANIA: Mock = Mock {
     game: "StepMania",
     title: "Anthem",
     charts: &[

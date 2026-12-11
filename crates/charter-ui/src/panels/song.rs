@@ -495,7 +495,7 @@ mod tests {
 
     #[test]
     fn expanded_chart_settings_and_samples_show_their_values() {
-        let mut document: serde_json::Value =
+        let mut document: Value =
             serde_json::from_slice(&charter_editor::demo::song().to_json().unwrap()).unwrap();
         document["charts"][0]["settings"] = serde_json::json!({"level": 7});
         document["samples"]["drum"] = serde_json::json!("kick.wav");
@@ -653,9 +653,9 @@ mod tests {
 
     #[test]
     fn a_chart_without_lanes_is_named_as_such_in_the_song_panel() {
-        let mut document: serde_json::Value =
+        let mut document: Value =
             serde_json::from_slice(&charter_editor::demo::song().to_json().unwrap()).unwrap();
-        document["charts"][0]["lanes"] = serde_json::Value::Null;
+        document["charts"][0]["lanes"] = Value::Null;
         document["charts"][0]["objects"] = serde_json::json!([]);
         let song = Song::open(&serde_json::to_vec(&document).unwrap(), &[]).unwrap();
         let mut harness = Harness::builder().build_ui_state(
@@ -689,14 +689,17 @@ mod tests {
                 charts: vec![charter_core::NewChart::named("Hard")],
             })
             .unwrap();
-        let mut app = crate::Window::new(PLUGINS);
-        app.open(
-            std::path::Path::new("double.json"),
-            &song.to_json().unwrap(),
-        );
+        let mut app = crate::window::test_support::Editor::new(PLUGINS);
+        app.answer(charter_session::Answer::Opened {
+            path: (std::path::Path::new("double.json")).to_path_buf(),
+            bytes: song.to_json().unwrap(),
+        });
         let mut harness = Harness::builder()
             .with_size(egui::vec2(800.0, 600.0))
-            .build_ui_state(|ui, app: &mut crate::Window| app.ui(ui), app);
+            .build_ui_state(
+                |ui, app: &mut crate::window::test_support::Editor| app.ui(ui),
+                app,
+            );
         harness.run();
         let before = harness.get_by_label("Notefield").rect().width();
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::B);
@@ -956,7 +959,7 @@ mod tests {
         harness.run();
         assert!(harness.state().2.contains(&Action::SetLayerView(
             LayerIndex::new(0),
-            charter_core::LayerView::Ghosted
+            LayerView::Ghosted
         )));
     }
 

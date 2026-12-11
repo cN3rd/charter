@@ -36,11 +36,11 @@ pub(crate) enum BarsPerRow {
 
 impl BarsPerRow {
     /// Choices in toolbar order.
-    pub const ALL: [Self; 4] = [Self::Half, Self::One, Self::Two, Self::Four];
+    pub(crate) const ALL: [Self; 4] = [Self::Half, Self::One, Self::Two, Self::Four];
 
     /// Bar count represented by this choice.
     #[must_use]
-    pub const fn bars(self) -> f64 {
+    pub(crate) const fn bars(self) -> f64 {
         match self {
             Self::Half => 0.5,
             Self::One => 1.0,
@@ -55,7 +55,7 @@ impl BarsPerRow {
         clippy::non_ascii_literal,
         reason = "the half-bar row option displays the ½ glyph"
     )]
-    pub const fn name(self) -> &'static str {
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Half => "½ bar",
             Self::One => "1 bar",
@@ -81,11 +81,11 @@ pub(crate) enum SecondsPerRow {
 
 impl SecondsPerRow {
     /// Choices in toolbar order.
-    pub const ALL: [Self; 4] = [Self::One, Self::Two, Self::Four, Self::Eight];
+    pub(crate) const ALL: [Self; 4] = [Self::One, Self::Two, Self::Four, Self::Eight];
 
     /// Audio duration represented by this choice.
     #[must_use]
-    pub const fn seconds(self) -> f64 {
+    pub(crate) const fn seconds(self) -> f64 {
         match self {
             Self::One => 1.0,
             Self::Two => 2.0,
@@ -96,7 +96,7 @@ impl SecondsPerRow {
 
     /// Short label for the toolbar.
     #[must_use]
-    pub const fn name(self) -> &'static str {
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::One => "1 s",
             Self::Two => "2 s",
@@ -138,7 +138,7 @@ pub(crate) struct Bars<'a> {
 impl<'a> Bars<'a> {
     /// The measures from the one holding `from` to the one holding `to`, and `tail` more.
     #[must_use]
-    pub fn new(timing: Valid<'a, Timing>, from: Tick, to: Tick, tail: usize) -> Self {
+    pub(crate) fn new(timing: Valid<'a, Timing>, from: Tick, to: Tick, tail: usize) -> Self {
         let mut measures: Vec<Measure> = timing
             .measures_from(from)
             .take_while(|measure| measure.start <= to)
@@ -158,19 +158,19 @@ impl<'a> Bars<'a> {
 
     /// These bars, laid out by `layout`.
     #[must_use]
-    pub fn laid_out(self, layout: Layout) -> Self {
+    pub(crate) fn laid_out(self, layout: Layout) -> Self {
         Self { layout, ..self }
     }
 
     /// Whether positions in these rows count bars or seconds.
     #[must_use]
-    pub const fn layout(&self) -> Layout {
+    pub(crate) const fn layout(&self) -> Layout {
         self.layout
     }
 
     /// Where the rows lay `tick` out, which may be between ticks: its bar position, or its time.
     #[must_use]
-    pub fn position(&self, tick: f64) -> f64 {
+    pub(crate) fn position(&self, tick: f64) -> f64 {
         match self.layout {
             Layout::Bars => self.bar_of(tick),
             Layout::Time => seconds_at_tick(self.timing, tick),
@@ -179,7 +179,7 @@ impl<'a> Bars<'a> {
 
     /// The tick, maybe between ticks, the rows lay out at `position`.
     #[must_use]
-    pub fn tick_at_position(&self, position: f64) -> f64 {
+    pub(crate) fn tick_at_position(&self, position: f64) -> f64 {
         match self.layout {
             Layout::Bars => self.tick_at(position),
             Layout::Time => tick_at_seconds(self.timing, position),
@@ -188,7 +188,7 @@ impl<'a> Bars<'a> {
 
     /// The measure holding `tick`, among these.
     #[must_use]
-    pub fn measure_at(&self, tick: f64) -> Option<&Measure> {
+    pub(crate) fn measure_at(&self, tick: f64) -> Option<&Measure> {
         let at = self
             .measures
             .partition_point(|measure| start(measure) <= tick)
@@ -198,13 +198,13 @@ impl<'a> Bars<'a> {
 
     /// Measures used for translating ticks into bar positions.
     #[must_use]
-    pub fn measures(&self) -> &[Measure] {
+    pub(crate) fn measures(&self) -> &[Measure] {
         &self.measures
     }
 
     /// The bar position of `tick`, which may be between ticks.
     #[must_use]
-    pub fn bar_of(&self, tick: f64) -> f64 {
+    pub(crate) fn bar_of(&self, tick: f64) -> f64 {
         let at = self
             .measures
             .partition_point(|measure| start(measure) <= tick)
@@ -218,7 +218,7 @@ impl<'a> Bars<'a> {
 
     /// The tick, maybe between ticks, at bar position `bar`.
     #[must_use]
-    pub fn tick_at(&self, bar: f64) -> f64 {
+    pub(crate) fn tick_at(&self, bar: f64) -> f64 {
         let (Some(first), Some(last)) = (self.measures.first(), self.measures.last()) else {
             return 0.0;
         };
@@ -234,7 +234,7 @@ impl<'a> Bars<'a> {
     /// The rows the bars make, `per` bars a row in the bar layout or `seconds` a row in the time
     /// layout, each showing a tenth of its length from before it.
     #[must_use]
-    pub fn rows(&self, per: BarsPerRow, seconds: SecondsPerRow) -> Vec<Span> {
+    pub(crate) fn rows(&self, per: BarsPerRow, seconds: SecondsPerRow) -> Vec<Span> {
         let (Some(first), Some(last)) = (self.measures.first(), self.measures.last()) else {
             return Vec::new();
         };
@@ -385,28 +385,28 @@ pub(crate) struct Row {
 impl Row {
     /// Where the position `position` lies across the row.
     #[must_use]
-    pub fn x_of(&self, position: f64) -> f32 {
+    pub(crate) fn x_of(&self, position: f64) -> f32 {
         let across = float_to_f32((position - self.from) / (self.to - self.from));
         self.rect.left() + across * self.rect.width()
     }
 
     /// The position at `x`.
     #[must_use]
-    pub fn position_at(&self, x: f32) -> f64 {
+    pub(crate) fn position_at(&self, x: f32) -> f64 {
         let across = f64::from((x - self.rect.left()) / self.rect.width());
         self.from + across * (self.to - self.from)
     }
 
     /// Screen x-coordinate of `tick` in the row's layout.
     #[must_use]
-    pub fn x(&self, bars: &Bars, tick: Tick) -> f32 {
+    pub(crate) fn x(&self, bars: &Bars, tick: Tick) -> f32 {
         let at = float_from_i64(i64::from(tick));
         self.x_of(bars.position(at))
     }
 
     /// The tick nearest `x`.
     #[must_use]
-    pub fn tick_at(&self, bars: &Bars, x: f32) -> Tick {
+    pub(crate) fn tick_at(&self, bars: &Bars, x: f32) -> Tick {
         let tick = bars.tick_at_position(self.position_at(x)).round();
         let tick = float_to_i32(tick);
         Tick::new(tick)
@@ -414,7 +414,7 @@ impl Row {
 
     /// The moment of the audio at `x`, between ticks as finely as the row draws.
     #[must_use]
-    pub fn seconds_at(&self, bars: &Bars, timing: Valid<'_, Timing>, x: f32) -> f64 {
+    pub(crate) fn seconds_at(&self, bars: &Bars, timing: Valid<'_, Timing>, x: f32) -> f64 {
         match bars.layout {
             Layout::Bars => seconds_at_tick(timing, bars.tick_at(self.position_at(x))),
             Layout::Time => self.position_at(x),
@@ -423,14 +423,14 @@ impl Row {
 
     /// Whether `tick` shows in this row.
     #[must_use]
-    pub fn holds(&self, bars: &Bars, tick: Tick) -> bool {
+    pub(crate) fn holds(&self, bars: &Bars, tick: Tick) -> bool {
         let position = bars.position(float_from_i64(i64::from(tick)));
         position >= self.from && position < self.to
     }
 
     /// The whole row on screen, header and strip included.
     #[must_use]
-    pub fn whole(&self) -> Rect {
+    pub(crate) fn whole(&self) -> Rect {
         Rect::from_min_max(
             pos2(self.rect.left() - GUTTER, self.rect.top()),
             self.rect.max,
@@ -889,7 +889,7 @@ mod tests {
         assert!(harness.output().shapes.iter().any(|shape| {
             matches!(
                 &shape.shape,
-                egui::Shape::LineSegment { stroke, .. } if stroke.color == style::TIMING_WAVE
+                Shape::LineSegment { stroke, .. } if stroke.color == style::TIMING_WAVE
             )
         }));
     }

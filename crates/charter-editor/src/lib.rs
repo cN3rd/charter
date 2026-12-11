@@ -2,12 +2,26 @@
 //! notes placed, stretched and removed under the song's ruleset plugin, the selection, undo and
 //! redo, whether there are unsaved changes, and a demo song to try that on.
 
+pub mod artwork;
 pub mod demo;
 mod edit;
+pub mod editing;
+pub mod exchange;
+pub mod file_flow;
+mod open_song;
+pub mod playback;
 mod points;
+pub mod recovery;
 mod song;
 mod sync;
+pub mod timing_search;
 
+#[expect(
+    clippy::pub_use,
+    clippy::useless_attribute,
+    reason = "per-song file state and recovery deadlines are part of charter-editor's API"
+)]
+pub use open_song::{Deadline, DeadlineAction, NO_AUDIO, OpenSong};
 #[expect(
     clippy::pub_use,
     clippy::useless_attribute,

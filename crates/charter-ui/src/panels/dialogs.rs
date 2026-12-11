@@ -164,7 +164,10 @@ pub(crate) fn ask_to_restore(ui: &Ui, name: &str) -> Option<Restore> {
 }
 
 /// Asks whether to download the beat tracker's weights.
-pub(crate) fn ask_to_download_weights(ui: &Ui, tracker: crate::Tracker) -> Option<DownloadWeights> {
+pub(crate) fn ask_to_download_weights(
+    ui: &Ui,
+    tracker: charter_session::Tracker,
+) -> Option<DownloadWeights> {
     let mut answer = None;
     egui::Modal::new(egui::Id::new("download weights")).show(ui.ctx(), |ui| {
         ui.set_max_width(420.0);
@@ -172,13 +175,13 @@ pub(crate) fn ask_to_download_weights(ui: &Ui, tracker: crate::Tracker) -> Optio
         ui.label(style::dialog_title(ui, question));
         ui.add_space(4.0);
         ui.label(match tracker {
-            crate::Tracker::BeatThis => {
+            charter_session::Tracker::BeatThis => {
                 "Finding the timing uses Beat This!, a beat tracker from the Institute of \
                  Computational Perception at JKU Linz, released under the MIT licence. Its \
                  weights are 81 MB, downloaded once from the authors' server, cloud.cp.jku.at, \
                  into charter's data folder. Nothing about the song is sent."
             }
-            crate::Tracker::Mapperatorinator => {
+            charter_session::Tracker::Mapperatorinator => {
                 "Finding the timing uses the timing model of Mapperatorinator by OliBomby, \
                  released under the MIT licence, and runs on the graphics card. Its weights are \
                  416 MB, downloaded once from Hugging Face, huggingface.co, into charter's data \
@@ -198,57 +201,35 @@ pub(crate) fn ask_to_download_weights(ui: &Ui, tracker: crate::Tracker) -> Optio
     answer
 }
 
-/// Offer a system package command on Linux, or explain how to choose a binary elsewhere.
+/// Shows the host's help for getting `FFmpeg` and the one thing it offers to do.
 pub(crate) fn ask_to_install_ffmpeg(
     ui: &Ui,
-    platform: crate::FfmpegPlatform,
-    command: Option<&str>,
+    help: &charter_session::FfmpegHelp,
 ) -> Option<FfmpegAnswer> {
     let mut answer = None;
     let modal = egui::Modal::new(egui::Id::new("install ffmpeg")).show(ui.ctx(), |ui| {
         ui.set_max_width(420.0);
         ui.label(style::dialog_title(ui, "Install ffmpeg?"));
         ui.add_space(4.0);
-        match platform {
-            crate::FfmpegPlatform::Windows => {
-                ui.label(
-                    "Download ffmpeg from gyan.dev (about 115 MB) into charter's data folder? \
-                     Nothing about your songs is sent.",
-                );
-            }
-            crate::FfmpegPlatform::MacOs => {
-                ui.label(
-                    "Download ffmpeg from ffmpeg.martin-riedl.de into charter's data folder? \
-                     Nothing about your songs is sent.",
-                );
-            }
-            crate::FfmpegPlatform::Linux => {
-                ui.label("Install ffmpeg with your system's package manager.");
-                if let Some(command) = command {
-                    ui.label(RichText::new(command).monospace());
-                }
-            }
-            crate::FfmpegPlatform::Other => {
-                ui.label("Install ffmpeg and set its path in Settings > Sounds.");
-            }
-        }
-        if platform != crate::FfmpegPlatform::Other {
-            ui.label("If ffmpeg is elsewhere, set its path in Settings > Sounds.");
+        ui.label(help.text.as_str());
+        if let charter_session::FfmpegOffer::Command(command) = &help.offer {
+            ui.label(RichText::new(command).monospace());
         }
         ui.add_space(14.0);
         ui.horizontal(|ui| {
-            if matches!(
-                platform,
-                crate::FfmpegPlatform::Windows | crate::FfmpegPlatform::MacOs
-            ) && ui.add(style::primary("Download")).clicked()
+            let offered = match help.offer {
+                charter_session::FfmpegOffer::Download => {
+                    Some(("Download", FfmpegAnswer::Download))
+                }
+                charter_session::FfmpegOffer::Command(_) => {
+                    Some(("Copy command", FfmpegAnswer::CopyCommand))
+                }
+                charter_session::FfmpegOffer::Nothing => None,
+            };
+            if let Some((label, offered)) = offered
+                && ui.add(style::primary(label)).clicked()
             {
-                answer = Some(FfmpegAnswer::Download);
-            }
-            if platform == crate::FfmpegPlatform::Linux
-                && command.is_some()
-                && ui.add(style::primary("Copy command")).clicked()
-            {
-                answer = Some(FfmpegAnswer::CopyCommand);
+                answer = Some(offered);
             }
             if ui.button("Not now").clicked() {
                 answer = Some(FfmpegAnswer::Later);
@@ -415,7 +396,7 @@ pub(crate) fn toast(ui: &Ui, message: &str) -> bool {
 
 /// Why the open song cannot be edited.
 pub(crate) fn read_only(ui: &mut Ui, why: &charter_editor::ReadOnly) {
-    notice(ui, style::icon::LOCK_SIMPLE, |ui| {
+    notice(ui, icon::LOCK_SIMPLE, |ui| {
         ui.label(format!("Read only: {why}"));
     });
     ui.add_space(4.0);
@@ -460,12 +441,12 @@ mod tests {
             OfferTags::KeepMine,
         );
         answer(
-            |ui| ask_to_download_weights(ui, crate::Tracker::BeatThis),
+            |ui| ask_to_download_weights(ui, charter_session::Tracker::BeatThis),
             "Download",
             DownloadWeights::Download,
         );
         answer(
-            |ui| ask_to_download_weights(ui, crate::Tracker::BeatThis),
+            |ui| ask_to_download_weights(ui, charter_session::Tracker::BeatThis),
             "Cancel",
             DownloadWeights::Cancel,
         );
@@ -509,20 +490,27 @@ mod tests {
         }
     }
 
-    #[test]
-    fn linux_ffmpeg_help_offers_a_command_to_copy() {
+    fn ffmpeg_help(offer: charter_session::FfmpegOffer) -> Harness<'static, Option<FfmpegAnswer>> {
+        let help = charter_session::FfmpegHelp {
+            text: "The host's help".to_owned(),
+            offer,
+        };
         let mut harness = Harness::builder().build_ui_state(
-            |ui, answer: &mut Option<FfmpegAnswer>| {
-                *answer = ask_to_install_ffmpeg(
-                    ui,
-                    crate::FfmpegPlatform::Linux,
-                    Some("sudo apt install ffmpeg"),
-                )
-                .or(*answer);
+            move |ui, answer: &mut Option<FfmpegAnswer>| {
+                *answer = ask_to_install_ffmpeg(ui, &help).or(*answer);
             },
             None,
         );
         harness.run();
+        assert!(harness.query_by_label("The host's help").is_some());
+        harness
+    }
+
+    #[test]
+    fn ffmpeg_help_shows_a_command_to_copy() {
+        let mut harness = ffmpeg_help(charter_session::FfmpegOffer::Command(
+            "sudo apt install ffmpeg".to_owned(),
+        ));
         assert!(harness.query_by_label("sudo apt install ffmpeg").is_some());
         harness.get_by_label("Copy command").click();
         harness.run();
@@ -530,43 +518,21 @@ mod tests {
     }
 
     #[test]
-    fn windows_and_mac_help_offer_their_respective_release_downloads() {
-        for (platform, provider) in [
-            (crate::FfmpegPlatform::Windows, "gyan.dev"),
-            (crate::FfmpegPlatform::MacOs, "ffmpeg.martin-riedl.de"),
-        ] {
-            let mut harness = Harness::builder().build_ui_state(
-                move |ui, answer: &mut Option<FfmpegAnswer>| {
-                    *answer = ask_to_install_ffmpeg(ui, platform, None).or(*answer);
-                },
-                None,
-            );
-            harness.run();
-            assert!(
-                harness.query_by_label_contains(provider).is_some(),
-                "{platform:?}"
-            );
-            harness.get_by_label("Download").click();
-            harness.run();
-            assert_eq!(harness.state(), &Some(FfmpegAnswer::Download));
-        }
+    fn ffmpeg_help_offers_the_hosts_download() {
+        let mut harness = ffmpeg_help(charter_session::FfmpegOffer::Download);
+        harness.get_by_label("Download").click();
+        harness.run();
+        assert_eq!(harness.state(), &Some(FfmpegAnswer::Download));
     }
 
     #[test]
-    fn unsupported_platform_help_requires_manual_install_and_setting_the_path() {
-        let mut harness = Harness::builder().build_ui_state(
-            |ui, answer: &mut Option<FfmpegAnswer>| {
-                *answer = ask_to_install_ffmpeg(ui, crate::FfmpegPlatform::Other, None).or(*answer);
-            },
-            None,
-        );
-        harness.run();
-        assert!(
-            harness
-                .query_by_label("Install ffmpeg and set its path in Settings > Sounds.")
-                .is_some()
-        );
+    fn ffmpeg_help_without_an_offer_only_dismisses() {
+        let mut harness = ffmpeg_help(charter_session::FfmpegOffer::Nothing);
         assert!(harness.query_by_label("Download").is_none());
+        assert!(harness.query_by_label("Copy command").is_none());
+        harness.get_by_label("Not now").click();
+        harness.run();
+        assert_eq!(harness.state(), &Some(FfmpegAnswer::Later));
     }
 
     #[test]

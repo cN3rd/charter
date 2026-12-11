@@ -75,7 +75,7 @@ impl TempoShift<'_> {
 
 impl Song {
     /// The timing tempo edits go to: the open chart's own when it has one, and whether it is.
-    pub(crate) fn edited_timing(&self) -> (bool, &charter_core::Timing) {
+    pub(crate) fn edited_timing(&self) -> (bool, &Timing) {
         let document = self.document.document();
         let own = document
             .charts
@@ -123,7 +123,7 @@ impl Song {
             let seconds = self.timing().time_at(at).seconds();
             new.anchors.insert(
                 index,
-                charter_core::Anchor {
+                Anchor {
                     tick: at,
                     seconds: charter_core::Origin::nearest(seconds)
                         .map_err(|_invalid_origin| Refusal::NotWhole)?,
@@ -310,7 +310,7 @@ impl Song {
         let (own, timing) = self.edited_timing();
         let mut new = timing.clone();
         let index = new.anchors.partition_point(|anchor| anchor.tick <= at);
-        let change = charter_core::Anchor {
+        let change = Anchor {
             tick: at,
             seconds: charter_core::Origin::nearest(self.timing().time_at(at).seconds())
                 .map_err(|_invalid_origin| Refusal::NotWhole)?,
@@ -407,11 +407,7 @@ impl Song {
     /// Gives the timing tempo edits go to `new`, as part of the step before when that step
     /// changed only the same timing and nothing was undone since, and as a step of its own
     /// otherwise, so a run of nudges undoes at once.
-    pub(crate) fn retime_merged(
-        &mut self,
-        own: bool,
-        new: charter_core::Timing,
-    ) -> Result<(), Refusal> {
+    pub(crate) fn retime_merged(&mut self, own: bool, new: Timing) -> Result<(), Refusal> {
         let (_, old) = self.edited_timing();
         let mut edit = Edit(vec![Op::Timing {
             own,
@@ -440,7 +436,7 @@ impl Song {
     /// # Errors
     ///
     /// Refuses on a read-only song, and when the timing breaks a rule of the format or the game.
-    pub fn replace_timing(&mut self, timing: charter_core::Timing) -> Result<(), Refusal> {
+    pub fn replace_timing(&mut self, timing: Timing) -> Result<(), Refusal> {
         let (own, old) = self.edited_timing();
         if *old == timing {
             return Ok(());
@@ -449,7 +445,7 @@ impl Song {
     }
 
     /// Gives the timing tempo edits go to the events of `new`, as one step.
-    pub(crate) fn retime(&mut self, own: bool, new: charter_core::Timing) -> Result<(), Refusal> {
+    pub(crate) fn retime(&mut self, own: bool, new: Timing) -> Result<(), Refusal> {
         let (_, old) = self.edited_timing();
         let edit = Edit(vec![Op::Timing {
             own,
@@ -750,7 +746,7 @@ mod tests {
     fn a_timing_put_in_place_replaces_the_offset_and_events_in_one_step() {
         let events = json!([bpm_event(0, 120.0)]);
         let mut song = timed(&events, None);
-        let new: charter_core::Timing = serde_json::from_value(json!({
+        let new: Timing = serde_json::from_value(json!({
             "anchors": [
                 { "tick": 0, "seconds": 0.5 },
                 { "tick": 3840, "seconds": 1.653_321 }
@@ -765,7 +761,7 @@ mod tests {
         song.undo().unwrap();
         assert_eq!(song_events(&song), events);
         assert!(!song.can_undo());
-        let bad: charter_core::Timing =
+        let bad: Timing =
             serde_json::from_value(json!({ "anchors": [], "tempo": 120.0, "events": [] })).unwrap();
         assert!(song.replace_timing(bad).is_err());
     }

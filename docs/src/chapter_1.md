@@ -13,12 +13,38 @@ StepMania, Tap Tap Revenge and osu!mania. A plugin also reads and writes its gam
 Tap Revenge does `.ttr2_track` and Editor on Fire MIDI.
 
 The editor state is split from drawing. `charter-editor` owns songs, cursor movement, selection,
-undo and redo, markers, layer edits and timing changes. The egui window, panels and notefield are
-drawn by `charter-ui`, which asks its host for files and dialogs. The host is `charter-app`: it
-registers the plugins, does the file I/O, plays audio with kira, converts export audio with ffmpeg,
-and reports crashes.
+undo and redo, markers, layer edits, timing changes and automatic timing search state, playback
+note placement, modes and rates, unsaved-change file flow, recent-file decisions,
+import/export format choices and plans, the autosave format and each song's
+file and artwork history and bytes bookkeeping.
 
-Audio decoding is handled by `charter-audio` through `symphonia-wrap`. Playback rate changes the
+The editor follows Model–View–Update. `charter-session` is the model: its `Session` owns the
+plugins, settings, the open song and pending save, file-flow continuations, playback, analysis,
+timing search, artwork and clipboard contents, the message shown to the user, and the requests
+waiting for the host. It changes in exactly two ways. `Session::update(Action)` applies what the
+user did, and `Session::answer(Answer)` applies what the host finished, such as an opened file,
+decoded audio or a found tempo. Both return a typed `Outcome` for the little the view must do in
+reply, such as uploading a spectrum texture. Nothing here depends on egui, so the session is
+tested headless.
+
+`charter-ui` is the view. Each frame, its `Window` borrows the session to draw and turns input
+into actions. It keeps only drawing state: per-song notefield state rebuilt when the session
+changes songs, editable drafts, textures, held keys and which windows are open. Facts it alone
+knows, like the timing window's grid, reach the session as actions too.
+
+`charter-app` is the host and owns the session beside the window. It takes the session's requests
+before polling workers and after each frame, serving them with real I/O: files through a `Disk`
+trait, dialogs with rfd,
+audio with kira, export conversion with ffmpeg, timing searches and recovery writes. Every result
+comes back as an `Answer` dispatched through the session, so host services are also tested
+without a window. The host also drives autosave and snapshot deadlines and reports crashes.
+Timing searches, audio loads and ffmpeg installs keep the session-issued ticket with their
+receivers. Their answers pair that ticket with a result specific to the job kind; an untagged
+worker result cannot reach the session. Superseded answers are ignored, and dropping the old
+receiver lets its worker stop at the next checkpoint.
+
+Audio decoding and per-file waveform and onset results are handled by `charter-audio` through
+`symphonia-wrap`. Playback rate changes the
 audio's speed and keeps or follows its pitch without changing the chart.
 
 Automatic timing has two trackers. `charter-beatthis-burn` runs the Beat This! model on the CPU,

@@ -72,25 +72,16 @@ impl Grid {
     /// short where the measure does not divide.
     #[must_use]
     pub fn lines(self, measure: &Measure, ticks_per_beat: TicksPerBeat) -> Vec<(Tick, Line)> {
-        let Some(step) = self.step(ticks_per_beat) else {
-            return vec![(measure.start, Line::Downbeat)];
-        };
-        let beat = i64::from(u16::from(ticks_per_beat));
-        let (start, step) = (i64::from(measure.start), i64::from(u32::from(step)));
-        let length = i64::from(u32::from(measure.length));
-        (0..=length.div_euclid(step.max(1)))
-            .map(|index| index.saturating_mul(step))
-            .take_while(|offset| *offset < length)
-            .filter_map(|offset| {
-                let tick = Tick::new(i32::try_from(start.checked_add(offset)?).ok()?);
-                let line = if offset == 0 {
-                    Line::Downbeat
-                } else if offset.rem_euclid(beat) == 0 {
-                    Line::Beat
-                } else {
-                    Line::Sub {
+        charter_editor::playback::grid_lines(measure, ticks_per_beat, self.resolution)
+            .into_iter()
+            .filter_map(|(tick, click)| {
+                let line = match click {
+                    charter_editor::playback::Click::Downbeat => Line::Downbeat,
+                    charter_editor::playback::Click::Beat => Line::Beat,
+                    charter_editor::playback::Click::Sub => Line::Sub {
                         triplet: self.triplet(),
-                    }
+                    },
+                    charter_editor::playback::Click::Note(_) => return None,
                 };
                 Some((tick, line))
             })

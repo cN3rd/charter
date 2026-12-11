@@ -15,24 +15,24 @@ use crate::grid::Grid;
 
 /// How far from where it was asked, in seconds, a moment snaps to an onset: roughly where two
 /// hits stop sounding like one.
-pub const SNAP: f64 = 0.025;
+pub(crate) const SNAP: f64 = 0.025;
 /// How close to a grid line, as a share of the step there, an onset has to be to be measured
 /// against it; farther, it is off the grid on purpose, such as a syncopation.
-pub const ON_GRID: f64 = 0.30;
+pub(crate) const ON_GRID: f64 = 0.30;
 /// The residual at which the strip is as strong as it gets, in milliseconds.
-pub const SATURATION_MS: f64 = 20.0;
+pub(crate) const SATURATION_MS: f64 = 20.0;
 /// The median residual at which a bar is worth a look, in milliseconds.
-pub const BAR_WARNING_MS: f64 = 5.0;
+pub(crate) const BAR_WARNING_MS: f64 = 5.0;
 /// How much two neighbouring tempos may differ, as a share, before it looks like a mistake.
-pub const TEMPO_JUMP: f64 = 0.03;
+pub(crate) const TEMPO_JUMP: f64 = 0.03;
 /// How far from its onset an anchor may be before it is flagged, in milliseconds.
-pub const ANCHOR_WARNING_MS: f64 = 2.0;
+pub(crate) const ANCHOR_WARNING_MS: f64 = 2.0;
 /// The residual under which an anchor counts as on its onset, in milliseconds.
-pub const ON_ONSET_MS: f64 = 1.0;
+pub(crate) const ON_ONSET_MS: f64 = 1.0;
 
 /// An onset near a grid line, and how far from it: positive when the audio comes late.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Residual {
+pub(crate) struct Residual {
     /// Audio position of the onset.
     pub seconds: f64,
     /// Detected onset strength.
@@ -46,7 +46,7 @@ pub struct Residual {
 /// The onsets at least `sensitivity` strong, for the grid `grid` over `timing`, with how far each
 /// is from its line; onsets far from every line are left out.
 #[must_use]
-pub fn residuals(
+pub(crate) fn residuals(
     timing: Valid<'_, Timing>,
     grid: Grid,
     onsets: &[Onset],
@@ -71,7 +71,7 @@ pub fn residuals(
 /// The strongest onset at least `sensitivity` strong within [`SNAP`] of `seconds`, where a
 /// moment asked for snaps to.
 #[must_use]
-pub fn snap(onsets: &[Onset], sensitivity: f32, seconds: f64) -> Option<f64> {
+pub(crate) fn snap(onsets: &[Onset], sensitivity: f32, seconds: f64) -> Option<f64> {
     within(onsets, sensitivity, seconds)
         .max_by(|a, b| a.strength.total_cmp(&b.strength))
         .map(|onset| onset.seconds)
@@ -79,7 +79,7 @@ pub fn snap(onsets: &[Onset], sensitivity: f32, seconds: f64) -> Option<f64> {
 
 /// The onset at least `sensitivity` strong nearest `seconds`, within [`SNAP`] of it.
 #[must_use]
-pub fn nearest_onset(onsets: &[Onset], sensitivity: f32, seconds: f64) -> Option<f64> {
+pub(crate) fn nearest_onset(onsets: &[Onset], sensitivity: f32, seconds: f64) -> Option<f64> {
     within(onsets, sensitivity, seconds)
         .min_by(|a, b| {
             (a.seconds - seconds)
@@ -102,7 +102,7 @@ fn within(onsets: &[Onset], sensitivity: f32, seconds: f64) -> impl Iterator<Ite
 
 /// The median of how far `values` are from nothing, if there are any.
 #[must_use]
-pub fn median_abs(values: impl IntoIterator<Item = f64>) -> Option<f64> {
+pub(crate) fn median_abs(values: impl IntoIterator<Item = f64>) -> Option<f64> {
     let mut sizes: Vec<f64> = values.into_iter().map(f64::abs).collect();
     sizes.sort_by(f64::total_cmp);
     let middle = sizes.len().div_euclid(2);
@@ -117,7 +117,7 @@ pub fn median_abs(values: impl IntoIterator<Item = f64>) -> Option<f64> {
 
 /// How well a stretch of the map fits the audio.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Metrics {
+pub(crate) struct Metrics {
     /// The root mean square of the residuals in it, in milliseconds.
     pub error_ms: Option<f64>,
     /// The share of its grid lines that have an onset: low where the song is quiet or rubato,
@@ -130,7 +130,7 @@ pub struct Metrics {
 /// How well the ticks from `from` up to `to`, or to the last residual when there is no `to`, fit
 /// the audio.
 #[must_use]
-pub fn metrics(
+pub(crate) fn metrics(
     timing: Valid<'_, Timing>,
     grid: Grid,
     residuals: &[Residual],
@@ -181,7 +181,7 @@ fn rms(values: impl Iterator<Item = f64>) -> Option<f64> {
 
 /// A fit of anchors to the audio, to look at before taking.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Fitted {
+pub(crate) struct Fitted {
     /// Fitted anchors in tick order.
     pub pins: Vec<Pin>,
     /// Fitted tempo following the last anchor.
@@ -214,7 +214,7 @@ pub(crate) enum Rounding {
     clippy::indexing_slicing,
     reason = "indices run over the vectors' own lengths"
 )]
-pub fn fit(
+pub(crate) fn fit(
     timing: Valid<'_, Timing>,
     (pins, tail): (&[Pin], Bpm),
     range: RangeInclusive<usize>,
@@ -434,7 +434,7 @@ fn to_half_bpm(
 
 /// Somewhere the map most likely went wrong.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Issue {
+pub(crate) enum Issue {
     /// The bar starting on `tick` misses its onsets by `median_ms` in the middle.
     Bar {
         /// First tick of the bar.
@@ -473,7 +473,7 @@ pub enum Issue {
 impl Issue {
     /// Where in the song the issue is.
     #[must_use]
-    pub const fn tick(&self) -> Tick {
+    pub(crate) const fn tick(&self) -> Tick {
         match *self {
             Self::Bar { tick, .. }
             | Self::Short { tick }
@@ -485,7 +485,7 @@ impl Issue {
 
     /// The issue in words.
     #[must_use]
-    pub fn describe(&self, timing: Valid<'_, Timing>) -> String {
+    pub(crate) fn describe(&self, timing: Valid<'_, Timing>) -> String {
         let at = |tick: Tick| charter_style::clock(timing.time_at(tick).seconds());
         match *self {
             Self::Bar {
@@ -510,7 +510,7 @@ impl Issue {
 /// Every issue of the map in `timing`, whose anchors are `pins`, against `residuals` and the
 /// `onsets` at least `sensitivity` strong, in the order they come in the song.
 #[must_use]
-pub fn issues(
+pub(crate) fn issues(
     timing: Valid<'_, Timing>,
     pins: &[Pin],
     residuals: &[Residual],

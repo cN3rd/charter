@@ -5,6 +5,7 @@ members = [
     "crates/charter-beatthis-burn",
     "crates/charter-core",
     "crates/charter-editor",
+    "crates/charter-session",
     "crates/charter-mapperatorinator-burn",
     "crates/charter-style",
     "crates/charter-timing",
@@ -29,6 +30,7 @@ charter-autotiming = { path = "crates/charter-autotiming" }
 charter-beatthis-burn = { path = "crates/charter-beatthis-burn" }
 charter-core = { path = "crates/charter-core" }
 charter-editor = { path = "crates/charter-editor" }
+charter-session = { path = "crates/charter-session" }
 charter-mapperatorinator-burn = { path = "crates/charter-mapperatorinator-burn" }
 charter-style = { path = "crates/charter-style" }
 charter-timing = { path = "crates/charter-timing" }
@@ -111,6 +113,10 @@ unsafe_code = "forbid"
 missing_docs = "warn"
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 missing_debug_implementations = "warn"
+# A name written in full where it is already imported, or `pub` where nothing outside the crate
+# can reach it.
+unused_qualifications = "warn"
+unreachable_pub = "warn"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }

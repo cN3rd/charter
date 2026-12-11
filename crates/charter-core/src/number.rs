@@ -122,7 +122,9 @@ pub(crate) use decimal;
 decimal!(
     /// A number of at most six decimal places and fifteen significant digits, held as whole
     /// millionths so it is exact.
-    Decimal, "a decimal of at most six places and fifteen digits", |_m| true
+    Decimal,
+    "a decimal of at most six places and fifteen digits",
+    |_m| true
 );
 
 impl Decimal {

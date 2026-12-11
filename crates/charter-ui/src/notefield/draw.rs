@@ -184,18 +184,6 @@ pub(super) fn waveform(
     }
 }
 
-/// The grids the notefield draws, by the note value of their finest lines: beats alone, then
-/// finer lines between the beats.
-pub(crate) const GRIDS: [NoteValue; 7] = [
-    NoteValue::QUARTER,
-    NoteValue::new(8).unwrap(),
-    NoteValue::new(12).unwrap(),
-    NoteValue::new(16).unwrap(),
-    NoteValue::new(24).unwrap(),
-    NoteValue::new(32).unwrap(),
-    NoteValue::new(48).unwrap(),
-];
-
 /// A line of the grid inside a measure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Line {
@@ -721,7 +709,7 @@ mod tests {
 
     #[test]
     fn a_measure_of_four_four_has_three_beat_lines_inside_it() {
-        let resolution = charter_core::TicksPerBeat::new(960).unwrap();
+        let resolution = TicksPerBeat::new(960).unwrap();
         let lines = lines_in(&common_measure(), resolution, grid_of(4));
         let beats: Vec<_> = (1..4)
             .map(|beat| (Tick::new(beat * 960), Line::Beat))
@@ -732,7 +720,7 @@ mod tests {
     /// The lines of a 4/4 measure at 960 ticks a beat on a grid of `grid`: each `step` ticks
     /// apart, every `per_beat`th a beat.
     fn assert_fills(grid: u16, step: i32, per_beat: i32) {
-        let resolution = charter_core::TicksPerBeat::new(960).unwrap();
+        let resolution = TicksPerBeat::new(960).unwrap();
         let lines = lines_in(&common_measure(), resolution, grid_of(grid));
         assert_eq!(
             lines.len(),
@@ -765,7 +753,7 @@ mod tests {
 
     #[test]
     fn a_grid_finer_than_the_resolution_holds_draws_the_beats_alone() {
-        let resolution = charter_core::TicksPerBeat::new(4).unwrap();
+        let resolution = TicksPerBeat::new(4).unwrap();
         let lines = lines_in(&common_measure(), resolution, grid_of(48));
         assert!(lines.iter().all(|(_, line)| *line == Line::Beat));
     }
@@ -1005,10 +993,10 @@ mod tests {
     #[test]
     fn shift_scrolling_a_touchpad_adds_up_to_whole_measures() {
         let nudge = egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -10.0),
-            modifiers: egui::Modifiers::SHIFT,
-            phase: egui::TouchPhase::Move,
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0.0, -10.0),
+            modifiers: Modifiers::SHIFT,
+            phase: TouchPhase::Move,
         };
         let mut remainder = 0.0;
         let steps: Vec<i32> =
@@ -1108,7 +1096,7 @@ mod tests {
         let song = song();
         let timing = song.timing();
         let sixteenth = Ticks::new(240).unwrap();
-        let at = |seconds| charter_core::ResolvedTime::from_seconds(seconds).unwrap();
+        let at = |seconds| ResolvedTime::from_seconds(seconds).unwrap();
         assert_eq!(nearest_line(timing, at(0.26), sixteenth), Tick::new(720));
         assert_eq!(nearest_line(timing, at(0.24), sixteenth), Tick::new(480));
         assert_eq!(nearest_line(timing, at(-0.01), sixteenth), Tick::new(0));
@@ -1118,7 +1106,7 @@ mod tests {
     fn the_earliest_tick_from_a_time_skips_what_a_stop_left_behind() {
         let song = song();
         let timing = song.timing();
-        let at = |seconds| charter_core::ResolvedTime::from_seconds(seconds).unwrap();
+        let at = |seconds| ResolvedTime::from_seconds(seconds).unwrap();
         assert_eq!(earliest_tick_from(timing, at(0.5)), Tick::new(1200));
         assert_eq!(earliest_tick_from(timing, at(0.50001)), Tick::new(1201));
         let stop = Tick::new(30720);
@@ -1236,13 +1224,11 @@ mod tests {
         let song = song();
         let timing = song.timing();
         assert_eq!(
-            timing.latest_tick_by(charter_core::ResolvedTime::from_seconds(0.5).unwrap()),
+            timing.latest_tick_by(ResolvedTime::from_seconds(0.5).unwrap()),
             Tick::new(1200)
         );
         let stop = Tick::new(30720);
-        let paused =
-            charter_core::ResolvedTime::from_seconds(timing.time_at(stop).seconds() + 0.25)
-                .unwrap();
+        let paused = ResolvedTime::from_seconds(timing.time_at(stop).seconds() + 0.25).unwrap();
         assert_eq!(timing.latest_tick_by(paused), stop);
     }
 
@@ -1497,7 +1483,7 @@ mod tests {
         assert_eq!(
             handle_at(&song, &field, handle),
             Some(Gesture::Scrub {
-                seconds: charter_core::ResolvedTime::from_seconds(0.0).unwrap(),
+                seconds: ResolvedTime::from_seconds(0.0).unwrap(),
                 y: now
             })
         );
@@ -1564,8 +1550,11 @@ mod tests {
                 .map(|marker| marker.tick),
             Some(destination)
         );
-        assert!(markers.iter().any(|marker| marker.tick == Tick::new(960)
-            && marker.kind == charter_core::MarkerKind::Bookmark));
+        assert!(
+            markers
+                .iter()
+                .any(|marker| marker.tick == Tick::new(960) && marker.kind == MarkerKind::Bookmark)
+        );
     }
 
     #[test]
@@ -1618,7 +1607,7 @@ mod tests {
                 &field,
                 song.timing(),
                 None,
-                (charter_core::ResolvedTime::from_seconds(0.0).unwrap(), y),
+                (ResolvedTime::from_seconds(0.0).unwrap(), y),
                 pos
             ),
             Some(Tick::new(480))
@@ -1628,7 +1617,7 @@ mod tests {
                 &field,
                 song.timing(),
                 Ticks::new(240),
-                (charter_core::ResolvedTime::from_seconds(0.0).unwrap(), y),
+                (ResolvedTime::from_seconds(0.0).unwrap(), y),
                 pos2(pos.x, y - 51.0)
             ),
             Some(Tick::new(480))
@@ -1646,7 +1635,7 @@ mod tests {
                 &field,
                 song.timing(),
                 None,
-                (charter_core::ResolvedTime::from_seconds(0.0).unwrap(), y),
+                (ResolvedTime::from_seconds(0.0).unwrap(), y),
                 pos
             ),
             None
@@ -1927,26 +1916,23 @@ mod tests {
     #[test]
     fn every_spectrum_level_caches_a_tile_and_refuses_tiles_past_the_track() {
         let track = Track::from_frames(1000, vec![[0.5, 0.5]; 60]);
-        let tiles = Tiles::new(std::sync::Arc::new(Spectrum::of(&track)));
+        let mut tiles = Tiles::new(std::sync::Arc::new(Spectrum::of(&track)));
         let ctx = egui::Context::default();
         for level in 0..=COARSEST {
             let first = tiles.tile(&ctx, level, 0).unwrap();
             assert_eq!(tiles.tile(&ctx, level, 0), Some(first));
             assert_eq!(tiles.tile(&ctx, level, 1), None);
         }
-        assert_eq!(
-            tiles.made.borrow().len(),
-            usize::try_from(COARSEST).unwrap() + 1
-        );
+        assert_eq!(tiles.made.len(), usize::try_from(COARSEST).unwrap() + 1);
     }
 
     #[test]
     fn a_tile_far_past_the_track_makes_no_room_for_itself() {
         let track = Track::from_frames(1000, vec![[0.5, 0.5]; 60]);
-        let tiles = Tiles::new(std::sync::Arc::new(Spectrum::of(&track)));
+        let mut tiles = Tiles::new(std::sync::Arc::new(Spectrum::of(&track)));
         let ctx = egui::Context::default();
         assert_eq!(tiles.tile(&ctx, 0, 1_000_000), None);
-        assert!(tiles.made.borrow().iter().all(|level| level.len() <= 1));
+        assert!(tiles.made.iter().all(|level| level.len() <= 1));
     }
 
     #[test]
@@ -1977,7 +1963,7 @@ mod tests {
             assert_eq!(
                 handle_at(&song, &field, pos2(field.columns.handle_x(), back.y)),
                 Some(Gesture::Scrub {
-                    seconds: charter_core::ResolvedTime::from_seconds(0.0).unwrap(),
+                    seconds: ResolvedTime::from_seconds(0.0).unwrap(),
                     y: back.y
                 })
             );

@@ -1,0 +1,837 @@
+//! Recovery files and dated snapshot copies owned by the native host.
+
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+
+use charter_editor::{DeadlineAction, OpenSong, editing::file_name};
+use charter_session::{Answer, Session, Settings};
+
+use crate::disk::{self, Disk};
+use crate::{is_copy_of, report::chain, stamp};
+
+/// Host-owned recovery location and whether a recovery file is kept.
+pub(crate) struct Recovery {
+    /// The recovery file, when the platform has a data folder.
+    path: Option<PathBuf>,
+    /// The data folder for default snapshots.
+    data_folder: Option<PathBuf>,
+    /// Whether this run or an earlier one kept unsaved changes.
+    kept: bool,
+}
+
+impl Recovery {
+    /// Construct recovery storage from the platform's data folder.
+    pub(crate) fn new(data_folder: Option<PathBuf>) -> Self {
+        Self {
+            path: data_folder
+                .as_ref()
+                .map(|folder| folder.join("recovery.json")),
+            data_folder,
+            kept: false,
+        }
+    }
+
+    /// Keep the current session's recovery and report failures as answers.
+    pub(crate) fn keep(
+        &mut self,
+        session: &mut Session,
+        now: f64,
+        stamp_at: u64,
+        disk: &impl Disk,
+        answers: &mut Vec<Answer>,
+    ) -> Option<f64> {
+        let (wait, failure) = session.recovery().map_or((None, None), |(open, settings)| {
+            self.keep_open(open, settings, now, stamp_at, disk)
+        });
+        if let Some(why) = failure {
+            answers.push(Answer::Failed { why });
+        }
+        wait
+    }
+
+    /// Keep a changed song and its snapshots, returning the earliest repaint wait or a failure.
+    fn keep_open(
+        &mut self,
+        open: &mut OpenSong,
+        settings: &Settings,
+        now: f64,
+        stamp_at: u64,
+        disk: &impl Disk,
+    ) -> (Option<f64>, Option<String>) {
+        let mut wait = None;
+        let mut failure = None;
+        if !open.song.is_modified()
+            && open
+                .artwork
+                .current
+                .as_ref()
+                .and_then(charter_editor::artwork::Artwork::unsaved)
+                .is_none()
+        {
+            open.edits.forget();
+            self.drop(disk);
+        } else {
+            let revision = open.song.revision();
+            match open.edits.check(now, revision, settings.autosave_after()) {
+                DeadlineAction::Idle => {}
+                DeadlineAction::Wait(seconds) => wait = Some(seconds),
+                DeadlineAction::Write => {
+                    let result = open
+                        .autosave()
+                        .map_err(|error| error.to_string())
+                        .and_then(|bytes| self.write_autosave(disk, &bytes));
+                    match result {
+                        Ok(()) => open.edits.wrote(revision),
+                        Err(why) => failure = Some(format!("Autosave failed: {why}")),
+                    }
+                }
+            }
+        }
+        let revision = open.song.revision();
+        match open
+            .snapshots
+            .check(now, revision, settings.snapshot_after())
+        {
+            DeadlineAction::Idle => {}
+            DeadlineAction::Wait(seconds) => {
+                wait = Some(wait.map_or(seconds, |earlier: f64| earlier.min(seconds)));
+            }
+            DeadlineAction::Write => {
+                if let Some((name, folders)) = self.snapshot_folders(open, settings) {
+                    let result = open
+                        .song
+                        .document()
+                        .to_json()
+                        .map_err(|error| error.to_string())
+                        .and_then(|bytes| {
+                            Self::snapshot(
+                                disk,
+                                &name,
+                                &bytes,
+                                &folders,
+                                settings.snapshots_kept.into(),
+                                stamp_at,
+                            )
+                        });
+                    match result {
+                        Ok(()) => open.snapshots.wrote(revision),
+                        Err(why) => failure = Some(format!("Snapshot failed: {why}")),
+                    }
+                }
+            }
+        }
+        (wait, failure)
+    }
+
+    /// Write the current recovery file, if the platform supplied its path.
+    fn write_autosave(&mut self, disk: &impl Disk, bytes: &[u8]) -> Result<(), String> {
+        let Some(path) = &self.path else {
+            return Err("there is no folder to keep it in".to_owned());
+        };
+        path.parent()
+            .map_or(Ok(()), |folder| disk.make_folder(folder))
+            .and_then(|()| disk::write_whole(disk, path, bytes))
+            .map_err(|error| format!("{}: {}", path.display(), chain(&error)))?;
+        self.kept = true;
+        Ok(())
+    }
+
+    /// Drop this run's recovery file after saving or discarding the changes.
+    pub(crate) fn drop(&mut self, disk: &impl Disk) {
+        if self.kept {
+            if let Some(path) = &self.path {
+                drop(disk.remove(path));
+            }
+            self.kept = false;
+        }
+    }
+
+    /// Read and parse a previous run's file, or set aside one that cannot be parsed.
+    pub(crate) fn recover(
+        &mut self,
+        disk: &impl Disk,
+        plugins: &'static [&'static dyn charter_core::RulesetPlugin],
+    ) -> Result<Option<charter_editor::recovery::Kept>, String> {
+        let Some(path) = &self.path else {
+            return Ok(None);
+        };
+        match disk.read(path) {
+            Ok(bytes) => match charter_editor::recovery::read(&bytes, plugins) {
+                Ok(saved) => {
+                    self.kept = true;
+                    Ok(Some(saved))
+                }
+                Err(error) => {
+                    let aside = path.with_file_name(charter_editor::recovery::UNREADABLE_AUTOSAVE);
+                    drop(disk.rename(disk::Transfer {
+                        from: path,
+                        to: &aside,
+                    }));
+                    self.kept = false;
+                    Err(format!(
+                        "Unsaved changes from last time could not be restored: {error}. The file is \
+                         kept as {} in the data folder Settings > Autosave names.",
+                        charter_editor::recovery::UNREADABLE_AUTOSAVE
+                    ))
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("{} did not open: {error}", path.display())),
+        }
+    }
+
+    /// Snapshot destinations for the current song, if any are available.
+    fn snapshot_folders(
+        &self,
+        open: &OpenSong,
+        settings: &Settings,
+    ) -> Option<(String, Vec<PathBuf>)> {
+        let mut name = file_name(open.path.as_deref(), &open.song);
+        if let Some(bare) = name.strip_suffix(".json") {
+            name.truncate(bare.len());
+        }
+        let mut folders = Vec::new();
+        if settings.snapshots_in_folder {
+            folders.extend(
+                settings
+                    .snapshot_folder
+                    .as_ref()
+                    .map(|folder| folder.join(&name))
+                    .or_else(|| {
+                        self.data_folder
+                            .as_ref()
+                            .map(|data| data.join("snapshots").join(&name))
+                    }),
+            );
+        }
+        if settings.snapshots_beside_song {
+            folders.extend(
+                open.path
+                    .as_ref()
+                    .and_then(|path| path.parent())
+                    .map(|folder| folder.join("autosaves")),
+            );
+        }
+        (!folders.is_empty()).then_some((name, folders))
+    }
+
+    /// Write dated chart copies and prune older copies in each destination.
+    fn snapshot(
+        disk: &impl Disk,
+        name: &str,
+        bytes: &[u8],
+        folders: &[PathBuf],
+        kept: NonZeroU32,
+        now: u64,
+    ) -> Result<(), String> {
+        let file = format!("{name} {}.json", stamp(now));
+        let mut failed = None;
+        for folder in folders {
+            let written = disk
+                .make_folder(folder)
+                .and_then(|()| disk::write_whole(disk, &folder.join(&file), bytes));
+            if let Err(error) = written {
+                failed = Some(format!("{}: {}", folder.display(), chain(&error)));
+                continue;
+            }
+            let mut copies: Vec<PathBuf> = disk
+                .list(folder)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|path| {
+                    path.file_name()
+                        .and_then(|file_name| file_name.to_str())
+                        .is_some_and(|candidate| is_copy_of(candidate, name))
+                })
+                .collect();
+            copies.sort();
+            let extra = copies
+                .len()
+                .saturating_sub(usize::try_from(kept.get()).unwrap_or(usize::MAX));
+            for old in copies.iter().take(extra) {
+                drop(disk.remove(old));
+            }
+        }
+        failed.map_or(Ok(()), Err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::disk::memory::Memory;
+    use charter_core::RulesetPlugin;
+    use std::num::NonZeroU32;
+    use std::path::Path;
+
+    const PLUGINS: &[&dyn RulesetPlugin] = &[&charter_stepmania::Plugin];
+
+    fn edited(path: Option<&str>) -> OpenSong {
+        let mut open = OpenSong::new(
+            charter_editor::Song::new(charter_editor::demo::song(), PLUGINS),
+            path.map(PathBuf::from),
+            None,
+        );
+        open.song.set_song_facts("Four", "charter").unwrap();
+        open
+    }
+
+    fn keep(
+        recovery: &mut Recovery,
+        open: &mut OpenSong,
+        artwork: Option<&[u8]>,
+        settings: &Settings,
+        at: f64,
+        disk: &Memory,
+    ) -> (Option<f64>, Option<String>) {
+        if let Some(bytes) = artwork {
+            open.artwork.current = Some(charter_editor::artwork::Artwork::taken(
+                "cover.png".into(),
+                None,
+                bytes.to_vec(),
+                open.song.history_mark(),
+            ));
+        }
+
+        recovery.keep_open(open, settings, at, 0, disk)
+    }
+
+    #[test]
+    fn session_recovery_waits_for_edits_and_pauses_while_leaving() {
+        let mut session = Session::new(PLUGINS);
+        session.answer(Answer::OpenedDemo);
+        let disk = Memory::default();
+        let mut recovery = Recovery::new(Some(PathBuf::from("/data")));
+        let mut answers = Vec::new();
+
+        assert_eq!(
+            recovery.keep(&mut session, 1.0, 0, &disk, &mut answers),
+            None
+        );
+        let metadata = charter_core::Metadata {
+            title: "After".to_owned(),
+            ..session
+                .song()
+                .unwrap()
+                .document()
+                .document()
+                .metadata
+                .clone()
+        };
+        session.update(charter_session::Action::SetMetadata(Box::new(metadata)));
+        assert_eq!(
+            recovery.keep(&mut session, 2.0, 0, &disk, &mut answers),
+            Some(30.0)
+        );
+        session.update(charter_session::Action::CloseSent);
+        assert_eq!(
+            recovery.keep(&mut session, 40.0, 0, &disk, &mut answers),
+            None
+        );
+        assert!(!disk.exists(Path::new("/data/recovery.json")));
+        let mut resumed = Session::new(PLUGINS);
+        resumed.answer(Answer::OpenedDemo);
+        let resumed_metadata = charter_core::Metadata {
+            title: "After".to_owned(),
+            ..resumed
+                .song()
+                .unwrap()
+                .document()
+                .document()
+                .metadata
+                .clone()
+        };
+        resumed.update(charter_session::Action::SetMetadata(Box::new(
+            resumed_metadata,
+        )));
+        assert_eq!(
+            recovery.keep(&mut resumed, 2.0, 0, &disk, &mut answers),
+            Some(30.0)
+        );
+        assert_eq!(
+            recovery.keep(&mut resumed, 40.0, 0, &disk, &mut answers),
+            None
+        );
+        assert!(disk.exists(Path::new("/data/recovery.json")));
+        assert!(answers.is_empty());
+    }
+
+    #[test]
+    fn session_recovery_emits_failed_answer_when_autosave_has_no_folder() {
+        let mut session = Session::new(PLUGINS);
+        session.answer(Answer::OpenedDemo);
+        let metadata = charter_core::Metadata {
+            title: "Changed".to_owned(),
+            ..session
+                .song()
+                .unwrap()
+                .document()
+                .document()
+                .metadata
+                .clone()
+        };
+        session.update(charter_session::Action::SetMetadata(Box::new(metadata)));
+        let mut recovery = Recovery::new(None);
+        let mut answers = Vec::new();
+        let disk = Memory::default();
+
+        assert_eq!(
+            recovery.keep(&mut session, 0.0, 0, &disk, &mut answers),
+            Some(30.0)
+        );
+        assert_eq!(
+            recovery.keep(&mut session, 30.0, 0, &disk, &mut answers),
+            None
+        );
+        assert!(
+            matches!(answers.as_slice(), [Answer::Failed { why }] if why == "Autosave failed: there is no folder to keep it in")
+        );
+    }
+
+    #[test]
+    fn an_edited_song_waits_then_keeps_its_recovery_file() {
+        let mut open = OpenSong::new(
+            charter_editor::Song::new(charter_editor::demo::song(), &[]),
+            None,
+            None,
+        );
+        open.song.mark_unsaved();
+        let mut recovery = Recovery::new(Some(PathBuf::from("/data")));
+        let disk = Memory::default();
+        let settings = Settings::default();
+        assert_eq!(
+            recovery.keep_open(&mut open, &settings, 1.0, 0, &disk).0,
+            Some(30.0)
+        );
+        assert_eq!(
+            recovery.keep_open(&mut open, &settings, 31.0, 0, &disk).1,
+            None
+        );
+        assert!(disk.exists(Path::new("/data/recovery.json")));
+    }
+
+    #[test]
+    fn snapshot_waits_for_a_change_and_copies_both_destinations_only_once() {
+        let disk = Memory::default();
+        let mut recovery = Recovery::new(Some(PathBuf::from("/data")));
+        let settings = Settings {
+            autosave: false,
+            snapshots_in_folder: true,
+            snapshots_beside_song: true,
+            snapshot_minutes: 2_u32.into(),
+            ..Settings::default()
+        };
+        let mut open = OpenSong::new(
+            charter_editor::Song::new(charter_editor::demo::song(), PLUGINS),
+            Some(PathBuf::from("/songs/Four/Four.json")),
+            None,
+        );
+        assert_eq!(
+            keep(&mut recovery, &mut open, None, &settings, 0.0, &disk).0,
+            None
+        );
+        assert_eq!(
+            keep(&mut recovery, &mut open, None, &settings, 500.0, &disk).0,
+            None
+        );
+        open.song.set_song_facts("Four", "charter").unwrap();
+        assert_eq!(
+            keep(&mut recovery, &mut open, None, &settings, 501.0, &disk).0,
+            Some(120.0)
+        );
+        assert!(!disk.exists(Path::new(
+            "/data/snapshots/Four/Four 1970-01-01 00.00.00 UTC.json"
+        )));
+        assert_eq!(
+            keep(&mut recovery, &mut open, None, &settings, 600.0, &disk).0,
+            Some(21.0)
+        );
+        assert_eq!(
+            keep(&mut recovery, &mut open, None, &settings, 622.0, &disk).1,
+            None
+        );
+        assert!(disk.exists(Path::new(
+            "/data/snapshots/Four/Four 1970-01-01 00.00.00 UTC.json"
+        )));
+        assert!(disk.exists(Path::new(
+            "/songs/Four/autosaves/Four 1970-01-01 00.00.00 UTC.json"
+        )));
+        assert_eq!(
+            keep(&mut recovery, &mut open, None, &settings, 900.0, &disk).0,
+            None
+        );
+        assert_eq!(
+            disk.list(Path::new("/data/snapshots/Four")).unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn custom_snapshot_folder_stays_inside_the_sanitized_song_name() {
+        let settings = Settings {
+            autosave: false,
+            snapshots_in_folder: true,
+            snapshots_beside_song: true,
+            snapshot_folder: Some(PathBuf::from("/backups")),
+            snapshot_minutes: 1_u32.into(),
+            ..Settings::default()
+        };
+        for title in ["../../escaped/x", "/etc/passwd", "..", "Re: Zero?"] {
+            let mut recovery = Recovery::new(None);
+            let disk = Memory::default();
+            let mut open = OpenSong::new(
+                charter_editor::Song::new(charter_editor::demo::song(), PLUGINS),
+                None,
+                None,
+            );
+            open.song.set_song_facts(title, "charter").unwrap();
+            assert_eq!(
+                keep(&mut recovery, &mut open, None, &settings, 101.0, &disk).0,
+                Some(60.0)
+            );
+            keep(&mut recovery, &mut open, None, &settings, 500.0, &disk);
+            let (name, folders) = recovery.snapshot_folders(&open, &settings).unwrap();
+            assert_eq!(folders, [PathBuf::from("/backups").join(&name)]);
+            assert!(
+                matches!(
+                    Path::new(&name).components().collect::<Vec<_>>().as_slice(),
+                    [std::path::Component::Normal(_)]
+                ),
+                "{title:?} named {name:?}"
+            );
+            assert!(!name.contains(['\\', ':', '*', '?', '"', '<', '>', '|']));
+            assert!(disk.exists(&folders[0].join(format!("{name} 1970-01-01 00.00.00 UTC.json"))));
+        }
+    }
+
+    #[test]
+    fn missing_snapshot_folder_does_not_consume_the_revision() {
+        let disk = Memory::default();
+        let mut recovery = Recovery::new(None);
+        let mut open = edited(Some("four.json"));
+        let settings = Settings {
+            autosave: false,
+            snapshots_in_folder: true,
+            snapshot_minutes: 1_u32.into(),
+            ..Settings::default()
+        };
+        keep(&mut recovery, &mut open, None, &settings, 1.0, &disk);
+        keep(&mut recovery, &mut open, None, &settings, 70.0, &disk);
+        assert!(disk.files.borrow().is_empty());
+        recovery.data_folder = Some(PathBuf::from("/data"));
+        assert_eq!(
+            keep(&mut recovery, &mut open, None, &settings, 71.0, &disk).0,
+            Some(60.0)
+        );
+        keep(&mut recovery, &mut open, None, &settings, 133.0, &disk);
+        assert!(disk.exists(Path::new(
+            "/data/snapshots/four/four 1970-01-01 00.00.00 UTC.json"
+        )));
+    }
+
+    #[test]
+    fn failed_snapshot_reports_folder_and_retries_after_the_wait() {
+        let folder = PathBuf::from("/songs/autosaves");
+        let disk = Memory {
+            unwritable: vec![folder.join("four 1970-01-01 00.00.00 UTC.json.partial")],
+            ..Memory::default()
+        };
+        let settings = Settings {
+            autosave: false,
+            snapshots_beside_song: true,
+            snapshot_minutes: 1_u32.into(),
+            ..Settings::default()
+        };
+        let mut open = edited(Some("/songs/four.json"));
+        let mut recovery = Recovery::new(None);
+        keep(&mut recovery, &mut open, None, &settings, 1.0, &disk);
+        let (_, failure) = keep(&mut recovery, &mut open, None, &settings, 70.0, &disk);
+        assert!(failure.unwrap().contains("/songs/autosaves"));
+        assert_eq!(
+            keep(&mut recovery, &mut open, None, &settings, 71.0, &disk).0,
+            Some(60.0)
+        );
+        assert!(
+            keep(&mut recovery, &mut open, None, &settings, 133.0, &disk)
+                .1
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn autosave_respects_delay_and_disabled_setting() {
+        let disk = Memory::default();
+        let mut recovery = Recovery::new(Some(PathBuf::from("/data")));
+        let mut open = edited(Some("four.json"));
+        open.song
+            .toggle(
+                charter_core::Tick::new(1),
+                charter_core::LaneIndex::new(3),
+                charter_core::Kind::Tap,
+            )
+            .unwrap();
+        let settings = Settings {
+            autosave_seconds: 10_u32.into(),
+            ..Settings::default()
+        };
+        assert_eq!(
+            keep(&mut recovery, &mut open, None, &settings, 1.0, &disk).0,
+            Some(10.0)
+        );
+        assert_eq!(
+            keep(&mut recovery, &mut open, None, &settings, 10.5, &disk).0,
+            Some(0.5)
+        );
+        assert!(!disk.exists(Path::new("/data/recovery.json")));
+        keep(&mut recovery, &mut open, None, &settings, 11.5, &disk);
+        let saved = disk.read(Path::new("/data/recovery.json")).unwrap();
+        let kept = charter_editor::recovery::read(&saved, PLUGINS).unwrap();
+        assert_eq!(kept.path.as_deref(), Some(Path::new("four.json")));
+        assert_eq!(kept.song.document().document().metadata.title, "Four");
+        assert!(
+            kept.song
+                .starts_at(charter_core::Tick::new(1), charter_core::LaneIndex::new(3))
+        );
+        assert_eq!(
+            keep(&mut recovery, &mut open, None, &settings, 90.0, &disk).0,
+            None
+        );
+        let mut disabled = edited(None);
+        let off = Settings {
+            autosave: false,
+            ..settings
+        };
+        keep(&mut recovery, &mut disabled, None, &off, 120.0, &disk);
+        assert_eq!(
+            disabled.edits.check(130.0, disabled.song.revision(), None),
+            DeadlineAction::Idle
+        );
+        assert_eq!(disk.read(Path::new("/data/recovery.json")).unwrap(), saved);
+    }
+
+    #[test]
+    fn saving_or_undoing_to_unmodified_drops_a_kept_autosave() {
+        for saved in [true, false] {
+            let disk = Memory::default();
+            let mut recovery = Recovery::new(Some(PathBuf::from("/data")));
+            let mut open = edited(None);
+            let settings = Settings::default();
+            keep(&mut recovery, &mut open, None, &settings, 1.0, &disk);
+            keep(&mut recovery, &mut open, None, &settings, 32.0, &disk);
+            assert!(disk.exists(Path::new("/data/recovery.json")));
+            if saved {
+                open.song.mark_saved();
+            } else {
+                open.song.undo().unwrap();
+            }
+            keep(&mut recovery, &mut open, None, &settings, 33.0, &disk);
+            assert!(!disk.exists(Path::new("/data/recovery.json")));
+            recovery.drop(&disk);
+            assert!(!recovery.kept);
+        }
+    }
+
+    #[test]
+    fn failed_autosave_reports_why_and_retries_without_losing_the_edit() {
+        let disk = Memory {
+            unwritable: vec![PathBuf::from("/data/recovery.json.partial")],
+            ..Memory::default()
+        };
+        let mut recovery = Recovery::new(Some(PathBuf::from("/data")));
+        let mut open = edited(None);
+        let settings = Settings::default();
+        keep(&mut recovery, &mut open, None, &settings, 1.0, &disk);
+        let (_, failure) = keep(&mut recovery, &mut open, None, &settings, 32.0, &disk);
+        assert!(
+            failure
+                .unwrap()
+                .starts_with("Autosave failed: /data/recovery.json: ")
+        );
+        assert_eq!(
+            keep(&mut recovery, &mut open, None, &settings, 33.0, &disk).0,
+            Some(30.0)
+        );
+        assert!(
+            keep(&mut recovery, &mut open, None, &settings, 64.0, &disk)
+                .1
+                .is_some()
+        );
+        assert!(!recovery.kept);
+    }
+
+    #[test]
+    fn changing_unsaved_artwork_writes_again_even_without_a_song_edit() {
+        let disk = Memory::default();
+        let mut recovery = Recovery::new(Some(PathBuf::from("/data")));
+        let mut open = OpenSong::new(
+            charter_editor::Song::new(charter_editor::demo::song(), PLUGINS),
+            None,
+            None,
+        );
+        let settings = Settings::default();
+        keep(
+            &mut recovery,
+            &mut open,
+            Some(b"one"),
+            &settings,
+            100.0,
+            &disk,
+        );
+        keep(
+            &mut recovery,
+            &mut open,
+            Some(b"one"),
+            &settings,
+            131.0,
+            &disk,
+        );
+        let saved = disk.read(Path::new("/data/recovery.json")).unwrap();
+        assert_eq!(
+            charter_editor::recovery::read(&saved, PLUGINS)
+                .unwrap()
+                .artwork
+                .as_deref(),
+            Some(&b"one"[..])
+        );
+        open.edits.retry();
+        keep(
+            &mut recovery,
+            &mut open,
+            Some(b"two"),
+            &settings,
+            140.0,
+            &disk,
+        );
+        keep(
+            &mut recovery,
+            &mut open,
+            Some(b"two"),
+            &settings,
+            171.0,
+            &disk,
+        );
+        let updated = disk.read(Path::new("/data/recovery.json")).unwrap();
+        assert_eq!(
+            charter_editor::recovery::read(&updated, PLUGINS)
+                .unwrap()
+                .artwork
+                .as_deref(),
+            Some(&b"two"[..])
+        );
+    }
+
+    #[test]
+    fn startup_offers_valid_recovery_and_sets_aside_damaged_content() {
+        let open = edited(Some("four.json"));
+        let bytes = open.autosave().unwrap();
+        let disk = Memory::with(&[("/data/recovery.json", &bytes)]);
+        let mut recovery = Recovery::new(Some(PathBuf::from("/data")));
+        let kept = recovery.recover(&disk, PLUGINS).unwrap().unwrap();
+        assert_eq!(kept.path.as_deref(), Some(Path::new("four.json")));
+        assert!(recovery.kept);
+        recovery.drop(&disk);
+        assert!(!disk.exists(Path::new("/data/recovery.json")));
+
+        let damaged_disk = Memory::with(&[("/data/recovery.json", b"{ damaged")]);
+        assert!(
+            recovery
+                .recover(&damaged_disk, PLUGINS)
+                .unwrap_err()
+                .contains("could not be restored")
+        );
+        assert!(!recovery.kept);
+        assert!(!damaged_disk.exists(Path::new("/data/recovery.json")));
+        assert_eq!(
+            damaged_disk
+                .read(Path::new("/data/recovery-unreadable.json"))
+                .unwrap(),
+            b"{ damaged"
+        );
+        recovery.drop(&damaged_disk);
+        assert!(!damaged_disk.exists(Path::new("/data/recovery.json")));
+        assert_eq!(
+            damaged_disk
+                .read(Path::new("/data/recovery-unreadable.json"))
+                .unwrap(),
+            b"{ damaged"
+        );
+    }
+
+    #[test]
+    fn missing_unreadable_or_unlocated_recovery_is_reported_as_before() {
+        let mut recovery = Recovery::new(Some(PathBuf::from("/data")));
+        assert!(
+            recovery
+                .recover(&Memory::default(), PLUGINS)
+                .unwrap()
+                .is_none()
+        );
+        let disk = Memory {
+            unreadable: vec![PathBuf::from("/data/recovery.json")],
+            ..Memory::with(&[("/data/recovery.json", b"kept")])
+        };
+        let failure = recovery.recover(&disk, PLUGINS).unwrap_err();
+        assert!(failure.contains("recovery.json") && failure.contains("access denied"));
+        let mut unlocated = Recovery::new(None);
+        assert!(unlocated.recover(&disk, PLUGINS).unwrap().is_none());
+        let mut open = edited(None);
+        let settings = Settings::default();
+        keep(&mut unlocated, &mut open, None, &settings, 1.0, &disk);
+        assert_eq!(
+            keep(&mut unlocated, &mut open, None, &settings, 32.0, &disk)
+                .1
+                .as_deref(),
+            Some("Autosave failed: there is no folder to keep it in")
+        );
+    }
+
+    #[test]
+    fn stuck_move_preserves_previous_recovery_and_snapshot_pruning_ignores_other_files() {
+        let disk = Memory {
+            stuck: true,
+            ..Memory::with(&[("/data/recovery.json", b"older changes")])
+        };
+        let mut recovery = Recovery::new(Some(PathBuf::from("/data")));
+        assert!(
+            recovery
+                .write_autosave(&disk, b"new changes")
+                .unwrap_err()
+                .contains("move failed")
+        );
+        assert_eq!(
+            disk.read(Path::new("/data/recovery.json")).unwrap(),
+            b"older changes"
+        );
+        assert!(!disk.exists(Path::new("/data/recovery.json.partial")));
+
+        let pruning_disk = Memory::with(&[
+            ("/snaps/Song/Song 2026-01-01 00.00.00 UTC.json", b"oldest"),
+            ("/snaps/Song/Song 2026-01-02 00.00.00 UTC.json", b"older"),
+            (
+                "/snaps/Song/Other 2020-01-01 00.00.00 UTC.json",
+                b"another song",
+            ),
+            ("/snaps/Song/notes.txt", b"theirs"),
+        ]);
+        let folders = [
+            PathBuf::from("/snaps/Song"),
+            PathBuf::from("/s/Song/autosaves"),
+        ];
+        Recovery::snapshot(
+            &pruning_disk,
+            "Song",
+            b"now",
+            &folders,
+            NonZeroU32::new(2).unwrap(),
+            1_790_142_012,
+        )
+        .unwrap();
+        let copy = "Song 2026-09-23 05.40.12 UTC.json";
+        assert_eq!(pruning_disk.read(&folders[0].join(copy)).unwrap(), b"now");
+        assert_eq!(pruning_disk.read(&folders[1].join(copy)).unwrap(), b"now");
+        assert!(!pruning_disk.exists(Path::new("/snaps/Song/Song 2026-01-01 00.00.00 UTC.json")));
+        assert!(pruning_disk.exists(Path::new("/snaps/Song/Song 2026-01-02 00.00.00 UTC.json")));
+        assert!(pruning_disk.exists(Path::new("/snaps/Song/Other 2020-01-01 00.00.00 UTC.json")));
+        assert!(pruning_disk.exists(Path::new("/snaps/Song/notes.txt")));
+    }
+}

@@ -79,19 +79,21 @@ floats, and one proof mixing division, multiplication and rounding never finishe
 | Path | Role |
 |---|---|
 | `crates/charter-core` | the chart format: data model, JSON I/O, validation, tick↔time, identifiers, grid, sections; `RulesetPlugin`, the surface plugins implement |
-| `crates/charter-editor` | editing a song without drawing it: cursor, snaps, plugin-checked note edits, selection, undo, unsaved changes, demo song. `song/` is one file per concern |
-| `crates/charter-audio` | DSP: decode via `symphonia-wrap`, waveform peaks, onsets, spectrum, resampling, tags, metronome clicks. No device |
+| `crates/charter-editor` | editing a song without drawing it: cursor, snaps, plugin-checked note edits and playback placement, selection, undo, playback modes, speed and file identity decisions, automatic timing search state, unsaved-change file flow, recent-file decisions, import/export format choices and plans, song-file and artwork-byte/history bookkeeping and autosave format, demo song. `song/` is one file per concern |
+| `crates/charter-audio` | DSP and audio results: decode via `symphonia-wrap`, waveform peaks, onsets, spectrum, resampling, tags, metronome clicks, per-file analysis and loading status. No device |
+| `crates/charter-session` | the model: a headless `Session` holding the open song, file flows, playback, analysis, timing search, artwork, clipboard, settings and pending host requests. It changes only through `update(Action)` and `answer(Answer)`, which return a typed `Outcome` for the view. No egui |
 | `crates/charter-autotiming` | DSP: tempo map from beats and onsets, as constant-tempo sections; back end of automatic timing, fed by any tracker |
 | `crates/charter-beatthis-burn` | DSP: beats and downbeats via the Beat This! network in burn on CPU |
 | `crates/charter-mapperatorinator-burn` | DSP: osu! timing points via a port of Mapperatorinator's super timing, the V32 model in burn on wgpu, or flex on CPU; nothing past it depends on burn |
 | `crates/charter-style` | shared look: colour tokens, Inter and Phosphor fonts, widgets |
-| `crates/charter-timing` | the timing window in egui: audio a measure per row, anchors pinning beats to audio; returns edits as commands |
-| `crates/charter-ui` | the editor window in egui: notefield, panels, keys, settings, minimap, recovery; hosts the timing window; asks its host for files and dialogs |
-| `crates/charter-app` | thin binary: registers plugins, serves file/dialog requests (`std::fs`, rfd), plays audio (kira), time-stretch, settings in eframe storage, crash reports (`report.rs`, color-eyre). File I/O behind a `Disk` trait, so it is tested in memory |
+| `crates/charter-timing` | the timing window in egui: audio a measure per row, anchors pinning beats to audio; returns session timing edits as commands |
+| `crates/charter-ui` | the view in egui: `Window` borrows the `Session` to draw, turns input into actions, and keeps only drawing state (notefield, drafts, textures, held keys, open windows); hosts the timing window |
+| `crates/charter-app` | thin host binary: owns `Session` beside `Window`, registers plugins, serves requests (`std::fs`, rfd, kira, time-stretch, ffmpeg, timing search, recovery writes) and dispatches their `Answer`s; settings in eframe storage, autosave deadlines, crash reports (color-eyre). File I/O behind a `Disk` trait, tested in memory |
 | `plugins/{stepmania,ttr,osu-mania}` | ruleset plugins: typed game models over `charter-core` with a `Plugin` the editor validates through |
 | `third-party/symphonia-wrap` | build-time facade over `symphonia`, `dylib` + `rlib` |
 
-Keep dependency direction one-way: **data → DSP → UI**, with plugins written against the same
+Keep dependency direction one-way: **data → DSP → session → UI → app** (the session vocabulary
+depends on data and audio, while timing/UI depend on session), with plugins written against the same
 public surface a third-party plugin would use. Ask before inventing a crate boundary.
 
 ## Documentation

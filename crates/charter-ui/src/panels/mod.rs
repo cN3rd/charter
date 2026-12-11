@@ -1,9 +1,11 @@
-#![expect(clippy::mod_module_files, reason = "requested directory layout")]
+#![expect(
+    clippy::mod_module_files,
+    reason = "the module and its per-concern files share one directory"
+)]
 //! Panels around the notefield.
 //!
-//! The old single file is split by panel family: menus, shortcut help, song metadata and
-//! layers, markers, shared text entries, transport/status controls, empty-state notices and
-//! modal dialogs. Re-exports preserve the existing `crate::panels::...` paths.
+//! One file per panel family: menus, shortcut help, song metadata and layers, markers, shared
+//! text entries, transport and status controls, empty-state notices and modal dialogs.
 
 use charter_core::{
     LayerColour, LayerView, MarkerKind, Metadata, NoteValue, ResolvedTime, ResourcePath,
@@ -17,7 +19,7 @@ use crate::Action;
 use crate::keys::{HELP, NEW_SONG, OPEN, REDO, SAVE, SAVE_AS, SETTINGS, UNDO};
 use crate::notefield::Zoom;
 use crate::style::{self, fields, heading, icon, table};
-use crate::window::Rate;
+use charter_editor::playback::Rate;
 
 /// The About window.
 mod about;

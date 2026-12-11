@@ -22,6 +22,7 @@ pub mod rows;
 use charter_audio::{Onset, Peaks};
 use charter_core::{Bpm, ResolvedTime, Tick, TimeShift, Timing, Valid};
 use charter_editor::{Pin, Refusal, Scale, Song};
+use charter_session::Edit;
 use charter_style as style;
 use egui::Pos2;
 
@@ -56,79 +57,6 @@ pub enum Command {
     ToggleMetronome,
     /// Mute the metronome while a key is held, or unmute it.
     MuteMetronome(bool),
-}
-
-/// An edit the timing window makes to a song's timing.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Edit {
-    /// Makes the beat on `tick` fall at this audio moment, anchoring it there.
-    Sync {
-        /// Beat to pin.
-        tick: Tick,
-        /// Moment in the audio.
-        seconds: ResolvedTime,
-    },
-    /// Sets the tempo starting at this anchor, accounting for stops, delays and warps.
-    SetBpmAt {
-        /// Anchor beginning the segment.
-        tick: Tick,
-        /// Tempo to set on that segment.
-        bpm: Bpm,
-    },
-    /// Removes the anchors on the ticks.
-    Unsync(Vec<Tick>),
-    /// Moves each anchor on a first tick to the beat on its second, keeping their moments.
-    MoveAnchors(Vec<(Tick, Tick)>),
-    /// Moves the anchors on the ticks by an audio span, merged into the step before when `merge`.
-    Nudge {
-        /// Anchors to shift in the audio.
-        ticks: Vec<Tick>,
-        /// Signed audio span.
-        by: TimeShift,
-        /// Whether to join the preceding nudge in undo history.
-        merge: bool,
-    },
-    /// Sets the tempo after the last anchor.
-    TailBpm {
-        /// Tempo beyond the last anchor.
-        bpm: Bpm,
-        /// Whether to join the preceding adjustment in undo history.
-        merge: bool,
-    },
-    /// Doubles, or halves, the tempo after each anchor on the ticks.
-    Scale {
-        /// Anchors whose following segments change tempo.
-        ticks: Vec<Tick>,
-        /// Whether to double or halve their tempo.
-        scale: Scale,
-    },
-    /// Makes these the anchors, with this tempo after the last, as a fit does.
-    Repin {
-        /// Replacement anchors, in tick order.
-        pins: Vec<Pin>,
-        /// Tempo beyond the last replacement anchor.
-        tail: Bpm,
-    },
-}
-
-impl Edit {
-    /// Makes the edit to `song`, as one step.
-    ///
-    /// # Errors
-    ///
-    /// Whatever the song refuses the edit for, such as an anchor passing its neighbour.
-    pub fn apply(&self, song: &mut Song) -> Result<(), Refusal> {
-        match self {
-            Self::Sync { tick, seconds } => song.sync(*tick, *seconds),
-            Self::SetBpmAt { tick, bpm } => song.set_bpm_at(*tick, *bpm),
-            Self::Unsync(ticks) => song.unsync_anchors(ticks),
-            Self::MoveAnchors(moves) => song.move_anchors(moves),
-            Self::Nudge { ticks, by, merge } => song.nudge_anchors(ticks, *by, *merge),
-            Self::TailBpm { bpm, merge } => song.set_tail_bpm(*bpm, *merge),
-            Self::Scale { ticks, scale } => song.scale_tempo(ticks, *scale),
-            Self::Repin { pins, tail } => song.repin(pins, *tail, false),
-        }
-    }
 }
 
 /// How long nudges of the same anchors keep joining one step, in seconds.
@@ -173,7 +101,7 @@ pub struct TimingWindow {
     /// The selected anchors, a run of neighbours in tick order, kept so by [`Self::select`].
     selection: Vec<Tick>,
     /// Active pointer operation in the timing rows.
-    gesture: pointer::Gesture,
+    gesture: Gesture,
     /// The anchor an edit ran into, and when, to pulse it.
     pulse: Option<(Tick, f64)>,
     /// Why the last edit did not happen.
@@ -215,7 +143,7 @@ impl Default for TimingWindow {
             follow: false,
             focus: None,
             selection: Vec::new(),
-            gesture: pointer::Gesture::Idle,
+            gesture: Gesture::Idle,
             pulse: None,
             status: None,
             preview: None,
@@ -593,7 +521,7 @@ pub fn show(
     commands: &mut Vec<Command>,
 ) {
     if !window.open {
-        window.gesture = pointer::Gesture::Idle;
+        window.gesture = Gesture::Idle;
         return;
     }
     let now = ctx.input(|input| input.time);
@@ -880,22 +808,16 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
-    #![allow(
-        unused_imports,
-        reason = "shared imports keep moved tests close to their original form"
-    )]
-
     use charter_audio::Onset;
     use charter_core::{Bpm, Tick, ValidDocument};
-    use charter_editor::{Pin, Song};
-    use egui::{Key, Modifiers, Pos2, vec2};
-    use egui_kittest::Harness;
+    use charter_editor::Song;
+    use egui::{Key, Modifiers};
+
     use egui_kittest::kittest::Queryable;
     use serde_json::json;
 
     use super::*;
     use crate::test_support::*;
-    use crate::*;
 
     #[test]
     fn selecting_anchors_out_of_order_still_leaves_the_run_its_ends() {

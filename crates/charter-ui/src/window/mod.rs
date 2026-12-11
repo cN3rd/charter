@@ -1,6 +1,6 @@
 #![expect(
     clippy::mod_module_files,
-    reason = "the window refactor deliberately uses a module directory"
+    reason = "the module and its per-concern files share one directory"
 )]
 //! The editor window's state and action routing.
 //!
@@ -8,294 +8,53 @@
 //! focused `Window` impl blocks for files, playback, typing actions, clipboard,
 //! artwork, timing, action dispatch, and per-frame UI drawing.
 
-use std::collections::BTreeMap;
-use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use charter_audio::playback::{Loaded, OfFile};
 use charter_audio::{Peaks, Spectrum};
 
-use charter_core::{
-    FileName, Kind, LaneIndex, LaneOffset, MarkerKey, NoteValue, ResolvedTime, RulesetPlugin,
-    SongResource, Tick, TickOffset, TimeShift,
-};
+#[cfg(test)]
+use charter_core::ResolvedTime;
+#[cfg(test)]
+use charter_core::RulesetPlugin;
+use charter_core::{NoteValue, Tick};
 use egui::Ui;
 
-use charter_editor::{
-    ChartIndex, KeepNotes, LayerIndex, NoteAt, Refusal, Selecting, Song, Step, Toggled, demo,
-};
+use charter_editor::Song;
+use charter_editor::editing::editable_lanes;
+use charter_editor::editing::file_name;
+#[cfg(test)]
+#[cfg(test)]
+use charter_editor::file_flow::SaveLocation as Saving;
+use charter_editor::timing_search::Finding;
 
-use crate::artwork::{Artwork, Picture};
-use crate::flip::Direction;
+use crate::artwork::Artwork;
 use crate::new_song::{self, NO_AUDIO};
 use crate::notefield::{self, Zoom};
-use crate::settings::{self, Settings};
-use crate::{import, keys, latency, minimap, panels, recovery, style, timing_panel};
+use crate::settings;
+use crate::{import, keys, latency, minimap, panels, style, timing_panel};
+use charter_session::Direction;
+#[cfg(test)]
+use charter_session::Discard;
+#[cfg(test)]
+use charter_session::Picture;
+use charter_session::{Leaving, Restoring, Session, Settings};
 
 /// The extensions of the audio files a song can play.
 const AUDIO: [&str; 7] = ["ogg", "mp3", "wav", "flac", "aac", "m4a", "mp4"];
 
-/// Which model finds a song's timing from its audio.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Tracker {
-    /// Beat This! finds the beats on the CPU, and charter fits tempo sections to them.
-    #[default]
-    BeatThis,
-    /// Mapperatorinator's timing model writes the timing points itself, on the graphics card.
-    Mapperatorinator,
-}
-
-/// Host platform used to offer the appropriate `FFmpeg` installation help.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum FfmpegPlatform {
-    /// A Windows release build can be installed into charter's data folder.
-    Windows,
-    /// A macOS release build can be installed into charter's data folder.
-    MacOs,
-    /// Install through a Linux distribution's package manager.
-    Linux,
-    /// Install `FFmpeg` elsewhere and choose the binary.
-    #[default]
-    Other,
-}
-
-/// An audio interval to repeat, with its start before its end.
-///
-/// ```
-/// # use charter_core::ResolvedTime;
-/// # use charter_ui::LoopRegion;
-/// let start = ResolvedTime::from_seconds(1.0).unwrap();
-/// let end = ResolvedTime::from_seconds(2.0).unwrap();
-/// assert_eq!(LoopRegion::new(start, end).unwrap().end(), end);
-/// ```
-///
-/// A region cannot be made without checking its order:
-///
-/// ```compile_fail
-/// # use charter_core::ResolvedTime;
-/// # use charter_ui::LoopRegion;
-/// let at = ResolvedTime::from_seconds(1.0).unwrap();
-/// let _ = LoopRegion { start: at, end: at };
-/// ```
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LoopRegion {
-    /// First audio moment to play.
-    start: ResolvedTime,
-    /// Audio moment after the part to repeat.
-    end: ResolvedTime,
-}
-
-impl LoopRegion {
-    /// The interval from `start` to `end`, if it has a positive length.
-    #[must_use]
-    pub fn new(start: ResolvedTime, end: ResolvedTime) -> Option<Self> {
-        (start < end).then_some(Self { start, end })
-    }
-
-    /// First audio moment to play.
-    #[must_use]
-    pub const fn start(self) -> ResolvedTime {
-        self.start
-    }
-
-    /// Audio moment after the part to repeat.
-    #[must_use]
-    pub const fn end(self) -> ResolvedTime {
-        self.end
-    }
-}
-
-/// Where finding the song's timing from its audio has got to.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-enum Finding {
-    /// No automatic timing operation is pending.
-    #[default]
-    Idle,
-    /// Waiting on the user to agree to download the beat tracker's weights.
-    Asking,
-    /// Downloading the weights, this share of them so far.
-    Downloading(f32),
-    /// Waiting on the user to agree to find it on the CPU, there being no graphics card.
-    NoGpu,
-    /// The host is finding it, this share of the way when it says.
-    Running(Option<f32>),
-    /// The user stopped waiting; ignore the worker until it finishes.
-    Cancelled,
-    /// A timing was found and waits for the user's choice.
-    Review,
-}
-
-/// Where accepted tags from an audio file belong.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TagTarget {
-    /// The new-song dialog.
-    Draft,
-    /// The open song.
-    Song,
-}
-
-/// What tags read from an audio file would change, waiting on whether to take them.
-#[derive(Debug)]
-struct Offer {
-    /// Where accepted tags belong.
-    target: TagTarget,
-    /// Title from the audio tags, if it would change the song's title.
-    title: Option<String>,
-    /// Artist from the audio tags, if it would change the song's artist.
-    artist: Option<String>,
-}
-
-/// How fast the audio plays, as a factor of its own speed. The chart is untouched by it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Rate(f64);
-
-impl Default for Rate {
-    fn default() -> Self {
-        Self(1.0)
-    }
-}
-
-impl Rate {
-    /// Lowest allowed playback speed as a factor of the audio's own speed.
-    pub(crate) const SLOWEST: f64 = 0.1;
-    /// Highest allowed playback speed as a factor of the audio's own speed.
-    pub(crate) const FASTEST: f64 = 4.0;
-
-    /// This rate changed by `step`, to the nearest percent, and kept between a tenth and four
-    /// times the audio's speed, as ArrowVortex allows.
-    #[must_use]
-    pub(crate) fn by(self, step: f64) -> Self {
-        Self::of(self.0 + step)
-    }
-
-    /// The nearest whole-percent speed to `factor`, between one tenth and four times normal.
-    #[must_use]
-    pub(crate) fn of(factor: f64) -> Self {
-        let percent = (factor * 100.0).round() / 100.0;
-        Self(percent.clamp(Self::SLOWEST, Self::FASTEST))
-    }
-
-    /// The audio's current speed as a factor of its own speed.
-    #[must_use]
-    pub(crate) const fn factor(self) -> f64 {
-        self.0
-    }
-
-    /// The audio's current speed as a whole percentage of its own speed.
-    #[must_use]
-    pub(crate) fn percent(self) -> f64 {
-        (self.0 * 100.0).round()
-    }
-}
-
-/// How the audio the song wants stands with the host.
-#[derive(Debug, PartialEq)]
-enum Loaded {
-    /// Ready to play, this many seconds long.
-    Ready(f64),
-    /// The host could not load the audio file for playback.
-    Failed,
-}
-
-/// How a save the window asked for went.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Saved {
-    /// The song and any audio it needs are in place at this file now.
-    To(PathBuf),
-    /// No file was chosen.
-    Cancelled,
-    /// The file could not be written, for this reason.
-    Failed(String),
-}
-
-/// What would lose the open song's unsaved changes, waiting on whether to save them first.
-#[derive(Debug)]
-enum Discard {
-    /// Closing the window.
-    Close,
-    /// Opening another song, read from `path` unless it is the demo.
-    Open {
-        /// The opened song's file, or none for the demo.
-        path: Option<PathBuf>,
-        /// The replacement song, held until the current song can be discarded.
-        song: Box<Song>,
-        /// Whether the song is the autosave, restored.
-        restored: bool,
-        /// The audio file dropped on the song, when an autosave kept it.
-        audio: Option<PathBuf>,
-        /// What to tell the user once it is open, such as what an import left out.
-        note: Option<String>,
-    },
-}
-
-/// Unsaved changes from an earlier run, waiting on whether to restore them.
-#[derive(Debug)]
-struct Restoring {
-    /// File the autosaved song belongs to, if one was chosen.
-    path: Option<PathBuf>,
-    /// Audio file dropped onto the autosaved song, if any.
-    audio: Option<PathBuf>,
-    /// The autosaved song to offer for restoration.
-    song: Box<Song>,
-    /// Artwork bytes not yet saved beside the song, if any.
-    artwork: Option<Vec<u8>>,
-}
-
-/// Work held up by the open song's unsaved changes, and the one thing it waits for. A [`Discard`]
-/// sits in exactly one of these at a time: the window cannot be asking the user and waiting on a
-/// save at once.
-#[derive(Debug)]
-enum Waiting {
-    /// The unsaved-changes question is showing, and this is what its answer decides.
-    Asking(Discard),
-    /// The user chose to save first, so this waits for the host to report the save.
-    Saving(Discard),
-}
-
-/// Where a save the user asked for goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Saving {
-    /// To the song's file, or wherever the user chooses when it has none.
-    InPlace,
-    /// Wherever the user chooses.
-    Elsewhere,
-}
-
-/// How far the window is in closing, once the user chose to.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Leaving {
-    /// No close request is under way.
-    #[default]
-    Staying,
-    /// The host's window is to be told to close.
-    Now,
-    /// Closing, whatever changes are left: a close request goes through.
-    Going,
-}
-
 /// The editor window's state.
 #[derive(Debug, Default)]
 pub struct Window {
-    /// The ruleset plugins every song is checked against.
-    plugins: &'static [&'static dyn RulesetPlugin],
-    /// The song whose chart and metadata the window currently draws.
-    song: Option<Song>,
-    /// The file the open song was read from or last saved to.
-    path: Option<PathBuf>,
-    /// What the host has yet to do.
-    requests: Vec<Request>,
+    /// View state belonging to the session's current song.
+    open: Option<SongView>,
     /// The title last given to the host's window.
     shown_title: String,
-    /// A save asked for this frame, made once every edit of the frame is in.
-    saving: Option<Saving>,
-    /// The user's editor choices, kept by the host between runs.
-    settings: Settings,
     /// The host's latest `FFmpeg` binary check, for the settings page.
     ffmpeg_status: settings::FfmpegStatus,
-    /// Platform whose installation help the host provided.
-    ffmpeg_platform: FfmpegPlatform,
-    /// Install command found by the host, when on Linux.
-    ffmpeg_install_command: Option<String>,
+    /// How the host says to get `FFmpeg`.
+    ffmpeg_help: FfmpegHelp,
     /// Whether the settings window is showing.
     settings_open: bool,
     /// The timing window.
@@ -306,80 +65,79 @@ pub struct Window {
     calibration: latency::Calibration,
     /// The import timing window.
     import: import::Import,
-    /// How tall a second of the open song is on screen.
-    zoom: Zoom,
-    /// Why the last file failed to open, or the last edit was refused.
-    failure: Option<String>,
-    /// What the notefield keeps between frames.
-    notefield: notefield::State,
-    /// What is being typed into the timing section of the song panel.
-    timing_drafts: timing_panel::Drafts,
-    /// What is being typed into the song panel's song fields.
-    song_drafts: panels::SongDrafts,
-    /// A section name being typed, while its field has the keyboard.
-    section_draft: Option<String>,
     /// Which help windows are showing.
     help: HelpWindows,
     /// Fonts for what the bundled ones cannot draw, such as CJK titles, named.
     fallback_fonts: Vec<(String, Arc<egui::FontData>)>,
-    /// Whether files dropped on the window never arrive, as under Wayland, so the window offers
-    /// only choosing them.
-    no_drops: bool,
     /// What the keyboard shortcuts are filtered to.
     help_filter: String,
-    /// Playback state and audio host status.
-    playback: Playback,
-    /// Lane-key typing state.
-    typing: Typing,
-    /// Clipboard and pending paste state.
-    clipboard: Clipboard,
-    /// Waveform, spectrum and onset analysis state.
-    analysis: Analysis,
-    /// Artwork and dropped-audio state.
-    artwork: ArtworkState,
-    /// Autosave and snapshot bookkeeping.
-    autosave: Autosave,
+    /// Whether the current input gesture requests host clipboard text this frame.
+    request_paste: bool,
+    /// Spectrum tiles prepared for drawing on the notefield.
+    spectrum: Option<OfFile<notefield::Tiles>>,
     /// Dialogs and pending answers.
     dialogs: Dialogs,
 }
 
-mod action;
 mod apply;
 mod artwork;
+#[cfg(test)]
 mod clipboard;
 mod files;
 mod formats;
 mod frame;
-mod host;
+mod open_song;
 mod playback;
 mod state;
 mod timing;
 
-pub(crate) use action::{Action, Note};
-#[expect(
-    clippy::pub_use,
-    clippy::useless_attribute,
-    reason = "the host protocol is charter-ui's public surface, kept beside the window it serves"
-)]
-pub use host::{Answer, Request, UNREADABLE_AUTOSAVE};
-pub(in crate::window) use state::{
-    Analysis, ArtworkState, AudioStatus, Autosave, Clipboard, Dialogs, EmbeddedArtwork,
-    HelpWindows, Mode, OfFile, PendingPaste, Playback, PlayedAudio, Typing,
-};
+#[cfg(test)]
+use charter_editor::editing::fresh_timing;
+#[cfg(test)]
+use charter_editor::{ChartIndex, LayerIndex};
+#[cfg(test)]
+use charter_session::LoopRegion;
+#[cfg(test)]
+use charter_session::Note;
+#[cfg(test)]
+use charter_session::Request;
+#[cfg(test)]
+use charter_session::Tracker;
+use charter_session::{Action, Answer, FfmpegHelp, FfmpegOffer, Outcome};
+use open_song::SongView;
+pub(in crate::window) use state::{ArtworkPreviews, Dialogs, HelpWindows, PendingPaste, Typing};
 
 impl Window {
-    /// This window with the user's choices from an earlier run.
-    #[must_use]
-    pub fn with_settings(self, settings: Settings) -> Self {
-        Self { settings, ..self }
+    /// Discard per-song drawing state when the session installs a song.
+    fn sync_song_view(&mut self, session: &Session) {
+        let generation = session.generation();
+        if self.open.as_ref().map(|view| view.generation) == Some(generation) {
+            return;
+        }
+
+        self.open = session.opened().map(|_| {
+            let zoom = Zoom::default().by(session.settings().zoom.percent() / 100.0);
+            SongView::new(generation, zoom)
+        });
     }
 
-    /// This window with the host's platform and its Linux install command, if found.
+    /// Discard drafts that belonged to the previous song after a model replacement.
+    fn sync_file_view(&mut self, session: &Session) {
+        if self.open.as_ref().map_or(0, |view| view.generation) == session.generation() {
+            return;
+        }
+        self.dialogs.new_song = None;
+        self.dialogs.resetting = false;
+        self.import.invalidate();
+        self.request_paste = false;
+        self.sync_song_view(session);
+    }
+
+    /// This window offering the host's `FFmpeg` installation help.
     #[must_use]
-    pub fn with_ffmpeg_help(self, platform: FfmpegPlatform, command: Option<String>) -> Self {
+    pub fn with_ffmpeg_help(self, ffmpeg_help: FfmpegHelp) -> Self {
         Self {
-            ffmpeg_platform: platform,
-            ffmpeg_install_command: command,
+            ffmpeg_help,
             ..self
         }
     }
@@ -398,35 +156,13 @@ impl Window {
         }
     }
 
-    /// This window where files dropped on it never arrive, as under Wayland, which winit does
-    /// not take drops from yet: it offers choosing files instead, and says why.
-    #[must_use]
-    pub fn without_file_drops(self) -> Self {
-        Self {
-            no_drops: true,
-            ..self
-        }
-    }
-
-    /// The user's current editor choices, to be kept by the host between runs.
-    #[must_use]
-    pub const fn settings(&self) -> &Settings {
-        &self.settings
-    }
-
-    /// Set the `FFmpeg` binary chosen in the host's file dialog.
-    pub(crate) fn use_ffmpeg_path(&mut self, path: &Path) {
-        self.settings.ffmpeg_path = path.to_string_lossy().into_owned();
-    }
-
     /// Show whether and where the host found a usable `FFmpeg` binary.
-    pub(crate) fn ffmpeg_found(&mut self, binary: Option<PathBuf>) {
+    pub(crate) fn ffmpeg_found(&mut self, binary: Option<PathBuf>, offer: bool) {
         if matches!(&self.ffmpeg_status, settings::FfmpegStatus::Unknown)
             && binary.is_none()
-            && !self.settings.ffmpeg_offered
+            && offer
         {
             self.dialogs.ffmpeg = true;
-            self.settings.ffmpeg_offered = true;
         }
         if binary.is_some() {
             self.dialogs.ffmpeg = false;
@@ -443,358 +179,52 @@ impl Window {
     }
 
     /// Show why the host could not install `FFmpeg` and allow the help to be reopened.
-    pub(crate) fn ffmpeg_failed(&mut self, why: &str) {
+    fn show_ffmpeg_failed(&mut self) {
         self.dialogs.ffmpeg = false;
         self.ffmpeg_status = settings::FfmpegStatus::Missing;
-        self.failure = Some(format!("ffmpeg did not install: {why}"));
     }
 
     /// Set the installed release as the chosen path, pending the host's version check.
-    pub(crate) fn ffmpeg_installed(&mut self, path: &Path) {
+    fn show_ffmpeg_installed(&mut self) {
         self.dialogs.ffmpeg = false;
-        self.use_ffmpeg_path(path);
         self.ffmpeg_status = settings::FfmpegStatus::Unknown;
     }
 
-    /// A window with no song open, which checks songs against `plugins`.
+    /// A window with no song open.
     #[must_use]
-    pub fn new(plugins: &'static [&'static dyn RulesetPlugin]) -> Self {
-        Self {
-            plugins,
-            ..Self::default()
-        }
-    }
-
-    /// What the window needs its host to do, oldest first. A host takes these after every frame.
-    pub fn take_requests(&mut self) -> Vec<Request> {
-        std::mem::take(&mut self.requests)
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// Takes what the host did, the one way anything reaches the window from outside it. Each
     /// variant of [`Answer`] stands for one thing the host finished, whether the window asked for
     /// it through a [`Request`] or the host noticed it by itself.
-    pub fn answer(&mut self, answer: Answer) {
-        match answer {
-            Answer::Opened { path, bytes } => self.open(&path, &bytes),
-            Answer::OpenedDemo => self.open_demo(),
-            Answer::Saved(saved) => self.saved(saved),
-            Answer::Recovered { bytes } => self.recover(&bytes),
-            Answer::Refused {
-                path,
-                why,
-                not_found,
-            } => {
-                if not_found {
-                    self.refuse_missing(&path, &why);
-                } else {
-                    self.refuse(&path, &why);
-                }
-            }
-            Answer::UsedAudio { file } => self.use_audio(&file),
-            Answer::AudioReady { file, seconds } => self.audio_ready(&file, seconds),
-            Answer::AudioFailed { file, why } => self.audio_failed(&file, &why),
-            Answer::AudioNotCopied { why } => self.audio_not_copied(&why),
-            Answer::TagsRead {
-                file,
-                title,
-                artist,
-            } => self.tags_read(&file, title, artist),
-            Answer::WaveformReady { file, peaks } => self.waveform_ready(&file, peaks),
-            Answer::SpectrumReady { file, spectrum } => self.spectrum_ready(&file, spectrum),
-            Answer::OnsetsReady { file, onsets } => self.onsets_ready(&file, onsets),
-            Answer::PlaybackEnded => self.playback_ended(),
-            Answer::Playhead(seconds) => self.playhead(seconds),
-            Answer::UsedSnapshotFolder { folder } => self.use_snapshot_folder(&folder),
-            Answer::SnapshotFailed { why } => self.snapshot_failed(&why),
-            Answer::AutosaveFailed { why } => self.autosave_failed(&why),
-            Answer::ImportedSong {
-                path,
-                bytes,
-                companions,
-            } => self.import_song(&path, &bytes, &companions),
-            Answer::ExportedSong { path } => self.export_song(&path),
-            Answer::ExportWritten { path } => self.export_written(&path),
-            Answer::ExportFailed { path, why } => self.export_failed(&path, &why),
-            Answer::ArtworkRead { file, picture } => self.artwork_read(&file, picture),
-            Answer::ArtworkRipped { file, cover } => match cover {
-                Some((extension, picture)) => {
-                    self.artwork_ripped(&file, Some((&extension, picture)));
-                }
-                None => self.artwork_ripped(&file, None),
-            },
-            Answer::ArtworkEmbedded {
-                file,
-                extension,
-                picture,
-            } => self.artwork_embedded(&file, &extension, picture),
-            Answer::ArtworkRestored { picture } => self.artwork_restored(picture),
-            Answer::UsedArtwork { file, picture } => self.use_artwork(&file, picture),
-            Answer::TimingFound(found) => self.timing_found(found),
-            Answer::TimingRefused { why } => self.timing_refused(&why),
-            Answer::TimingFileRead { text } => self.timing_file_read(&text),
-            Answer::TimingFileFailed { why } => self.timing_file_failed(&why),
-            Answer::FindingProgress(share) => self.finding_progress(share),
-            Answer::WeightsNeeded => self.weights_needed(),
-            Answer::WeightsProgress(share) => self.weights_progress(share),
-            Answer::GpuMissing => self.gpu_missing(),
-            Answer::FfmpegFound { binary } => self.ffmpeg_found(binary),
-            Answer::FfmpegFailed { why } => self.ffmpeg_failed(&why),
-            Answer::FfmpegInstalled { path } => self.ffmpeg_installed(&path),
-            Answer::FfmpegProgress(share) => self.ffmpeg_progress(share),
-            Answer::UsedFfmpegPath { path } => self.use_ffmpeg_path(&path),
+    pub fn answer(&mut self, session: &mut Session, answer: Answer) {
+        let outcome = session.answer(answer);
+        self.sync_file_view(session);
+        self.sync_draft_audio(session);
+        self.sync_draft_tags(session);
+        match outcome {
+            Outcome::SpectrumReady { file, spectrum } => self.spectrum_ready(&file, spectrum),
+            Outcome::TimingFileRead(text) => self.timing_file_read(&text),
+            Outcome::FfmpegFound { binary, offer } => self.ffmpeg_found(binary, offer),
+            Outcome::FfmpegFailed => self.show_ffmpeg_failed(),
+            Outcome::FfmpegInstalled => self.show_ffmpeg_installed(),
+            Outcome::FfmpegProgress(share) => self.ffmpeg_progress(share),
+            Outcome::None
+            | Outcome::PasteRequested
+            | Outcome::LayerRenamed
+            | Outcome::ChartOpened
+            | Outcome::TimingEdited(_) => {}
         }
     }
-
-    /// Takes that the audio played to its end.
-    pub(crate) const fn playback_ended(&mut self) {
-        self.playback.playing = None;
-    }
-
-    /// Takes that the beat tracker's weights are not downloaded yet, so the user is asked.
-    pub(crate) fn weights_needed(&mut self) {
-        if self.dialogs.finding == Finding::Cancelled {
-            self.dialogs.finding = Finding::Idle;
-            self.dialogs.finding_for = None;
-        } else {
-            self.dialogs.finding = Finding::Asking;
-        }
-    }
-
-    /// Takes that there is no graphics card to find the timing on, so the user is asked whether
-    /// to find it on the CPU instead.
-    pub(crate) fn gpu_missing(&mut self) {
-        if self.dialogs.finding == Finding::Cancelled {
-            self.dialogs.finding = Finding::Idle;
-            self.dialogs.finding_for = None;
-        } else {
-            self.dialogs.finding = Finding::NoGpu;
-        }
-    }
-
-    /// Takes that finding the timing is `share` of the way done.
-    pub(crate) const fn finding_progress(&mut self, share: f32) {
-        if !matches!(self.dialogs.finding, Finding::Cancelled) {
-            self.dialogs.finding = Finding::Running(Some(share.clamp(0.0, 1.0)));
-        }
-    }
-
-    /// Takes that `share` of the beat tracker's weights has downloaded.
-    pub(crate) const fn weights_progress(&mut self, share: f32) {
-        if !matches!(self.dialogs.finding, Finding::Cancelled) {
-            self.dialogs.finding = Finding::Downloading(share.clamp(0.0, 1.0));
-        }
-    }
-
-    /// Whether the window takes the audio to be playing.
-    #[must_use]
-    pub const fn is_playing(&self) -> bool {
-        self.playback.playing.is_some()
-    }
 }
-
-/// The file name of `song`, read from `path`, or one made from its title when it has no file.
-fn file_name(path: Option<&Path>, song: &Song) -> String {
-    path.and_then(Path::file_name).map_or_else(
-        || {
-            let title = &song.document().document().metadata.title;
-            format!("{}.json", file_stem(title))
-        },
-        |name| name.to_string_lossy().into_owned(),
-    )
-}
-
-/// `title` as the stem of a file name every system takes: a character a path or Windows gives a
-/// meaning to becomes `_`, and a title of nothing but dots and spaces becomes `untitled`.
-fn file_stem(title: &str) -> String {
-    // ponytail: names Windows reserves, such as `CON`, pass; a sanitising crate is the upgrade.
-    let stem: String = title
-        .chars()
-        .map(|c| {
-            let special = matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|');
-            if special || c.is_control() { '_' } else { c }
-        })
-        .collect();
-    if stem.trim_matches(['.', ' ']).is_empty() {
-        "untitled".to_owned()
-    } else {
-        stem
-    }
-}
-
-/// How many lanes of the open chart lane keys can edit: none when the song is read-only.
-fn editable_lanes(song: &Song) -> u16 {
-    if song.read_only().is_some() {
-        return 0;
-    }
-    song.chart()
-        .and_then(|chart| chart.lanes)
-        .map_or(0, u16::from)
-}
-
-/// Stretches each tap a held lane key placed into a hold to the cursor, and says why if the song
-/// refuses one.
-/// Where a lane key places a note: at the cursor, or while playing, on the snap line nearest
-/// where the cursor was `input_latency` seconds of audio ago, when the key was meant.
-fn placing_at(song: &Song, input_latency: Option<f64>) -> Tick {
-    let step = song
-        .document()
-        .document()
-        .ticks_per_beat
-        .note_length(song.snap());
-    match step {
-        Some(step) if let Some(input_latency) = input_latency => {
-            let timing = song.timing();
-            let Some(delay) = TimeShift::from_seconds(input_latency) else {
-                return song.cursor();
-            };
-            let now = timing.time_at(song.cursor()) - delay;
-            notefield::nearest_line(timing, now, step)
-        }
-        _ => song.cursor(),
-    }
-}
-
-/// How long a lane key stays down while playing, in seconds of audio, before its tap becomes a
-/// hold: longer than a quick tap lasts.
-const HOLD_AFTER: f64 = 0.2;
-
-/// Stretches each tap in `holding` whose key went down, as `pressed` says, at least
-/// [`HOLD_AFTER`] before `now` into a hold ending on the snap line nearest `now`, so holds grow
-/// with the playback. A stretch that changes nothing is no edit.
-fn grow(
-    song: &mut Song,
-    holding: &[(LaneIndex, Tick)],
-    pressed: &[(LaneIndex, f64)],
-    now: ResolvedTime,
-) -> Option<String> {
-    let step = song
-        .document()
-        .document()
-        .ticks_per_beat
-        .note_length(song.snap())?;
-    let to = notefield::nearest_line(song.timing(), now, step);
-    let long = |lane: LaneIndex| {
-        pressed.iter().any(|&(held, since)| {
-            held == lane
-                && ResolvedTime::from_seconds(since)
-                    .is_some_and(|since| (now - since).seconds() >= HOLD_AFTER)
-        })
-    };
-    let refusals: Vec<_> = holding
-        .iter()
-        .filter(|(lane, _)| long(*lane))
-        .filter_map(|&(lane, from)| song.stretch(lane, from, to.max(from)).err())
-        .collect();
-    refusals.last().map(refused)
-}
-
-/// Extends held lane-key notes to the cursor, or gives the last reason an edit failed.
-fn stretch(song: &mut Song, holding: &[(LaneIndex, Tick)]) -> Option<String> {
-    let cursor = song.cursor();
-    let refusals = holding
-        .iter()
-        .filter_map(|&(lane, from)| song.stretch(lane, from, cursor).err());
-    refusals.last().as_ref().map(refused)
-}
-
-// ponytail: the clicks are worked out once, when playback starts, so notes placed while playing
-// click from the next play; schedule them live if that gets in the way of recording.
-/// The tones `settings` ask for over the open chart of `song`, playing from `from` seconds to
-/// `until`: a tick on each note, and the metronome on each beat.
-/// How many songs opened before the File menu offers.
-const RECENT: usize = 10;
 
 /// Frames the menu's paste waits for the clipboard's text before pasting the notes copied last.
 const PASTE_WAIT: u8 = 3;
 
-/// The settings playback is mixed and stretched with: a change to any of them plays again.
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent settings compared as a whole"
-)]
-struct Sounds {
-    /// Whether changing playback speed preserves audio pitch.
-    keep_pitch: bool,
-    /// Whether note heads make a sound as playback passes them.
-    note_ticks: bool,
-    /// Which sound note heads play when note ticks are on.
-    tick_sound: settings::Sound,
-    /// Whether note ticks are pitched by their lane.
-    tuned_lanes: bool,
-    /// Whether the playback includes beat clicks.
-    metronome: bool,
-    /// Which set of sounds supplies accented and unaccented clicks.
-    metronome_sound: charter_audio::Kit,
-    /// Whether clicks play on the timing grid rather than just on beats.
-    metronome_grid: bool,
-}
-
-impl Sounds {
-    /// The playback settings that require a replay when changed.
-    const fn of(settings: &Settings) -> Self {
-        Self {
-            keep_pitch: settings.keep_pitch,
-            note_ticks: settings.note_ticks,
-            tick_sound: settings.tick_sound,
-            tuned_lanes: settings.tuned_lanes,
-            metronome: settings.metronome,
-            metronome_sound: settings.metronome_sound,
-            metronome_grid: settings.metronome_grid,
-        }
-    }
-}
-
-/// What the system clipboard holds of copied notes: their JSON under a key of their own, so
-/// other text is not taken for notes.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct Clipped {
-    /// Copied chart objects under a key distinct from ordinary clipboard text.
-    charter_notes: Vec<charter_core::Object>,
-}
-
-/// Places the taps of a pattern from `song`'s cursor on, `per_beat` to a beat, on the lanes
-/// `steps` counts from `lane`, and moves the cursor to the line after the last. Says why if the
-/// song refuses them.
-fn pattern(song: &mut Song, steps: &[u16], per_beat: u16, lane: LaneIndex) -> Option<String> {
-    let lanes = song
-        .chart()
-        .and_then(|chart| chart.lanes)
-        .map_or(0, u16::from);
-    let note_value = NoteValue::from_per_beat(per_beat);
-    let resolution = song.document().document().ticks_per_beat;
-    let Some(gap) = note_value.and_then(|value| resolution.note_length(value)) else {
-        return Some(format!(
-            "The song's resolution has no 1/{per_beat} of a beat"
-        ));
-    };
-    if lanes == 0 {
-        return None;
-    }
-    let start = i64::from(song.cursor());
-    let gap = i64::from(u32::from(gap));
-    let at = |index: usize| {
-        let index = i64::try_from(index).ok()?;
-        i32::try_from(start.checked_add(index.checked_mul(gap)?)?)
-            .ok()
-            .map(Tick::new)
-    };
-    let taps: Vec<(Tick, LaneIndex)> = steps
-        .iter()
-        .enumerate()
-        .filter_map(|(index, step)| {
-            let on = u16::from(lane).checked_add(*step)?.checked_rem(lanes)?;
-            Some((at(index)?, LaneIndex::new(on)))
-        })
-        .collect();
-    let why = song.add_taps(taps).err().as_ref().map(refused);
-    if why.is_none()
-        && let Some(after) = at(steps.len())
-    {
-        song.jump_to(after);
-    }
-    why
-}
+#[cfg(test)]
+use charter_session::Clipped;
 
 /// The notefield grid's finest lines for the chosen `grid` at `snap`: the coarsest lines holding
 /// both the grid's and the snap's, so the cursor never steps onto a line the grid leaves out and
@@ -813,182 +243,25 @@ fn shown_grid(grid: NoteValue, snap: NoteValue) -> NoteValue {
         .unwrap_or(snap)
 }
 
-/// How far above its own pitch a note on `position` ticks with tuned lanes, in cents: a whole tone
-/// a lane either side of the chart's middle, or closer on a chart too wide for an octave across,
-/// so every chart spans an octave at most. A note across lanes ticks at their middle.
-fn lane_cents(position: charter_core::Position, lanes: u16) -> i16 {
-    let charter_core::Position::Lane { index, width } = position else {
-        return 0;
-    };
-    let Some(gaps) = lanes.checked_sub(1).filter(|gaps| *gaps > 0) else {
-        return 0;
-    };
-    let step = (1200.0 / f64::from(gaps)).min(200.0);
-    let at = f64::from(u16::from(index)) + (f64::from(u16::from(width)) - 1.0) / 2.0;
-    let cents = ((at - f64::from(gaps) / 2.0) * step)
-        .round()
-        .clamp(-1200.0, 1200.0);
-
-    crate::cast::f64_i16(cents)
-}
-
-/// Note ticks and metronome clicks between `from` and `until` seconds, as the playback settings
-/// request them.
-fn clicks(
-    song: &Song,
-    settings: &Settings,
-    metronome: bool,
-    (from, until): (f64, f64),
-    grid: charter_timing::grid::Grid,
-) -> Vec<(f64, charter_audio::Tone)> {
-    use charter_audio::Tone;
-    use charter_timing::grid::Line;
-    let Some(start_time) = ResolvedTime::from_seconds(from) else {
-        return Vec::new();
-    };
-    let timing = song.timing();
-    let mut clicks = Vec::new();
-    let tick = settings.note_ticks.then(|| settings.tick_sound.tick());
-    if let (Some(tick), Some(chart)) = (tick, song.chart()) {
-        let lanes = chart.lanes.map_or(0, u16::from);
-        let heads = chart
-            .objects()
-            .filter(|object| song.layer_look(object).0 == charter_core::LayerView::Shown)
-            .map(|object| {
-                let cents = if settings.tuned_lanes {
-                    lane_cents(object.position, lanes)
-                } else {
-                    0
-                };
-                (timing.time_at(object.tick).seconds(), tick.pitched(cents))
-            });
-        clicks.extend(heads.filter(|(at, _)| (from..=until).contains(at)));
-    }
-    if metronome {
-        let kit = settings.metronome_sound;
-        // On the beats, or on every line of the timing window's grid.
-        let grid = if settings.metronome_grid {
-            grid
-        } else {
-            charter_timing::grid::Grid::default()
-        };
-        let resolution = timing.ticks_per_beat();
-        let first = timing.latest_tick_by(start_time);
-        'measures: for measure in timing.measures_from(first) {
-            for (line_tick, line) in grid.lines(&measure, resolution) {
-                let at = timing.time_at(line_tick).seconds();
-                if at > until {
-                    break 'measures;
-                }
-                if at >= from {
-                    let tone = match line {
-                        Line::Downbeat => Tone::Accent(kit),
-                        Line::Beat => Tone::Beat(kit),
-                        Line::Sub { .. } => Tone::Sub(kit),
-                    };
-                    clicks.push((at, tone));
-                }
-            }
-        }
-    }
-    clicks.sort_by(|a, b| a.0.total_cmp(&b.0));
-    clicks
-}
-
 /// What the audio strip draws of `file`, the audio the song plays, when `settings` want the
 /// strip: its frequencies if they ask for those and they are ready, else its waveform.
 fn shown_strip<'a>(
     settings: &Settings,
     waveform: Option<&'a OfFile<Arc<Peaks>>>,
-    spectrum: Option<&'a OfFile<notefield::Tiles>>,
+    spectrum: Option<&'a mut OfFile<notefield::Tiles>>,
     file: Option<&Path>,
 ) -> Option<notefield::Strip<'a>> {
     let frequencies = spectrum
-        .filter(|analysis| {
-            settings.frequencies && settings.waveform && Some(analysis.file.as_path()) == file
-        })
-        .map(|analysis| notefield::Strip::Frequencies(&analysis.value));
+        .filter(|_| settings.frequencies && settings.waveform)
+        .filter(|analysis| file == Some(analysis.file.as_path()))
+        .map(|analysis| &mut analysis.value)
+        .map(notefield::Strip::Frequencies);
     frequencies.or_else(|| {
         waveform
-            .filter(|analysis| settings.waveform && Some(analysis.file.as_path()) == file)
-            .map(|analysis| notefield::Strip::Waveform(&analysis.value))
+            .filter(|_| settings.waveform)
+            .and_then(|analysis| analysis.for_file(file))
+            .map(|peaks| notefield::Strip::Waveform(peaks.as_ref()))
     })
-}
-
-/// The timing a reset leaves: 120 BPM in 4/4 from 0 ms, as a new song starts with.
-fn fresh_timing() -> charter_core::Timing {
-    let fresh = serde_json::json!({
-        "anchors": [ { "tick": 0, "seconds": 0.0 } ],
-        "tempo": 120.0,
-        "events": []
-    });
-    #[expect(
-        clippy::unreachable,
-        reason = "the constant default timing is valid JSON"
-    )]
-    serde_json::from_value(fresh).unwrap_or_else(|_| unreachable!("the fresh timing reads"))
-}
-
-/// What the timing found and put in place is: how many sections, at what tempo from when.
-fn found_message(song: &Song) -> String {
-    let timing = song.timing();
-    let Some(first) = timing.anchors.first() else {
-        return "Timing found".to_owned();
-    };
-    let bpm = timing
-        .bpm_at(first.tick)
-        .map_or_else(String::new, |bpm| format!("{bpm} BPM "));
-    let from = style::clock(charter_core::ResolvedTime::from(first.seconds).seconds());
-    let sections = match timing.anchors.len() {
-        1 => "one section".to_owned(),
-        count => format!("{count} sections"),
-    };
-    format!("Timing found: {bpm}from {from}, {sections}. Ctrl+Z undoes it.")
-}
-
-/// Makes the timing edit `action` asks for, and says why if it cannot.
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "retime is called from a timing-only dispatcher; other actions are a no-op"
-)]
-fn retime(song: &mut Song, action: &Action) -> Option<String> {
-    let done = match action {
-        Action::SetBpmAt(tick, bpm) => song.set_bpm_at(*tick, *bpm),
-        Action::MovePointTo(tick, seconds) => song.move_point_to(*tick, *seconds),
-        Action::SetMetadata(metadata) => song.set_metadata(metadata.as_ref().clone()),
-        Action::SetSetting { scope, key, value } => song.set_setting(*scope, key, value.clone()),
-        Action::SetMeterAt(tick, meter) => song.set_meter_at(*tick, *meter),
-        Action::RemoveTimingAt(tick) => song.remove_timing_at(*tick),
-        Action::SetOffset(offset) => song.set_offset(*offset),
-        Action::AddBpm => song.add_bpm_change(),
-        Action::ImportTiming(timing) => song.replace_timing(timing.as_ref().clone()),
-        Action::ResetTiming => song.replace_timing(fresh_timing()),
-        Action::NudgeOffset(by) => {
-            let moved = song.timing().time_at(charter_core::Tick::new(0)).seconds() + by;
-            match charter_core::Origin::nearest(moved) {
-                Ok(offset) => song.set_offset(offset),
-                Err(_) => return Some(format!("{moved} s is not an offset")),
-            }
-        }
-        Action::MoveTiming { from, to } => song.move_timing_at(*from, *to),
-        _ => Ok(()),
-    };
-    done.err().as_ref().map(refused)
-}
-
-/// Raises the tempo at the cursor by `by` BPM, and says why if it cannot.
-fn nudge_bpm(song: &mut Song, by: f64) -> Option<String> {
-    let (_, bpm) = song.bpm()?;
-    let nudged = f64::from(bpm) + by;
-    match charter_core::Bpm::nearest(nudged) {
-        Ok(new_bpm) => song.set_bpm(new_bpm).err().as_ref().map(refused),
-        Err(_) => Some(format!("{nudged} is not a tempo")),
-    }
-}
-
-/// What to say about a refused edit.
-fn refused(refusal: &Refusal) -> String {
-    format!("Refused: {refusal}")
 }
 
 #[cfg(test)]
@@ -1007,9 +280,175 @@ pub(crate) mod test_support {
 
     pub(crate) use super::*;
     pub(crate) use crate::flip::Flip;
-    pub(crate) use crate::recovery;
-    pub(crate) use crate::settings::Sound;
-    pub(crate) use charter_audio::{Gain, Kit, Tone, Volumes};
+    pub(crate) use charter_audio::{Gain, Kit, Tone};
+    pub(crate) use charter_session::Saved;
+    pub(crate) use charter_session::Sound;
+    pub(crate) use charter_session::{AudioJob, FfmpegJob, TimingJob};
+
+    /// View and model kept side by side for in-memory egui tests.
+    #[derive(Debug)]
+    pub(crate) struct Editor {
+        pub(crate) session: Session,
+        pub(crate) window: Window,
+        requests: Vec<Request>,
+    }
+
+    impl Editor {
+        pub(crate) fn new(plugins: &'static [&'static dyn RulesetPlugin]) -> Self {
+            Self {
+                session: Session::new(plugins),
+                window: Window::new(),
+                requests: Vec::new(),
+            }
+        }
+
+        pub(crate) fn ui(&mut self, ui: &mut Ui) {
+            self.window.ui(ui, &mut self.session);
+        }
+
+        pub(crate) fn with_settings(mut self, settings: Settings) -> Self {
+            self.session = self.session.with_settings(settings);
+            self
+        }
+
+        pub(crate) fn without_file_drops(mut self) -> Self {
+            self.session = std::mem::take(&mut self.session).without_file_drops();
+            self
+        }
+
+        pub(crate) fn song(&self) -> Option<&Song> {
+            self.session.song()
+        }
+        pub(crate) fn path(&self) -> Option<&Path> {
+            self.session.opened()?.editing.path.as_deref()
+        }
+        pub(crate) fn settings(&self) -> &Settings {
+            self.session.settings()
+        }
+        pub(crate) fn message(&self) -> Option<&str> {
+            self.session.failure()
+        }
+        pub(crate) fn take_requests(&mut self) -> Vec<Request> {
+            let mut requests = std::mem::take(&mut self.requests);
+            requests.extend(self.session.take_requests());
+            // The test host has no decoder; automatic loading is not a user command.
+            requests.retain(|request| !matches!(request, Request::LoadAudio { .. }));
+            requests
+        }
+        pub(crate) fn audio_copy_for(&self, path: &Path) -> Option<(PathBuf, PathBuf)> {
+            self.session.opened()?.editing.audio_copy_for(path)
+        }
+        pub(crate) fn recoverable(&mut self) -> Option<&mut charter_editor::OpenSong> {
+            self.session.recovery().map(|(open, _)| open)
+        }
+        pub(crate) fn with_ffmpeg_help(mut self, ffmpeg_help: FfmpegHelp) -> Self {
+            self.window.ffmpeg_help = ffmpeg_help;
+            self
+        }
+        pub(crate) fn with_fallback_fonts(mut self, fonts: Vec<(String, Vec<u8>)>) -> Self {
+            self.window = std::mem::take(&mut self.window).with_fallback_fonts(fonts);
+            self
+        }
+        pub(crate) fn songs_importable(&self) -> bool {
+            Window::songs_importable(&self.session)
+        }
+
+        pub(crate) fn song_exportable(&self) -> bool {
+            Window::song_exportable(&self.session)
+        }
+
+        pub(crate) fn may_replace(&self, file: &Path) -> bool {
+            self.session
+                .opened()
+                .is_some_and(|open| open.editing.artwork.may_replace(file))
+        }
+
+        pub(crate) fn modified(&self) -> bool {
+            self.session.modified()
+        }
+
+        pub(crate) fn artwork_write_for(&self, path: &Path) -> Option<(PathBuf, Vec<u8>)> {
+            self.window.artwork_write_for(&self.session, path)
+        }
+
+        pub(crate) fn audio_file(&self) -> Option<PathBuf> {
+            self.session.opened()?.editing.audio_file()
+        }
+
+        pub(crate) fn answer_audio(&mut self, result: AudioJob) {
+            self.session.update(Action::CheckAudio);
+            let ticket = self.session.audio_ticket().expect("song has audio");
+            self.answer(Answer::Audio { ticket, result });
+        }
+
+        pub(crate) fn answer_timing(&mut self, result: TimingJob) {
+            let ticket = self.session.timing_ticket().expect("search is pending");
+            self.answer(Answer::Timing { ticket, result });
+        }
+
+        pub(crate) fn answer_ffmpeg(&mut self, result: FfmpegJob) {
+            let ticket = self.session.ffmpeg_ticket().expect("install is pending");
+            self.answer(Answer::Ffmpeg { ticket, result });
+        }
+
+        pub(crate) fn strip(&mut self) -> Option<notefield::Strip<'_>> {
+            self.window.strip(&self.session)
+        }
+
+        pub(crate) fn strip_visible(&self) -> bool {
+            let file = self
+                .session
+                .opened()
+                .and_then(|open| open.editing.audio_file());
+            self.session.settings().waveform
+                && (self.session.settings().frequencies
+                    && self
+                        .window
+                        .spectrum
+                        .as_ref()
+                        .and_then(|spectrum| spectrum.for_file(file.as_deref()))
+                        .is_some()
+                    || self
+                        .session
+                        .analysis()
+                        .waveform
+                        .as_ref()
+                        .and_then(|waveform| waveform.for_file(file.as_deref()))
+                        .is_some())
+        }
+
+        pub(crate) fn title(&self) -> String {
+            self.window.title(&self.session)
+        }
+
+        pub(crate) fn answer_save_changes(&mut self, answer: panels::SaveChanges) {
+            self.window.answer_save_changes(&mut self.session, answer);
+        }
+
+        pub(crate) fn apply(&mut self, action: Action) {
+            self.window.apply(&mut self.session, action);
+        }
+
+        pub(crate) fn answer(&mut self, answer: Answer) {
+            self.window.answer(&mut self.session, answer);
+        }
+
+        pub(crate) fn is_playing(&self) -> bool {
+            self.session.playback().playing.is_some()
+        }
+    }
+
+    impl std::ops::Deref for Editor {
+        type Target = Window;
+        fn deref(&self) -> &Window {
+            &self.window
+        }
+    }
+    impl std::ops::DerefMut for Editor {
+        fn deref_mut(&mut self) -> &mut Window {
+            &mut self.window
+        }
+    }
 
     /// Whether a test sends a key or pointer down or up.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1038,17 +477,17 @@ pub(crate) mod test_support {
         &SPEC.as_bytes()[start..end]
     }
 
-    pub(crate) fn window(app: Window) -> Harness<'static, Window> {
+    pub(crate) fn window(app: Editor) -> Harness<'static, Editor> {
         let mut harness = Harness::builder()
             .with_size(egui::vec2(1280.0, 800.0))
-            .build_ui_state(|ui, app: &mut Window| app.ui(ui), app);
+            .build_ui_state(|ui, app: &mut Editor| app.ui(ui), app);
         harness.run();
         harness
     }
 
-    pub(crate) fn with_demo() -> Harness<'static, Window> {
-        let mut app = Window::default();
-        app.open_demo();
+    pub(crate) fn with_demo() -> Harness<'static, Editor> {
+        let mut app = Editor::new(&[]);
+        app.apply(Action::OpenDemo);
         window(app)
     }
 
@@ -1113,15 +552,15 @@ pub(crate) mod test_support {
 
     pub(crate) const PLUGINS: &[&dyn RulesetPlugin] = &[&AnySm];
 
-    pub(crate) fn editable_demo() -> Harness<'static, Window> {
-        let mut app = Window::new(PLUGINS);
-        app.open_demo();
+    pub(crate) fn editable_demo() -> Harness<'static, Editor> {
+        let mut app = Editor::new(PLUGINS);
+        app.apply(Action::OpenDemo);
         window(app)
     }
 
     /// The lanes of the open chart's objects on `tick`, lowest first.
-    pub(crate) fn lanes_at(harness: &Harness<'_, Window>, tick: i32) -> Vec<u16> {
-        let song = harness.state().song.as_ref().unwrap();
+    pub(crate) fn lanes_at(harness: &Harness<'_, Editor>, tick: i32) -> Vec<u16> {
+        let song = harness.state().song().unwrap();
         let chart = song.chart().unwrap();
         let mut lanes: Vec<u16> = chart
             .objects
@@ -1136,7 +575,7 @@ pub(crate) mod test_support {
         lanes
     }
 
-    pub(crate) fn cursor_shows(harness: &Harness<'_, Window>, position: &str) -> bool {
+    pub(crate) fn cursor_shows(harness: &Harness<'_, Editor>, position: &str) -> bool {
         harness
             .query_by_label(&format!("Cursor at {position}"))
             .is_some()
@@ -1144,7 +583,7 @@ pub(crate) mod test_support {
 
     /// Presses and releases each of `keys` in turn, all in the next frame, as a fast typist does
     /// when frames are slow. Queued events would each get a frame of their own.
-    pub(crate) fn tap_in_one_frame(harness: &mut Harness<'_, Window>, keys: &[egui::Key]) {
+    pub(crate) fn tap_in_one_frame(harness: &mut Harness<'_, Editor>, keys: &[egui::Key]) {
         for &key in keys {
             for pressed in [true, false] {
                 harness.input_mut().events.push(egui::Event::Key {
@@ -1177,11 +616,11 @@ pub(crate) mod test_support {
 
     /// What starts on `lane` at `tick` in the open chart, as the format writes it.
     pub(crate) fn note_at(
-        harness: &Harness<'_, Window>,
+        harness: &Harness<'_, Editor>,
         tick: i32,
         lane: u16,
     ) -> Option<serde_json::Value> {
-        let song = harness.state().song.as_ref()?;
+        let song = harness.state().song()?;
         let chart = song.chart()?;
         chart
             .objects
@@ -1206,7 +645,7 @@ pub(crate) mod test_support {
     }
 
     /// Presses the lane key for `lane` under Shift, which a US layout reports as a symbol.
-    pub(crate) fn shift_down(harness: &Harness<'_, Window>, symbol: egui::Key, place: egui::Key) {
+    pub(crate) fn shift_down(harness: &Harness<'_, Editor>, symbol: egui::Key, place: egui::Key) {
         let shift = egui::Modifiers::SHIFT;
         harness.event(egui::Event::ModifiersChanged(shift));
         harness.event(keyboard(symbol, place, Press::Down, shift));
@@ -1229,23 +668,26 @@ pub(crate) mod test_support {
         serde_json::to_vec(&song).unwrap()
     }
 
-    pub(crate) fn editable_four_taps() -> Harness<'static, Window> {
-        let mut app = Window::new(PLUGINS);
-        app.open(Path::new("four.json"), &four_taps());
+    pub(crate) fn editable_four_taps() -> Harness<'static, Editor> {
+        let mut app = Editor::new(PLUGINS);
+        app.answer(Answer::Opened {
+            path: (Path::new("four.json")).to_path_buf(),
+            bytes: four_taps(),
+        });
         window(app)
     }
 
-    pub(crate) fn note_count(harness: &Harness<'_, Window>) -> usize {
-        let song = harness.state().song.as_ref().unwrap();
+    pub(crate) fn note_count(harness: &Harness<'_, Editor>) -> usize {
+        let song = harness.state().song().unwrap();
         song.chart().unwrap().objects.len()
     }
 
-    pub(crate) fn nothing_selected(harness: &Harness<'_, Window>) -> bool {
+    pub(crate) fn nothing_selected(harness: &Harness<'_, Editor>) -> bool {
         harness.query_by_label_contains("selected").is_none()
     }
 
     /// Types `text` over the song panel's field `label`, then presses Enter.
-    pub(crate) fn retype(harness: &mut Harness<'_, Window>, label: &str, text: &str) {
+    pub(crate) fn retype(harness: &mut Harness<'_, Editor>, label: &str, text: &str) {
         harness
             .get_by_role_and_label(Role::TextInput, label)
             .focus();
@@ -1259,32 +701,35 @@ pub(crate) mod test_support {
         harness.run();
     }
 
-    pub(crate) fn metadata(harness: &Harness<'_, Window>) -> charter_core::Metadata {
-        let song = harness.state().song.as_ref().unwrap();
+    pub(crate) fn metadata(harness: &Harness<'_, Editor>) -> charter_core::Metadata {
+        let song = harness.state().song().unwrap();
         song.document().document().metadata.clone()
     }
 
     pub(crate) fn picture(bytes: &[u8]) -> Picture {
         (
             bytes.to_vec(),
-            egui::ColorImage::filled([4, 4], egui::Color32::RED),
+            charter_session::Preview {
+                size: [4, 4],
+                rgba: [255, 0, 0, 255].repeat(16),
+            },
         )
     }
 
-    pub(crate) fn artwork_name(harness: &Harness<'_, Window>) -> Option<String> {
+    pub(crate) fn artwork_name(harness: &Harness<'_, Editor>) -> Option<String> {
         metadata(harness).artwork.map(|path| path.to_string())
     }
 
     /// Where the middle of `lane` meets the line of `tick` on screen, `below` points lower.
     pub(crate) fn spot(
-        harness: &Harness<'_, Window>,
+        harness: &Harness<'_, Editor>,
         lane: u16,
         tick: i32,
         below: f32,
     ) -> egui::Pos2 {
         let area = harness.get_by_label("Notefield").rect();
         let app = harness.state();
-        let song = app.song.as_ref().unwrap();
+        let song = app.song().unwrap();
         let chart = song.chart().unwrap();
         let timing = chart.timing();
         let lanes = chart.lanes.map_or(0, u16::from);
@@ -1292,8 +737,8 @@ pub(crate) mod test_support {
             area,
             lanes,
             timing.time_at(song.cursor()),
-            app.zoom,
-            app.strip().is_some(),
+            app.open.as_ref().unwrap().zoom,
+            app.strip_visible(),
         );
         let x = field
             .columns
@@ -1303,7 +748,7 @@ pub(crate) mod test_support {
     }
 
     pub(crate) fn press(
-        harness: &Harness<'_, Window>,
+        harness: &Harness<'_, Editor>,
         pos: egui::Pos2,
         press: Press,
         modifiers: egui::Modifiers,
@@ -1317,7 +762,7 @@ pub(crate) mod test_support {
     }
 
     pub(crate) fn click(
-        harness: &mut Harness<'_, Window>,
+        harness: &mut Harness<'_, Editor>,
         pos: egui::Pos2,
         modifiers: egui::Modifiers,
     ) {
@@ -1330,7 +775,7 @@ pub(crate) mod test_support {
     }
 
     pub(crate) fn drag(
-        harness: &mut Harness<'_, Window>,
+        harness: &mut Harness<'_, Editor>,
         from: egui::Pos2,
         to: egui::Pos2,
         modifiers: egui::Modifiers,
@@ -1347,20 +792,20 @@ pub(crate) mod test_support {
         harness.run();
     }
 
-    pub(crate) fn lane_x(harness: &Harness<'_, Window>, lane: u16) -> f32 {
+    pub(crate) fn lane_x(harness: &Harness<'_, Editor>, lane: u16) -> f32 {
         field(harness)
             .columns
             .span(LaneIndex::new(lane), LaneCount::ONE)
             .center()
     }
 
-    pub(crate) fn select_note(harness: &mut Harness<'_, Window>, lane: u16, tick: i32) {
+    pub(crate) fn select_note(harness: &mut Harness<'_, Editor>, lane: u16, tick: i32) {
         let pos = on_line(harness, lane_x(harness, lane), tick);
         click(harness, pos, egui::Modifiers::NONE);
     }
 
     /// The one request the window made since the last were taken.
-    pub(crate) fn request(harness: &mut Harness<'_, Window>) -> Request {
+    pub(crate) fn request(harness: &mut Harness<'_, Editor>) -> Request {
         let mut requests = harness.state_mut().take_requests();
         assert_eq!(requests.len(), 1, "{requests:?}");
         requests.remove(0)
@@ -1368,7 +813,7 @@ pub(crate) mod test_support {
 
     /// Whether `bytes` hold a song whose open chart has a tap on `lane` at `tick`.
     pub(crate) fn holds_tap(bytes: &[u8], tick: i32, lane: u16) -> bool {
-        let song = charter_core::ValidDocument::from_json(bytes).unwrap();
+        let song = ValidDocument::from_json(bytes).unwrap();
         let chart = song.charts().next().unwrap();
         chart.objects().any(|object| {
             object.tick == Tick::new(tick)
@@ -1378,7 +823,7 @@ pub(crate) mod test_support {
     }
 
     /// The four taps with one more placed, so there is something to lose.
-    pub(crate) fn edited_four_taps() -> Harness<'static, Window> {
+    pub(crate) fn edited_four_taps() -> Harness<'static, Editor> {
         let mut harness = editable_four_taps();
         harness.key_press(egui::Key::Num4);
         harness.run();
@@ -1386,14 +831,14 @@ pub(crate) mod test_support {
     }
 
     /// Asks to close the window as its close button does, and runs the one frame that answers.
-    pub(crate) fn close(harness: &mut Harness<'_, Window>) {
+    pub(crate) fn close(harness: &mut Harness<'_, Editor>) {
         let root = harness.input_mut().viewports.entry(egui::ViewportId::ROOT);
         root.or_default().events.push(egui::ViewportEvent::Close);
         harness.step();
     }
 
     /// Whether the last frame sent `command` to the host's window.
-    pub(crate) fn sent(harness: &Harness<'_, Window>, command: &egui::ViewportCommand) -> bool {
+    pub(crate) fn sent(harness: &Harness<'_, Editor>, command: &egui::ViewportCommand) -> bool {
         let output = harness
             .output()
             .viewport_output
@@ -1401,34 +846,34 @@ pub(crate) mod test_support {
         output.is_some_and(|viewport| viewport.commands.contains(command))
     }
 
-    pub(crate) fn asks_to_save(harness: &Harness<'_, Window>) -> bool {
+    pub(crate) fn asks_to_save(harness: &Harness<'_, Editor>) -> bool {
         harness
             .query_by_label("Save changes to four.json?")
             .is_some()
     }
 
     /// Shows the settings page named `name`.
-    pub(crate) fn settings_page(harness: &mut Harness<'_, Window>, name: &str) {
+    pub(crate) fn settings_page(harness: &mut Harness<'_, Editor>, name: &str) {
         harness.get_by_label(name).click();
         harness.run();
     }
 
     /// The demo, open for editing with the notefield running `direction`.
-    pub(crate) fn turned_demo(direction: Direction) -> Harness<'static, Window> {
+    pub(crate) fn turned_demo(direction: Direction) -> Harness<'static, Editor> {
         let settings = Settings {
             direction,
             ..Settings::default()
         };
-        let mut app = Window::new(PLUGINS).with_settings(settings);
-        app.open_demo();
+        let mut app = Editor::new(PLUGINS).with_settings(settings);
+        app.apply(Action::OpenDemo);
         window(app)
     }
 
     /// Where the middle of `lane` meets the line of `tick` on screen, however the notefield runs.
-    pub(crate) fn turned_spot(harness: &Harness<'_, Window>, lane: u16, tick: i32) -> egui::Pos2 {
+    pub(crate) fn turned_spot(harness: &Harness<'_, Editor>, lane: u16, tick: i32) -> egui::Pos2 {
         let area = harness.get_by_label("Notefield").rect();
         let app = harness.state();
-        let song = app.song.as_ref().unwrap();
+        let song = app.song().unwrap();
         let chart = song.chart().unwrap();
         let timing = chart.timing();
         let lanes = chart.lanes.map_or(0, u16::from);
@@ -1440,8 +885,8 @@ pub(crate) mod test_support {
             flip.field(),
             lanes,
             timing.time_at(song.cursor()),
-            app.zoom,
-            app.strip().is_some(),
+            app.open.as_ref().unwrap().zoom,
+            app.strip_visible(),
         );
         let x = field
             .columns
@@ -1452,19 +897,19 @@ pub(crate) mod test_support {
 
     /// Clicks what `label` names in the song panel, scrolled into view first, since the panel
     /// runs past the bottom of the test's window.
-    pub(crate) fn click_in_panel(harness: &mut Harness<'_, Window>, label: &str) {
+    pub(crate) fn click_in_panel(harness: &mut Harness<'_, Editor>, label: &str) {
         harness.get_by_label(label).scroll_to_me();
         harness.run();
         harness.get_by_label(label).click();
         harness.run();
     }
 
-    pub(crate) fn bpm_field<'a>(harness: &'a Harness<'_, Window>) -> egui_kittest::Node<'a> {
+    pub(crate) fn bpm_field<'a>(harness: &'a Harness<'_, Editor>) -> egui_kittest::Node<'a> {
         harness.get_by_role_and_label(Role::TextInput, "BPM")
     }
 
     /// Types `text` over whatever the BPM field holds, then presses `key`.
-    pub(crate) fn enter_bpm(harness: &mut Harness<'_, Window>, text: &str, key: egui::Key) {
+    pub(crate) fn enter_bpm(harness: &mut Harness<'_, Editor>, text: &str, key: egui::Key) {
         bpm_field(harness).focus();
         harness.run();
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -1475,8 +920,8 @@ pub(crate) mod test_support {
     }
 
     /// The tick and BPM of the change in effect at the cursor.
-    pub(crate) fn bpm_at_cursor(harness: &Harness<'_, Window>) -> Option<(i64, String)> {
-        let song = harness.state().song.as_ref()?;
+    pub(crate) fn bpm_at_cursor(harness: &Harness<'_, Editor>) -> Option<(i64, String)> {
+        let song = harness.state().song()?;
         let (tick, bpm) = song.bpm()?;
         let tick = serde_json::to_value(tick).ok()?.as_i64()?;
         let value = f64::from(bpm);
@@ -1490,8 +935,8 @@ pub(crate) mod test_support {
     }
 
     /// The tick and time of the first note after the start of the open chart.
-    pub(crate) fn first_note(harness: &Harness<'_, Window>) -> (Tick, f64) {
-        let song = harness.state().song.as_ref().unwrap();
+    pub(crate) fn first_note(harness: &Harness<'_, Editor>) -> (Tick, f64) {
+        let song = harness.state().song().unwrap();
         let chart = song.chart().unwrap();
         let note = chart
             .objects
@@ -1501,16 +946,16 @@ pub(crate) mod test_support {
         (note.tick, song.timing().time_at(note.tick).seconds())
     }
 
-    pub(crate) fn meter_field<'a>(harness: &'a Harness<'_, Window>) -> egui_kittest::Node<'a> {
+    pub(crate) fn meter_field<'a>(harness: &'a Harness<'_, Editor>) -> egui_kittest::Node<'a> {
         harness.get_by_role_and_label(Role::TextInput, "Meter")
     }
 
-    pub(crate) fn section_field<'a>(harness: &'a Harness<'_, Window>) -> egui_kittest::Node<'a> {
+    pub(crate) fn section_field<'a>(harness: &'a Harness<'_, Editor>) -> egui_kittest::Node<'a> {
         harness.get_by_role_and_label(Role::TextInput, "Section here")
     }
 
     /// Types `text` over whatever the section field holds, then presses `key`.
-    pub(crate) fn enter_section(harness: &mut Harness<'_, Window>, text: &str, key: egui::Key) {
+    pub(crate) fn enter_section(harness: &mut Harness<'_, Editor>, text: &str, key: egui::Key) {
         section_field(harness).focus();
         harness.run();
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -1520,51 +965,59 @@ pub(crate) mod test_support {
         harness.run();
     }
 
-    pub(crate) fn marker_texts(harness: &Harness<'_, Window>) -> Vec<String> {
-        let song = harness.state().song.as_ref().unwrap();
+    pub(crate) fn marker_texts(harness: &Harness<'_, Editor>) -> Vec<String> {
+        let song = harness.state().song().unwrap();
         let markers = &song.document().document().markers;
         markers.iter().map(|marker| marker.text.clone()).collect()
     }
 
-    pub(crate) fn four_taps_at(path: &str) -> Harness<'static, Window> {
-        let mut app = Window::new(PLUGINS);
-        app.open(Path::new(path), &four_taps());
+    pub(crate) fn four_taps_at(path: &str) -> Harness<'static, Editor> {
+        let mut app = Editor::new(PLUGINS);
+        app.answer(Answer::Opened {
+            path: (Path::new(path)).to_path_buf(),
+            bytes: four_taps(),
+        });
         window(app)
     }
 
     /// Four taps whose audio the host has loaded.
-    pub(crate) fn playable() -> Harness<'static, Window> {
+    pub(crate) fn playable() -> Harness<'static, Editor> {
         let mut harness = four_taps_at("/songs/four.json");
-        harness
-            .state_mut()
-            .audio_ready(Path::new("/songs/a.ogg"), 60.0);
+        harness.state_mut().answer_audio(AudioJob::Ready {
+            file: (Path::new("/songs/a.ogg")).to_path_buf(),
+            seconds: 60.0,
+        });
         harness.run();
         harness
     }
 
-    pub(crate) fn space(harness: &mut Harness<'_, Window>) {
+    pub(crate) fn space(harness: &mut Harness<'_, Editor>) {
         harness.key_press(egui::Key::Space);
         harness.run();
     }
 
     /// Moves the playhead of a playing song to `seconds`, as the host reports each frame.
-    pub(crate) fn play_to(harness: &mut Harness<'_, Window>, seconds: f64) {
-        harness.state_mut().playhead(seconds);
+    pub(crate) fn play_to(harness: &mut Harness<'_, Editor>, seconds: f64) {
+        harness.state_mut().answer(Answer::Playhead(seconds));
         harness.run();
     }
 
-    pub(crate) fn playable_with(settings: Settings) -> Harness<'static, Window> {
-        let mut app = Window::new(PLUGINS).with_settings(settings);
-        app.open(Path::new("/songs/four.json"), &four_taps());
+    pub(crate) fn playable_with(settings: Settings) -> Harness<'static, Editor> {
+        let mut app = Editor::new(PLUGINS).with_settings(settings);
+        app.answer(Answer::Opened {
+            path: (Path::new("/songs/four.json")).to_path_buf(),
+            bytes: four_taps(),
+        });
         let mut harness = window(app);
-        harness
-            .state_mut()
-            .audio_ready(Path::new("/songs/a.ogg"), 2.0);
+        harness.state_mut().answer_audio(AudioJob::Ready {
+            file: (Path::new("/songs/a.ogg")).to_path_buf(),
+            seconds: 2.0,
+        });
         harness.run();
         harness
     }
 
-    pub(crate) fn clicks_played(harness: &mut Harness<'_, Window>) -> Vec<(f64, Tone)> {
+    pub(crate) fn clicks_played(harness: &mut Harness<'_, Editor>) -> Vec<(f64, Tone)> {
         space(harness);
         let Request::Play { clicks, .. } = request(harness) else {
             panic!("expected play");
@@ -1572,17 +1025,8 @@ pub(crate) mod test_support {
         clicks
     }
 
-    pub(crate) fn quieter() -> Volumes {
-        Volumes {
-            music: Gain::from(0.5),
-            ticks: Gain::from(0.25),
-            metronome: Gain::from(0.75),
-            subdivision: Gain::from(0.5),
-        }
-    }
-
     /// Four taps whose two seconds of audio have loaded, with the timing window open.
-    pub(crate) fn listening(settings: Settings) -> Harness<'static, Window> {
+    pub(crate) fn listening(settings: Settings) -> Harness<'static, Editor> {
         let mut harness = playable_with(settings);
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::T);
         harness.run();
@@ -1593,7 +1037,7 @@ pub(crate) mod test_support {
     /// Where a play started, what it loops and what clicks over it.
     type Played = (f64, Option<(f64, f64)>, Vec<(f64, Tone)>);
 
-    pub(crate) fn played(harness: &mut Harness<'_, Window>) -> Played {
+    pub(crate) fn played(harness: &mut Harness<'_, Editor>) -> Played {
         let requests = harness.state_mut().take_requests();
         let play = requests.into_iter().rev().find_map(|request| {
             if let Request::Play {
@@ -1617,7 +1061,7 @@ pub(crate) mod test_support {
 
     /// Four lanes at 120 BPM that change to 150 BPM at the second beat, with a section at the
     /// first eighth.
-    pub(crate) fn timed_song() -> Harness<'static, Window> {
+    pub(crate) fn timed_song() -> Harness<'static, Editor> {
         let song = serde_json::json!({
             "format_version": 0,
             "ruleset": { "id": "sm", "version": "0.1.0" },
@@ -1629,36 +1073,39 @@ pub(crate) mod test_support {
             "markers": [ { "tick": 480, "kind": "section", "text": "Drop" } ],
             "charts": [ { "name": "Easy", "lanes": 4 } ]
         });
-        let mut app = Window::new(PLUGINS);
-        app.open(Path::new("timed.json"), &serde_json::to_vec(&song).unwrap());
+        let mut app = Editor::new(PLUGINS);
+        app.answer(Answer::Opened {
+            path: (Path::new("timed.json")).to_path_buf(),
+            bytes: serde_json::to_vec(&song).unwrap(),
+        });
         window(app)
     }
 
-    pub(crate) fn field(harness: &Harness<'_, Window>) -> notefield::Field {
+    pub(crate) fn field(harness: &Harness<'_, Editor>) -> notefield::Field {
         let area = harness.get_by_label("Notefield").rect();
         let app = harness.state();
-        let song = app.song.as_ref().unwrap();
+        let song = app.song().unwrap();
         let chart = song.chart().unwrap();
         let lanes = chart.lanes.map_or(0, u16::from);
         notefield::Field::new(
             area,
             lanes,
             chart.timing().time_at(song.cursor()),
-            app.zoom,
-            app.strip().is_some(),
+            app.open.as_ref().unwrap().zoom,
+            app.strip_visible(),
         )
     }
 
     /// Where the line of `tick` crosses the column at `x`.
-    pub(crate) fn on_line(harness: &Harness<'_, Window>, x: f32, tick: i32) -> egui::Pos2 {
+    pub(crate) fn on_line(harness: &Harness<'_, Editor>, x: f32, tick: i32) -> egui::Pos2 {
         let field = field(harness);
-        let song = harness.state().song.as_ref().unwrap();
+        let song = harness.state().song().unwrap();
         let y = field.view.y(song.timing().time_at(Tick::new(tick)));
         egui::pos2(x, y)
     }
 
-    pub(crate) fn event_ticks(harness: &Harness<'_, Window>) -> Vec<Tick> {
-        let song = harness.state().song.as_ref().unwrap();
+    pub(crate) fn event_ticks(harness: &Harness<'_, Editor>) -> Vec<Tick> {
+        let song = harness.state().song().unwrap();
         let timing = song.timing();
         let mut ticks: Vec<_> = timing
             .anchors
@@ -1672,7 +1119,7 @@ pub(crate) mod test_support {
 
     /// The timing window open over `timed_song`, laid out a bar a row, as the gesture tests
     /// measure their spots.
-    pub(crate) fn syncing() -> Harness<'static, Window> {
+    pub(crate) fn syncing() -> Harness<'static, Editor> {
         let mut harness = timed_song();
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::T);
         harness.run();
@@ -1686,8 +1133,8 @@ pub(crate) mod test_support {
 
     /// Where `tick` lies across its bar's row in the timing window, a bar a row with a tenth of
     /// the bar before showing ahead of its downbeat.
-    pub(crate) fn in_row(harness: &Harness<'_, Window>, tick: i32) -> egui::Pos2 {
-        let song = harness.state().song.as_ref().unwrap();
+    pub(crate) fn in_row(harness: &Harness<'_, Editor>, tick: i32) -> egui::Pos2 {
+        let song = harness.state().song().unwrap();
         let measure = song.timing().measures_from(Tick::new(tick)).next().unwrap();
         let row = harness
             .get_by_label(&format!("Measure {}", measure.number))
@@ -1698,13 +1145,13 @@ pub(crate) mod test_support {
         egui::pos2(row.left() + across * row.width(), row.top() + 30.0)
     }
 
-    pub(crate) fn seconds_at(harness: &Harness<'_, Window>, tick: i32) -> f64 {
-        let song = harness.state().song.as_ref().unwrap();
+    pub(crate) fn seconds_at(harness: &Harness<'_, Editor>, tick: i32) -> f64 {
+        let song = harness.state().song().unwrap();
         song.timing().time_at(Tick::new(tick)).seconds()
     }
 
-    pub(crate) fn anchor_seconds(harness: &Harness<'_, Window>) -> Vec<f64> {
-        let song = harness.state().song.as_ref().unwrap();
+    pub(crate) fn anchor_seconds(harness: &Harness<'_, Editor>) -> Vec<f64> {
+        let song = harness.state().song().unwrap();
         song.anchors()
             .iter()
             .map(|pin| pin.seconds.seconds())
@@ -1715,7 +1162,7 @@ pub(crate) mod test_support {
         clippy::non_ascii_literal,
         reason = "the test clicks the Reset timing menu label with its ellipsis"
     )]
-    pub(crate) fn reset_from_the_menu(harness: &mut Harness<'_, Window>) {
+    pub(crate) fn reset_from_the_menu(harness: &mut Harness<'_, Editor>) {
         harness.query_all_by_label("Timing").next().unwrap().click();
         harness.run();
         harness.get_by_label("Reset timing…").click();
@@ -1726,7 +1173,7 @@ pub(crate) mod test_support {
         clippy::non_ascii_literal,
         reason = "the test clicks the Find timing menu label with its ellipsis"
     )]
-    pub(crate) fn find_from_the_menu(harness: &mut Harness<'_, Window>) {
+    pub(crate) fn find_from_the_menu(harness: &mut Harness<'_, Editor>) {
         harness.query_all_by_label("Timing").next().unwrap().click();
         harness.run();
         harness.get_by_label("Find timing with Beat This!…").click();
@@ -1734,15 +1181,21 @@ pub(crate) mod test_support {
     }
 
     /// The timed song with its audio loaded and one strong onset `seconds` in.
-    pub(crate) fn syncing_with_an_onset(seconds: f64) -> Harness<'static, Window> {
+    pub(crate) fn syncing_with_an_onset(seconds: f64) -> Harness<'static, Editor> {
         let mut harness = syncing();
         let file = harness.state().audio_file().unwrap();
-        harness.state_mut().audio_ready(&file, 60.0);
+        harness.state_mut().answer_audio(AudioJob::Ready {
+            file: file.clone(),
+            seconds: 60.0,
+        });
         let onset = charter_audio::Onset {
             seconds,
             strength: 1.0,
         };
-        harness.state_mut().onsets_ready(&file, vec![onset].into());
+        harness.state_mut().answer_audio(AudioJob::OnsetsReady {
+            file,
+            onsets: vec![onset].into(),
+        });
         harness.run();
         harness.state_mut().take_requests();
         harness
@@ -1833,9 +1286,9 @@ pub(crate) mod test_support {
         clippy::non_ascii_literal,
         reason = "the import test opens the Import timing menu label with its ellipsis"
     )]
-    pub(crate) fn importing() -> Harness<'static, Window> {
-        let mut app = Window::new(IMPORTING);
-        app.open_demo();
+    pub(crate) fn importing() -> Harness<'static, Editor> {
+        let mut app = Editor::new(IMPORTING);
+        app.apply(Action::OpenDemo);
         let mut harness = window(app);
         // The menu, which comes before the song panel's section of the same name.
         harness.query_all_by_label("Timing").next().unwrap().click();
@@ -1845,61 +1298,28 @@ pub(crate) mod test_support {
         harness
     }
 
-    pub(crate) fn moments(harness: &Harness<'_, Window>) -> Vec<f64> {
-        let song = harness.state().song.as_ref().unwrap();
+    pub(crate) fn moments(harness: &Harness<'_, Editor>) -> Vec<f64> {
+        let song = harness.state().song().unwrap();
         song.anchors()
             .iter()
             .map(|pin| pin.seconds.seconds())
             .collect()
     }
 
-    pub(crate) fn peaks() -> Arc<charter_audio::Peaks> {
+    pub(crate) fn peaks() -> Arc<Peaks> {
         let frames = vec![[0.25, -0.25]; 4000];
-        Arc::new(charter_audio::Peaks::of(
-            &charter_audio::Track::from_frames(1000, frames),
-        ))
+        Arc::new(Peaks::of(&charter_audio::Track::from_frames(1000, frames)))
     }
 
-    /// Runs the window with its clock at `seconds`.
-    pub(crate) fn at_time(harness: &mut Harness<'_, Window>, seconds: f64) {
-        harness.input_mut().time = Some(seconds);
-        harness.run();
-    }
-
-    /// The four taps edited at one second in, and left long enough to be autosaved.
-    pub(crate) fn autosaved_four_taps() -> (Harness<'static, Window>, Vec<u8>) {
-        let mut harness = editable_four_taps();
-        at_time(&mut harness, 0.0);
-        harness.key_press(egui::Key::Num4);
-        at_time(&mut harness, 1.0);
-        at_time(&mut harness, 31.5);
-        let Request::Autosave { bytes } = request(&mut harness) else {
-            panic!("expected an autosave");
-        };
+    /// The four taps edited and serialized for a restore-dialog test.
+    pub(crate) fn autosaved_four_taps() -> (Harness<'static, Editor>, Vec<u8>) {
+        let harness = edited_four_taps();
+        let open = harness.state().session.opened().unwrap();
+        let bytes = open.editing.autosave().unwrap();
         (harness, bytes)
     }
 
-    pub(crate) fn four_taps_with(settings: Settings) -> Harness<'static, Window> {
-        let mut app = Window::new(PLUGINS).with_settings(settings);
-        app.open(Path::new("four.json"), &four_taps());
-        window(app)
-    }
-
-    pub(crate) fn snapshots(harness: &mut Harness<'_, Window>) -> Vec<(String, Vec<PathBuf>)> {
-        let requests = harness.state_mut().take_requests();
-        requests
-            .into_iter()
-            .filter_map(|request| {
-                if let Request::Snapshot { name, folders, .. } = request {
-                    Some((name, folders))
-                } else {
-                    None
-                }
-            })
-            .collect()
-    }
-
-    pub(crate) fn restore_prompt(harness: &Harness<'_, Window>) -> bool {
+    pub(crate) fn restore_prompt(harness: &Harness<'_, Editor>) -> bool {
         harness
             .query_by_label("Restore unsaved changes to four.json?")
             .is_some()
@@ -1909,19 +1329,19 @@ pub(crate) mod test_support {
     pub(crate) const GAMES: &[&dyn RulesetPlugin] =
         &[&charter_stepmania::Plugin, &charter_ttr::Plugin];
 
-    pub(crate) fn new_song_dialog() -> Harness<'static, Window> {
-        let mut harness = window(Window::new(GAMES));
+    pub(crate) fn new_song_dialog() -> Harness<'static, Editor> {
+        let mut harness = window(Editor::new(GAMES));
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
         harness.run();
         harness
     }
 
-    pub(crate) fn dialog_open(harness: &Harness<'_, Window>) -> bool {
+    pub(crate) fn dialog_open(harness: &Harness<'_, Editor>) -> bool {
         harness.query_by_label("Create").is_some()
     }
 
-    pub(crate) fn charts(harness: &Harness<'_, Window>) -> Vec<(String, Option<LaneCount>)> {
-        let song = harness.state().song.as_ref().unwrap();
+    pub(crate) fn charts(harness: &Harness<'_, Editor>) -> Vec<(String, Option<LaneCount>)> {
+        let song = harness.state().song().unwrap();
         let charts = &song.document().document().charts;
         charts
             .iter()
@@ -1933,7 +1353,7 @@ pub(crate) mod test_support {
         LaneCount::new(n)
     }
 
-    pub(crate) fn created() -> Harness<'static, Window> {
+    pub(crate) fn created() -> Harness<'static, Editor> {
         let mut harness = new_song_dialog();
         harness.get_by_label("Create").click();
         harness.run();
@@ -1955,13 +1375,17 @@ pub(crate) mod test_support {
     }
 
     /// Drops the file at `path` on the window, and forgets the tags it asks the host for.
-    pub(crate) fn drop_file(harness: &mut Harness<'_, Window>, path: &'static str) {
+    pub(crate) fn drop_file(harness: &mut Harness<'_, Editor>, path: &'static str) {
         drop_keeping_requests(harness, path);
-        let requests = &mut harness.state_mut().requests;
-        requests.retain(|request| !matches!(request, Request::ReadTags { .. }));
+        let state = harness.state_mut();
+        for request in state.take_requests() {
+            if !matches!(request, Request::ReadTags { .. }) {
+                state.requests.push(request);
+            }
+        }
     }
 
-    pub(crate) fn drop_keeping_requests(harness: &mut Harness<'_, Window>, path: &'static str) {
+    pub(crate) fn drop_keeping_requests(harness: &mut Harness<'_, Editor>, path: &'static str) {
         harness
             .input_mut()
             .dropped_files
@@ -1970,47 +1394,45 @@ pub(crate) mod test_support {
     }
 
     pub(crate) fn read_tags(
-        harness: &mut Harness<'_, Window>,
+        harness: &mut Harness<'_, Editor>,
         path: &str,
         title: &str,
         artist: &str,
     ) {
         let file = Path::new(path);
         let (title, artist) = (Some(title.to_owned()), Some(artist.to_owned()));
-        harness.state_mut().tags_read(file, title, artist);
+        harness.state_mut().answer(Answer::TagsRead {
+            file: (file).to_path_buf(),
+            title,
+            artist,
+        });
         harness.run();
     }
 
-    pub(crate) fn field_value(harness: &Harness<'_, Window>, label: &str) -> Option<String> {
+    pub(crate) fn field_value(harness: &Harness<'_, Editor>, label: &str) -> Option<String> {
         harness
             .get_by_role_and_label(Role::TextInput, label)
             .value()
     }
 
-    pub(crate) fn facts(harness: &Harness<'_, Window>) -> (String, String) {
-        let song = harness.state().song.as_ref().unwrap();
+    pub(crate) fn facts(harness: &Harness<'_, Editor>) -> (String, String) {
+        let song = harness.state().song().unwrap();
         let metadata = &song.document().document().metadata;
         (metadata.title.clone(), metadata.artist.clone())
     }
 
     pub(crate) const OFFER: &str = "Do you want to import song metadata from tags?";
 
-    pub(crate) fn offset_field<'a>(harness: &'a Harness<'_, Window>) -> egui_kittest::Node<'a> {
+    pub(crate) fn offset_field<'a>(harness: &'a Harness<'_, Editor>) -> egui_kittest::Node<'a> {
         harness.get_by_role_and_label(Role::TextInput, "Offset")
     }
 
-    pub(crate) fn offset(harness: &Harness<'_, Window>) -> serde_json::Value {
-        let song = harness.state().song.as_ref().unwrap();
-        serde_json::to_value(
-            song.document()
-                .timing()
-                .time_at(charter_core::Tick::new(0))
-                .seconds(),
-        )
-        .unwrap()
+    pub(crate) fn offset(harness: &Harness<'_, Editor>) -> serde_json::Value {
+        let song = harness.state().song().unwrap();
+        serde_json::to_value(song.document().timing().time_at(Tick::new(0)).seconds()).unwrap()
     }
 
-    pub(crate) fn enter_offset(harness: &mut Harness<'_, Window>, text: &str) {
+    pub(crate) fn enter_offset(harness: &mut Harness<'_, Editor>, text: &str) {
         offset_field(harness).focus();
         harness.run();
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -2020,12 +1442,12 @@ pub(crate) mod test_support {
         harness.run();
     }
 
-    pub(crate) fn no_audio(harness: &Harness<'_, Window>) -> bool {
+    pub(crate) fn no_audio(harness: &Harness<'_, Editor>) -> bool {
         harness.query_by_label_contains("No audio yet").is_some()
     }
 
-    pub(crate) fn audio(harness: &Harness<'_, Window>) -> String {
-        let song = harness.state().song.as_ref().unwrap();
+    pub(crate) fn audio(harness: &Harness<'_, Editor>) -> String {
+        let song = harness.state().song().unwrap();
         song.document()
             .document()
             .metadata

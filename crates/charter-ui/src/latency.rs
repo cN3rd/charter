@@ -7,9 +7,8 @@
 use charter_audio::{Kit, Tone};
 use egui::RichText;
 
-use crate::settings::Settings;
 use crate::style;
-use crate::window::Request;
+use charter_session::Settings;
 
 /// How many clicks play, and after how long a lead in seconds.
 const CLICKS: usize = 32;
@@ -156,6 +155,8 @@ pub(crate) struct Calibration {
     /// When each tap came, from the start.
     taps: Vec<f64>,
 }
+/// Tones to play, each at its time in seconds from now.
+pub(crate) type Clicks = Vec<(f64, Tone)>;
 
 /// Draws the calibration window while it is open, at `now` on the frame clock, its clicks at
 /// `beat` in the sound of `kit`. Asks for the clicks to play when started, and keeps what it
@@ -164,17 +165,13 @@ pub(crate) struct Calibration {
     clippy::non_ascii_literal,
     reason = "the audio latency decrement button displays the minus sign"
 )]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the window's sections in reading order"
-)]
 pub(crate) fn show(
     ctx: &egui::Context,
     calibration: &mut Calibration,
     (now, kit, beat): (f64, Kit, Beat),
     settings: &mut Settings,
-) -> Option<Request> {
-    let mut request = None;
+) -> Option<Clicks> {
+    let mut preview = None;
     let mut open = calibration.open;
     egui::Window::new("Calibrate latency")
         .open(&mut open)
@@ -197,10 +194,7 @@ pub(crate) fn show(
             if started_now {
                 calibration.taps.clear();
                 calibration.started = Some((now, beat));
-                request = Some(Request::Preview {
-                    clicks: beat.tones(kit),
-                    volumes: settings.volumes,
-                });
+                preview = Some(beat.tones(kit));
             }
             let clicks = playing.clicks();
             let elapsed = calibration.started.map(|(started, _)| now - started);
@@ -226,7 +220,7 @@ pub(crate) fn show(
                 ui.add(
                     egui::DragValue::new(&mut audio_ms)
                         .speed(1.0)
-                        .range(crate::settings::LatencyMs::MIN..=crate::settings::LatencyMs::MAX)
+                        .range(charter_session::LatencyMs::MIN..=charter_session::LatencyMs::MAX)
                         .suffix(" ms"),
                 )
                 .labelled_by(caption);
@@ -280,7 +274,7 @@ pub(crate) fn show(
             }
         });
     calibration.open = open;
-    request
+    preview
 }
 
 #[cfg(test)]
@@ -401,16 +395,16 @@ mod tests {
         ));
     }
 
-    fn calibrating() -> Harness<'static, (Calibration, Settings, f64, Option<Request>)> {
+    fn calibrating() -> Harness<'static, (Calibration, Settings, f64, Option<Clicks>)> {
         Harness::builder().build_ui_state(
             |ui,
-             (calibration, settings, now, request): &mut (
+             (calibration, settings, now, preview): &mut (
                 Calibration,
                 Settings,
                 f64,
-                Option<Request>,
+                Option<Clicks>,
             )| {
-                *request = show(
+                *preview = show(
                     ui.ctx(),
                     calibration,
                     (*now, Kit::SoftBuzz, Beat::of(120.0, 3)),
@@ -453,13 +447,12 @@ mod tests {
         harness.step();
         harness.get_by_label("Start").click();
         harness.step();
-        let Some(Request::Preview { clicks, volumes }) = &harness.state().3 else {
+        let Some(clicks) = &harness.state().3 else {
             panic!("start must request a click track");
         };
         assert_eq!(clicks.len(), CLICKS);
         assert_eq!(clicks[0], (1.0, Tone::Accent(Kit::SoftBuzz)));
         assert_eq!(clicks[3], (2.5, Tone::Accent(Kit::SoftBuzz)));
-        assert_eq!(*volumes, harness.state().1.volumes);
         harness.state_mut().0.taps.push(1.1);
         harness.get_by_label("Start").click();
         harness.step();

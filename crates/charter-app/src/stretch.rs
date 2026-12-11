@@ -5,7 +5,7 @@
 //! the stretching runs ahead of playback rather than before it.
 
 use std::convert::Infallible;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use charter_audio::{Clicks, Gain, Track};
 use kira::Frame;
@@ -190,30 +190,28 @@ impl Chain {
     }
 }
 
-// ponytail: one entry per speed and sample rate played, a handful a session; bound it if speeds
-// ever become continuous.
 /// A measured lead and the speed, sample rate, and pitch used to measure it.
 type CachedLead = ((u64, u32, Pitch), f64);
-/// Leads measured so far, by rate, sample rate and pitch, so a speed played again starts at once.
-static LEADS: Mutex<Vec<CachedLead>> = Mutex::new(Vec::new());
+/// Calibration measurements kept by one player across plays.
+#[derive(Default)]
+pub(crate) struct LeadCache {
+    // ponytail: one entry per speed and sample rate played, a handful a session; bound it if
+    // speeds ever become continuous.
+    /// The leads measured for each speed, sample rate and pitch.
+    leads: Vec<CachedLead>,
+}
 
-/// The lead of the stretcher at `rate` with `pitch` for audio at `sample_rate`, measured once.
-fn known_lead(rate: f64, sample_rate: u32, pitch: Pitch) -> Option<f64> {
-    let key = (rate.to_bits(), sample_rate, pitch);
-    let known = LEADS.lock().ok().and_then(|leads| {
-        leads
-            .iter()
-            .find(|(found, _)| *found == key)
-            .map(|&(_, lead)| lead)
-    });
-    if known.is_some() {
-        return known;
+impl LeadCache {
+    /// Reuse a previous calibration for this engine configuration.
+    fn known_lead(&mut self, rate: f64, sample_rate: u32, pitch: Pitch) -> Option<f64> {
+        let key = (rate.to_bits(), sample_rate, pitch);
+        if let Some((_, known)) = self.leads.iter().find(|(found, _)| *found == key) {
+            return Some(*known);
+        }
+        let measured = lead(&stage_rates(rate, pitch), sample_rate, pitch)?;
+        self.leads.push((key, measured));
+        Some(measured)
     }
-    let measured = lead(&stage_rates(rate, pitch), sample_rate, pitch)?;
-    if let Ok(mut leads) = LEADS.lock() {
-        leads.push((key, measured));
-    }
-    Some(measured)
 }
 
 /// How far ahead of where its output says the stretcher at `rates` plays, in source frames:
@@ -290,8 +288,13 @@ impl Stretched {
     /// `track` at `rate` with `pitch`, from its start, unless the stretcher cannot take its
     /// sample rate.
     #[must_use]
-    pub(crate) fn new(track: Arc<Track>, rate: f64, pitch: Pitch) -> Option<Self> {
-        let lead = known_lead(rate, track.rate().get(), pitch)?;
+    pub(crate) fn new(
+        track: Arc<Track>,
+        rate: f64,
+        pitch: Pitch,
+        cache: &mut LeadCache,
+    ) -> Option<Self> {
+        let lead = cache.known_lead(rate, track.rate().get(), pitch)?;
         let chain = Chain::new(&stage_rates(rate, pitch), track.rate().get(), pitch)?;
         let mut stretched = Self {
             track,
@@ -431,6 +434,10 @@ mod tests {
 
     const RATE: u32 = 44_100;
 
+    fn playing(track: Arc<Track>, rate: f64, pitch: Pitch) -> Option<Stretched> {
+        Stretched::new(track, rate, pitch, &mut LeadCache::default())
+    }
+
     /// `seconds` of a sine at `hertz`, silent for the first `quiet` seconds.
     fn tone(hertz: f64, seconds: f64, quiet: f64) -> Arc<Track> {
         let frames = u32::try_from(frame_index_from_f64(seconds * f64::from(RATE))).unwrap();
@@ -481,14 +488,23 @@ mod tests {
     }
 
     #[test]
+    fn a_players_measured_lead_is_reused_on_the_next_play() {
+        let mut cache = LeadCache::default();
+        let first = cache.known_lead(0.5, RATE, Pitch::Kept).unwrap();
+        assert_eq!(cache.leads.len(), 1);
+        assert_eq!(cache.known_lead(0.5, RATE, Pitch::Kept), Some(first));
+        assert_eq!(cache.leads.len(), 1);
+    }
+
+    #[test]
     fn stretched_audio_keeps_the_source_sample_rate() {
-        let stretched = Stretched::new(tone(440.0, 0.1, 0.0), 0.5, Pitch::Kept).unwrap();
+        let stretched = playing(tone(440.0, 0.1, 0.0), 0.5, Pitch::Kept).unwrap();
         assert_eq!(stretched.sample_rate(), RATE);
     }
 
     #[test]
     fn half_speed_lasts_twice_as_long_at_the_same_pitch() {
-        let mut stretched = Stretched::new(tone(440.0, 3.0, 0.0), 0.5, Pitch::Kept).unwrap();
+        let mut stretched = playing(tone(440.0, 3.0, 0.0), 0.5, Pitch::Kept).unwrap();
         assert_eq!(stretched.num_frames(), 6 * 44_100);
         let samples = decoded(&mut stretched, 4 * 44_100);
         let middle = &samples[44_100..3 * 44_100];
@@ -499,7 +515,7 @@ mod tests {
     #[test]
     fn a_seek_plays_on_from_the_source_frame_its_frame_sounds() {
         // Silent for 2 s, then a tone: at half speed, frame 5 s sounds the tone at 2.5 s.
-        let mut stretched = Stretched::new(tone(440.0, 4.0, 2.0), 0.5, Pitch::Kept).unwrap();
+        let mut stretched = playing(tone(440.0, 4.0, 2.0), 0.5, Pitch::Kept).unwrap();
         let quiet = decoded(&mut stretched, 44_100);
         assert!(quiet.iter().all(|sample| sample.abs() < 1e-3));
         assert_eq!(stretched.seek(5 * 44_100).unwrap(), 5 * 44_100);
@@ -512,7 +528,7 @@ mod tests {
 
     #[test]
     fn seeking_to_or_past_the_end_does_not_replay_the_source() {
-        let mut stretched = Stretched::new(tone(440.0, 1.0, 0.0), 0.5, Pitch::Kept).unwrap();
+        let mut stretched = playing(tone(440.0, 1.0, 0.0), 0.5, Pitch::Kept).unwrap();
         assert_eq!(stretched.seek(stretched.num_frames()).unwrap(), 88_200);
         assert!(
             decoded(&mut stretched, CHUNK)
@@ -530,7 +546,7 @@ mod tests {
     #[test]
     fn the_extreme_pitch_preserving_rates_keep_the_tone_and_expected_length() {
         for (rate, length) in [(SLOWEST, 1_323_000), (0.25, 529_200), (FASTEST, 66_150)] {
-            let mut stretched = Stretched::new(tone(440.0, 3.0, 0.0), rate, Pitch::Kept).unwrap();
+            let mut stretched = playing(tone(440.0, 3.0, 0.0), rate, Pitch::Kept).unwrap();
             assert_eq!(stretched.num_frames(), length);
             let samples = decoded(&mut stretched, 44_100);
             let middle = &samples[22_050..];
@@ -593,7 +609,7 @@ mod tests {
             .chain([0.1, 0.3, 0.8, 3.0].map(|rate| (rate, Pitch::FollowsSpeed)));
         for (rate, pitch) in speeds {
             for from in [0.0, 1.3] {
-                let mut stretched = Stretched::new(Arc::clone(&track), rate, pitch).unwrap();
+                let mut stretched = playing(Arc::clone(&track), rate, pitch).unwrap();
                 let start = frame_index_from_f64((from / rate * f64::from(RATE)).round());
                 assert_eq!(stretched.seek(start).unwrap(), start);
                 let until = 3.4;
@@ -627,7 +643,7 @@ mod tests {
             (1.5, Pitch::Kept),
         ] {
             let clicks = Clicks::new(&[(1.0, tone)], Volumes::default(), RATE, rate);
-            let mut stretched = Stretched::new(Arc::clone(&silent), rate, pitch)
+            let mut stretched = playing(Arc::clone(&silent), rate, pitch)
                 .unwrap()
                 .with_clicks(clicks, Gain::default());
             let at = frame_index_from_f64((1.0 / rate * f64::from(RATE)).round());

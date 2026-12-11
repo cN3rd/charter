@@ -407,7 +407,9 @@ pub struct Object {
 
 string_newtype!(
     /// Key into the file-level sample bank: any non-empty text.
-    SampleId, "a non-empty sample id", |v| !v.is_empty()
+    SampleId,
+    "a non-empty sample id",
+    |v| !v.is_empty()
 );
 
 /// An object contained by another, with no children of its own.

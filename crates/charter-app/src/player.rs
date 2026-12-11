@@ -6,18 +6,21 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use charter_audio::{Clicks, Onset, Peaks, Spectrum, Track};
 use charter_core::ResolvedTime;
-use charter_ui::{Answer, LoopRegion, Request, Window};
+use charter_session::Session;
+use charter_session::{Answer, AudioJob, LoopRegion, Request, Ticket};
 use kira::sound::PlaybackState;
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle, StaticSoundSettings};
 use kira::sound::streaming::{StreamingSoundData, StreamingSoundHandle, StreamingSoundSettings};
 
 use crate::report::chain;
-use crate::stretch::{self, Pitch, Stretched};
+use crate::stretch::{self, LeadCache, Pitch, Stretched};
 use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Frame, Tween};
 
 /// What the loading thread sends: kept peaks as soon as they are read, then the audio, with its
 /// peaks unless they came first, then its frequencies, then its onsets, which take longest.
 enum Loaded {
+    /// Boundary between decoding and analysis; no user-visible result.
+    Heartbeat,
     /// Audio envelope available before the remaining analyses finish.
     Peaks(Peaks),
     /// Decoded audio and any envelope not already sent.
@@ -95,6 +98,7 @@ fn stretched(
     (rate, pitch): (f64, Pitch),
     clicks: &[(f64, charter_audio::Tone)],
     volumes: charter_audio::Volumes,
+    cache: &mut LeadCache,
 ) -> (Option<Stretched>, Option<Decibels>) {
     let volume = clicks.is_empty().then(|| decibels(volumes.music));
     let music = if volume.is_some() {
@@ -103,7 +107,7 @@ fn stretched(
         volumes.music
     };
     let clicks = Clicks::new(clicks, volumes, track.rate().get(), rate);
-    let stretched = Stretched::new(Arc::clone(track), rate, pitch)
+    let stretched = Stretched::new(Arc::clone(track), rate, pitch, cache)
         .map(|stretched| stretched.with_clicks(clicks, music));
     (stretched, volume)
 }
@@ -157,10 +161,12 @@ fn stretched_position(source_seconds: SourceSeconds, rate: PlaybackRate) -> Stre
 }
 
 /// A file being decoded, and where its results arrive.
-type Loading = (PathBuf, Receiver<Loaded>);
+type Loading = (Ticket, PathBuf, Receiver<Loaded>);
 
 /// The audio device, the song's audio and the sound playing it.
 pub(crate) struct Player {
+    /// Lead measurements kept across plays by this player.
+    leads: LeadCache,
     /// The output, opened on first use and retried after a failure.
     device: Option<Result<AudioManager<DefaultBackend>, String>>,
     /// Reads and decodes an audio file.
@@ -182,6 +188,7 @@ pub(crate) struct Player {
 impl Default for Player {
     fn default() -> Self {
         Self {
+            leads: LeadCache::default(),
             device: None,
             load,
             inline: false,
@@ -197,7 +204,7 @@ impl Default for Player {
 impl std::fmt::Debug for Player {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Player")
-            .field("loading", &self.loading.as_ref().map(|(path, _)| path))
+            .field("loading", &self.loading.as_ref().map(|(_, path, _)| path))
             .field("loaded", &self.loaded.as_ref().map(|(path, ..)| path))
             .field("failed", &self.failed)
             .field("playing", &self.playing.is_some())
@@ -206,20 +213,10 @@ impl std::fmt::Debug for Player {
 }
 
 impl Player {
-    /// Loads the audio the window wants when it changes, tells the window how loading went, and
-    /// where playback has got to. Says whether playback or loading needs another frame.
-    pub(crate) fn update(&mut self, window: &mut Window) -> bool {
-        let wanted = window.audio_file();
-        let have = self
-            .loading
-            .as_ref()
-            .map(|(path, _)| path)
-            .or_else(|| self.loaded.as_ref().map(|(path, ..)| path))
-            .or(self.failed.as_ref());
-        if have != wanted.as_ref() {
-            self.replace_audio(wanted, window);
-        }
-        self.receive_loaded(window);
+    /// Reports load results and playback position. Loading starts only with a
+    /// [`Request::LoadAudio`] carrying its ticket. Says whether another frame is needed.
+    pub(crate) fn update(&mut self, answers: &mut Vec<Answer>) -> bool {
+        self.receive_loaded(answers);
         // ponytail: repaint during loading; wake on channel sends if idle redraws matter.
         let loading = self.loading.is_some();
         let Some(sound) = &self.playing else {
@@ -227,65 +224,91 @@ impl Player {
         };
         if sound.state() == PlaybackState::Stopped {
             self.playing = None;
-            window.answer(Answer::PlaybackEnded);
+            answers.push(Answer::PlaybackEnded);
             return loading;
         }
-        window.answer(Answer::Playhead(sound.position()));
+        answers.push(Answer::Playhead(sound.position()));
         true
     }
 
     /// Starts loading `wanted`, replacing any current audio and ending playback if needed.
-    fn replace_audio(&mut self, wanted: Option<PathBuf>, window: &mut Window) {
+    pub(crate) fn replace_audio(
+        &mut self,
+        ticket: Ticket,
+        wanted: Option<PathBuf>,
+        session: &Session,
+        answers: &mut Vec<Answer>,
+    ) {
         if self.playing.is_some() {
             self.stop();
-            window.answer(Answer::PlaybackEnded);
+            answers.push(Answer::PlaybackEnded);
         }
         self.loaded = None;
         self.failed = None;
-        let project = window.song_folder();
-        self.loading =
-            wanted.map(|path| start_loading(path, project.as_deref(), self.load, self.inline));
+        let project = session.opened().and_then(|open| open.editing.song_folder());
+        self.loading = wanted
+            .map(|path| start_loading(ticket, path, project.as_deref(), self.load, self.inline));
     }
 
     /// Receives every result that has arrived from the current loading job.
-    fn receive_loaded(&mut self, window: &mut Window) {
-        if let Some((path, receive)) = &self.loading {
+    fn receive_loaded(&mut self, answers: &mut Vec<Answer>) {
+        if let Some((requested, path, receive)) = &self.loading {
+            let ticket = *requested;
             // Everything that has arrived, in order: peaks, the audio, its frequencies, its onsets.
             let mut done = false;
             loop {
                 match receive.try_recv() {
-                    Ok(Loaded::Peaks(peaks)) => window.answer(Answer::WaveformReady {
-                        file: path.clone(),
-                        peaks: Arc::new(peaks),
+                    Ok(Loaded::Heartbeat) => {}
+                    Ok(Loaded::Peaks(peaks)) => answers.push(Answer::Audio {
+                        ticket,
+                        result: AudioJob::WaveformReady {
+                            file: path.clone(),
+                            peaks: Arc::new(peaks),
+                        },
                     }),
-                    Ok(Loaded::Onsets(onsets)) => window.answer(Answer::OnsetsReady {
-                        file: path.clone(),
-                        onsets,
+                    Ok(Loaded::Onsets(onsets)) => answers.push(Answer::Audio {
+                        ticket,
+                        result: AudioJob::OnsetsReady {
+                            file: path.clone(),
+                            onsets,
+                        },
                     }),
                     Ok(Loaded::Spectrum(spectrum)) => {
-                        window.answer(Answer::SpectrumReady {
-                            file: path.clone(),
-                            spectrum: Arc::new(spectrum),
+                        answers.push(Answer::Audio {
+                            ticket,
+                            result: AudioJob::SpectrumReady {
+                                file: path.clone(),
+                                spectrum: Arc::new(spectrum),
+                            },
                         });
                     }
                     Ok(Loaded::Audio(Ok((track, peaks)))) => {
-                        window.answer(Answer::AudioReady {
-                            file: path.clone(),
-                            seconds: track.seconds(),
+                        answers.push(Answer::Audio {
+                            ticket,
+                            result: AudioJob::Ready {
+                                file: path.clone(),
+                                seconds: track.seconds(),
+                            },
                         });
                         if let Some(peaks) = peaks {
-                            window.answer(Answer::WaveformReady {
-                                file: path.clone(),
-                                peaks: Arc::new(peaks),
+                            answers.push(Answer::Audio {
+                                ticket,
+                                result: AudioJob::WaveformReady {
+                                    file: path.clone(),
+                                    peaks: Arc::new(peaks),
+                                },
                             });
                         }
                         let data = sound(&track);
                         self.loaded = Some((path.clone(), track, data));
                     }
                     Ok(Loaded::Audio(Err(why))) => {
-                        window.answer(Answer::AudioFailed {
-                            file: path.clone(),
-                            why,
+                        answers.push(Answer::Audio {
+                            ticket,
+                            result: AudioJob::Failed {
+                                file: path.clone(),
+                                why,
+                            },
                         });
                         self.failed = Some(path.clone());
                         done = true;
@@ -294,9 +317,12 @@ impl Player {
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
                         if self.loaded.is_none() {
-                            window.answer(Answer::AudioFailed {
-                                file: path.clone(),
-                                why: "loading stopped".to_owned(),
+                            answers.push(Answer::Audio {
+                                ticket,
+                                result: AudioJob::Failed {
+                                    file: path.clone(),
+                                    why: "loading stopped".to_owned(),
+                                },
                             });
                             self.failed = Some(path.clone());
                         }
@@ -311,12 +337,12 @@ impl Player {
         }
     }
 
-    /// Does what the window asked of playback; other requests are left to the caller.
+    /// Serves playback requests, emitting answers for the host to dispatch.
     #[expect(
         clippy::too_many_lines,
         reason = "every request is named, and most are the caller's to answer"
     )]
-    pub(crate) fn answer(&mut self, request: &Request, window: &mut Window) {
+    pub(crate) fn serve(&mut self, request: &Request, answers: &mut Vec<Answer>) {
         match request {
             Request::Play {
                 from,
@@ -330,7 +356,7 @@ impl Player {
                     (*from, *rate, *volumes, *looping, *keep_pitch);
                 self.stop();
                 let Some((path, track, data)) = &self.loaded else {
-                    window.answer(Answer::PlaybackEnded);
+                    answers.push(Answer::PlaybackEnded);
                     return;
                 };
                 let pitch = if keep_pitch && stretch::keeps_pitch(rate) {
@@ -342,9 +368,10 @@ impl Player {
                     None
                 };
                 if let Some(pitch) = pitch {
-                    let (stretched, volume) = stretched(track, (rate, pitch), clicks, volumes);
+                    let (stretched, volume) =
+                        stretched(track, (rate, pitch), clicks, volumes, &mut self.leads);
                     let path = path.clone();
-                    self.play_stretched(&path, stretched, (from, rate, looping, volume), window);
+                    self.play_stretched(&path, stretched, (from, rate, looping, volume), answers);
                     return;
                 }
                 let settings = StaticSoundSettings::new()
@@ -378,8 +405,8 @@ impl Player {
                 match played {
                     Ok(sound) => self.playing = Some(Playing::Plain(sound)),
                     Err(why) => {
-                        window.answer(Answer::AudioFailed { file: path, why });
-                        window.answer(Answer::PlaybackEnded);
+                        answers.push(Answer::PlaybackFailed { file: path, why });
+                        answers.push(Answer::PlaybackEnded);
                     }
                 }
             }
@@ -412,12 +439,9 @@ impl Player {
             | Request::SaveAs { .. }
             | Request::Open
             | Request::OpenPath { .. }
-            | Request::Snapshot { .. }
             | Request::ChooseSnapshotFolder
             | Request::ChooseFfmpeg
-            | Request::Autosave { .. }
             | Request::DropAutosave
-            | Request::SetAsideAutosave
             | Request::CopyAudio { .. }
             | Request::ChooseAudio
             | Request::ChooseArtwork
@@ -429,9 +453,10 @@ impl Player {
             | Request::WriteExport { .. }
             | Request::ReadTags { .. }
             | Request::FindTiming { .. }
-            | Request::DownloadWeights
-            | Request::InstallFfmpeg
-            | Request::FindTimingOnCpu => {}
+            | Request::LoadAudio { .. }
+            | Request::DownloadWeights { .. }
+            | Request::InstallFfmpeg { .. }
+            | Request::FindTimingOnCpu { .. } => {}
         }
     }
 
@@ -450,14 +475,14 @@ impl Player {
         path: &Path,
         stretched: Option<Stretched>,
         (from, rate, looping, volume): (ResolvedTime, f64, Option<LoopRegion>, Option<Decibels>),
-        window: &mut Window,
+        answers: &mut Vec<Answer>,
     ) {
         let Some(stretched) = stretched else {
-            window.answer(Answer::AudioFailed {
+            answers.push(Answer::PlaybackFailed {
                 file: path.to_path_buf(),
                 why: "its sample rate cannot be played at another speed".to_owned(),
             });
-            window.answer(Answer::PlaybackEnded);
+            answers.push(Answer::PlaybackEnded);
             return;
         };
         let rate = PlaybackRate(rate);
@@ -487,11 +512,11 @@ impl Player {
                 });
             }
             Err(why) => {
-                window.answer(Answer::AudioFailed {
+                answers.push(Answer::PlaybackFailed {
                     file: path.to_path_buf(),
                     why,
                 });
-                window.answer(Answer::PlaybackEnded);
+                answers.push(Answer::PlaybackEnded);
             }
         }
     }
@@ -550,6 +575,7 @@ fn load(path: &Path) -> Result<Track, String> {
 
 /// Starts the audio loading job for `path`, either inline for tests or on a worker thread.
 fn start_loading(
+    ticket: Ticket,
     path: PathBuf,
     project: Option<&Path>,
     load: fn(&Path) -> Result<Track, String>,
@@ -570,7 +596,7 @@ fn start_loading(
     } else {
         std::thread::spawn(summarize);
     }
-    (path, receive)
+    (ticket, path, receive)
 }
 
 /// Reads `file` with `load` and sends what the window needs of it through `send`, as the loading
@@ -582,6 +608,9 @@ fn summarize(
     (cache, onset_cache): (Option<PathBuf>, Option<PathBuf>),
     send: &std::sync::mpsc::Sender<Loaded>,
 ) {
+    if send.send(Loaded::Heartbeat).is_err() {
+        return;
+    }
     let disk = crate::disk::Real;
     let source = cache.as_ref().and_then(|_| std::fs::read(file).ok());
     let source = source.map(|bytes| charter_audio::fingerprint(&bytes));
@@ -590,8 +619,10 @@ fn summarize(
         .zip(source)
         .and_then(|(cache, source)| kept_peaks(&disk, cache, source));
     let had = kept.is_some();
-    if let Some(peaks) = kept {
-        drop(send.send(Loaded::Peaks(peaks)));
+    if let Some(peaks) = kept
+        && send.send(Loaded::Peaks(peaks)).is_err()
+    {
+        return;
     }
     let audio = load(file).map(|track| {
         let peaks = (!had).then(|| Peaks::of(&track));
@@ -601,13 +632,17 @@ fn summarize(
         (Arc::new(track), peaks)
     });
     let track = audio.as_ref().ok().map(|(track, _)| Arc::clone(track));
-    drop(send.send(Loaded::Audio(audio)));
+    if send.send(Loaded::Audio(audio)).is_err() {
+        return;
+    }
     let Some(track) = track else {
         return;
     };
     // ponytail: worked out on every load, a few tenths of a second a song; keep it in the cache
     // beside the peaks if that shows.
-    drop(send.send(Loaded::Spectrum(Spectrum::of(&track))));
+    if send.send(Loaded::Spectrum(Spectrum::of(&track))).is_err() {
+        return;
+    }
     let cached_onsets = onset_cache
         .as_deref()
         .zip(source)
@@ -711,13 +746,10 @@ mod tests {
         "timing": { "offset_seconds": 0.0, "events": [ { "tick": 0, "kind": { "bpm": 120.0 } } ] },
         "charts": [ { "name": "Easy", "lanes": 4 } ] }"#;
 
-    fn song_window() -> Window {
-        let mut window = Window::new(&[]);
-        window.answer(Answer::Opened {
-            path: Path::new("/s/song.json").to_path_buf(),
-            bytes: SONG.to_vec(),
-        });
-        window
+    fn song_session() -> Session {
+        let mut session = crate::test_support::song_session("/s/song.json", SONG);
+        session.update(charter_session::Action::CheckAudio);
+        session
     }
 
     #[test]
@@ -810,9 +842,16 @@ mod tests {
     #[test]
     fn audio_that_loads_gives_the_window_its_onsets_after_it() {
         let mut player = player(clicking);
-        let mut window = song_window();
-        player.update(&mut window);
-        let onsets = window.onsets().expect("onsets");
+        let mut session = song_session();
+        let mut answers = Vec::new();
+        crate::test_support::start_audio(&mut player, &mut session, &mut answers);
+        player.update(&mut answers);
+        let Some(Answer::Audio { result: AudioJob::OnsetsReady { onsets, .. }, .. }) = answers
+            .iter()
+            .find(|answer| matches!(answer, Answer::Audio { result: AudioJob::OnsetsReady { file, .. }, .. } if file == Path::new("/s/a.wav")))
+        else {
+            panic!("onsets missing: {answers:?}");
+        };
         let strong = onsets.iter().filter(|onset| onset.strength > 0.2).count();
         assert_eq!(strong, 2, "{onsets:?}");
         assert!((onsets[0].seconds - 0.5).abs() < 0.002);
@@ -824,7 +863,7 @@ mod tests {
         let disk = Memory::default();
         let cache = Path::new("/s/cache/a.ogg.onsets");
         assert_eq!(kept_onsets(&disk, cache, 3), None);
-        let found = [charter_audio::Onset {
+        let found = [Onset {
             seconds: 0.5,
             strength: 1.0,
         }];
@@ -951,6 +990,20 @@ mod tests {
         assert_eq!(attempts, 2);
     }
 
+    #[test]
+    fn a_dropped_audio_receiver_prevents_decoding_from_starting() {
+        #[expect(
+            clippy::panic_in_result_fn,
+            reason = "decoding must not start after its receiver has been dropped"
+        )]
+        fn must_not_decode(_: &Path) -> Result<Track, String> {
+            panic!("superseded audio should not be decoded");
+        }
+        let (send, receive) = std::sync::mpsc::channel();
+        drop(receive);
+        summarize(must_not_decode, Path::new("gone.ogg"), (None, None), &send);
+    }
+
     fn failing(_: &Path) -> Result<Track, String> {
         FAILED_LOADS.fetch_add(1, Ordering::SeqCst);
         Err("no such file".to_owned())
@@ -972,67 +1025,90 @@ mod tests {
     #[test]
     fn audio_that_fails_to_load_is_reported_once_and_not_loaded_again() {
         let mut player = player(failing);
-        let mut window = song_window();
+        let mut session = song_session();
+        let mut answers = Vec::new();
         let before = FAILED_LOADS.load(Ordering::SeqCst);
+        crate::test_support::start_audio(&mut player, &mut session, &mut answers);
         for _ in 0..5 {
-            player.update(&mut window);
+            player.update(&mut answers);
         }
         assert_eq!(FAILED_LOADS.load(Ordering::SeqCst) - before, 1);
-        assert!(window.message().unwrap().contains("no such file"));
+        assert!(answers.iter().any(|answer| matches!(answer, Answer::Audio { result: AudioJob::Failed { file, why }, .. } if file == Path::new("/s/a.wav") && why.contains("no such file"))));
     }
 
     #[test]
     fn audio_that_loads_is_kept_as_sound_ready_to_play() {
         let mut player = player(silent);
-        let mut window = song_window();
-        player.update(&mut window);
-        player.update(&mut window);
+        let mut session = song_session();
+        let mut answers = Vec::new();
+        crate::test_support::start_audio(&mut player, &mut session, &mut answers);
+        player.update(&mut answers);
+        player.update(&mut answers);
         let (path, _, data) = player.loaded.as_ref().unwrap();
         assert_eq!(path, Path::new("/s/a.wav"));
         assert_eq!(data.frames.len(), 2000);
-        assert_eq!(window.message(), None);
+        assert!(answers.iter().any(|answer| matches!(answer, Answer::Audio { result: AudioJob::Ready { file, .. }, .. } if file == Path::new("/s/a.wav"))));
+        assert!(!answers.iter().any(|answer| matches!(
+            answer,
+            Answer::Audio {
+                result: AudioJob::Failed { .. },
+                ..
+            }
+        )));
     }
 
     #[test]
     fn audio_that_loads_gives_the_window_its_waveform() {
         let mut player = player(silent);
-        let mut window = song_window();
-        assert!(window.strip().is_none());
-        player.update(&mut window);
-        player.update(&mut window);
-        assert!(window.strip().is_some());
+        let mut session = song_session();
+        let mut answers = Vec::new();
+        crate::test_support::start_audio(&mut player, &mut session, &mut answers);
+        player.update(&mut answers);
+        player.update(&mut answers);
+        assert!(answers.iter().any(|answer| matches!(answer, Answer::Audio { result: AudioJob::WaveformReady { file, peaks }, .. } if file == Path::new("/s/a.wav") && **peaks == Peaks::of(&Track::silence(1000, 2000)))));
     }
 
     #[test]
     fn loading_audio_requests_another_frame_without_user_input() {
         let mut player = player(silent);
-        let mut window = song_window();
+        let mut answers = Vec::new();
         let (send, receive) = std::sync::mpsc::channel();
-        player.loading = Some((PathBuf::from("/s/a.wav"), receive));
-        assert!(player.update(&mut window));
+        player.loading = Some((
+            crate::test_support::ticket(),
+            PathBuf::from("/s/a.wav"),
+            receive,
+        ));
+        assert!(player.update(&mut answers));
+        assert!(answers.is_empty());
         drop(send);
     }
 
     #[test]
     fn a_worker_that_stops_before_audio_reports_failure_and_can_load_another_song() {
         let mut player = player(silent);
-        let mut window = song_window();
+        let mut answers = Vec::new();
         let (send, receive) = std::sync::mpsc::channel();
-        player.loading = Some((PathBuf::from("/s/a.wav"), receive));
+        player.loading = Some((
+            crate::test_support::ticket(),
+            PathBuf::from("/s/a.wav"),
+            receive,
+        ));
         drop(send);
-        assert!(!player.update(&mut window));
-        assert!(window.message().unwrap().contains("loading stopped"));
+        assert!(!player.update(&mut answers));
+        assert!(answers.iter().any(|answer| matches!(answer, Answer::Audio { result: AudioJob::Failed { file, why }, .. } if file == Path::new("/s/a.wav") && why == "loading stopped")));
         assert_eq!(player.failed.as_deref(), Some(Path::new("/s/a.wav")));
         assert!(player.loaded.is_none());
 
-        window.answer(Answer::Opened {
-            path: Path::new("/s/other.json").to_path_buf(),
-            bytes: std::str::from_utf8(SONG)
+        let mut session = crate::test_support::song_session(
+            "/s/other.json",
+            &std::str::from_utf8(SONG)
                 .unwrap()
                 .replace("a.wav", "b.wav")
                 .into_bytes(),
-        });
-        player.update(&mut window);
+        );
+        session.update(charter_session::Action::CheckAudio);
+        crate::test_support::start_audio(&mut player, &mut session, &mut answers);
+        player.update(&mut answers);
         assert_eq!(
             player.loaded.as_ref().map(|(path, ..)| path.as_path()),
             Some(Path::new("/s/b.wav"))
@@ -1043,7 +1119,7 @@ mod tests {
     #[test]
     fn a_worker_that_stops_after_audio_keeps_the_usable_track() {
         let mut player = player(silent);
-        let mut window = song_window();
+        let mut answers = Vec::new();
         let (send, receive) = std::sync::mpsc::channel();
         send.send(Loaded::Audio(Ok((
             Arc::new(Track::silence(1000, 2000)),
@@ -1051,30 +1127,46 @@ mod tests {
         ))))
         .unwrap();
         drop(send);
-        player.loading = Some((PathBuf::from("/s/a.wav"), receive));
-        assert!(!player.update(&mut window));
+        player.loading = Some((
+            crate::test_support::ticket(),
+            PathBuf::from("/s/a.wav"),
+            receive,
+        ));
+        assert!(!player.update(&mut answers));
         assert_eq!(
             player.loaded.as_ref().map(|(path, ..)| path.as_path()),
             Some(Path::new("/s/a.wav"))
         );
         assert!(player.failed.is_none());
-        assert_eq!(window.message(), None);
+        assert!(answers.iter().any(|answer| matches!(answer, Answer::Audio { result: AudioJob::Ready { file, .. }, .. } if file == Path::new("/s/a.wav"))));
+        assert!(!answers.iter().any(|answer| matches!(
+            answer,
+            Answer::Audio {
+                result: AudioJob::Failed { .. },
+                ..
+            }
+        )));
     }
 
     #[test]
     fn cached_peaks_arrive_before_a_failed_decode_and_failure_stops_loading() {
         let mut player = player(silent);
-        let mut window = song_window();
+        let mut answers = Vec::new();
         let (send, receive) = std::sync::mpsc::channel();
         send.send(Loaded::Peaks(Peaks::of(&Track::silence(1000, 2000))))
             .unwrap();
         send.send(Loaded::Audio(Err("invalid audio".to_owned())))
             .unwrap();
         drop(send);
-        player.loading = Some((PathBuf::from("/s/a.wav"), receive));
-        assert!(!player.update(&mut window));
-        assert!(window.strip().is_some());
-        assert!(window.message().unwrap().contains("invalid audio"));
+        player.loading = Some((
+            crate::test_support::ticket(),
+            PathBuf::from("/s/a.wav"),
+            receive,
+        ));
+        assert!(!player.update(&mut answers));
+        assert!(
+            matches!(answers.as_slice(), [Answer::Audio { result: AudioJob::WaveformReady { file, .. }, .. }, Answer::Audio { result: AudioJob::Failed { file: failed, why }, .. }] if file == Path::new("/s/a.wav") && failed == file && why == "invalid audio")
+        );
         assert_eq!(player.failed.as_deref(), Some(Path::new("/s/a.wav")));
         assert!(player.loaded.is_none());
         assert!(player.loading.is_none());
@@ -1083,22 +1175,28 @@ mod tests {
     #[test]
     fn messages_for_audio_no_longer_requested_do_not_replace_the_current_song() {
         let mut player = player(silent);
-        let mut window = song_window();
+        let mut session = crate::test_support::song_session(
+            "/s/other.json",
+            &std::str::from_utf8(SONG)
+                .unwrap()
+                .replace("a.wav", "b.wav")
+                .into_bytes(),
+        );
+        session.update(charter_session::Action::CheckAudio);
+        let mut answers = Vec::new();
         let (send, receive) = std::sync::mpsc::channel();
         send.send(Loaded::Audio(Ok((
             Arc::new(Track::silence(1000, 9000)),
             None,
         ))))
         .unwrap();
-        player.loading = Some((PathBuf::from("/s/a.wav"), receive));
-        window.answer(Answer::Opened {
-            path: Path::new("/s/other.json").to_path_buf(),
-            bytes: std::str::from_utf8(SONG)
-                .unwrap()
-                .replace("a.wav", "b.wav")
-                .into_bytes(),
-        });
-        player.update(&mut window);
+        player.loading = Some((
+            crate::test_support::ticket(),
+            PathBuf::from("/s/a.wav"),
+            receive,
+        ));
+        crate::test_support::start_audio(&mut player, &mut session, &mut answers);
+        player.update(&mut answers);
         assert_eq!(
             player.loaded.as_ref().map(|(path, ..)| path.as_path()),
             Some(Path::new("/s/b.wav"))
@@ -1107,13 +1205,68 @@ mod tests {
             player.loaded.as_ref().map(|(_, _, data)| data.frames.len()),
             Some(2000)
         );
+        assert!(!answers.iter().any(|answer| matches!(answer, Answer::Audio { result: AudioJob::Ready { file, .. }, .. } if file == Path::new("/s/a.wav"))));
         drop(send);
+    }
+
+    #[test]
+    fn a_live_old_decoder_cannot_report_under_the_new_songs_ticket() {
+        let mut session = song_session();
+        session.update(charter_session::Action::CheckAudio);
+        let first = session.take_requests();
+        let [
+            Request::LoadAudio {
+                ticket: previous, ..
+            },
+        ] = first.as_slice()
+        else {
+            panic!("expected first load");
+        };
+        let old = *previous;
+        session.answer(Answer::Opened {
+            path: "/s/song.json".into(),
+            bytes: SONG.to_vec(),
+        });
+        session.update(charter_session::Action::CheckAudio);
+        let second = session.take_requests();
+        let [
+            Request::DropAutosave,
+            Request::LoadAudio {
+                ticket: current, ..
+            },
+        ] = second.as_slice()
+        else {
+            panic!("expected replacement load");
+        };
+        let (send, receive) = std::sync::mpsc::channel();
+        let mut player = Player {
+            loading: Some((old, "/s/a.wav".into(), receive)),
+            ..Player::default()
+        };
+        send.send(Loaded::Peaks(Peaks::of(&Track::silence(1000, 2000))))
+            .unwrap();
+        let mut answers = Vec::new();
+        player.receive_loaded(&mut answers);
+        assert!(player.loading.is_some());
+        assert!(matches!(
+            answers.as_slice(),
+            [Answer::Audio {
+                ticket,
+                result: AudioJob::WaveformReady { file, .. },
+            }] if *ticket == old && file == Path::new("/s/a.wav")
+        ));
+        for answer in answers {
+            session.answer(answer);
+        }
+        assert_ne!(old, *current);
+        assert!(session.analysis().waveform.is_none());
+        send.send(Loaded::Heartbeat).unwrap();
     }
 
     #[test]
     fn play_with_nothing_loaded_ends_playback_at_once() {
         let mut player = player(silent);
-        let mut window = song_window();
+        let mut answers = Vec::new();
         let play = Request::Play {
             from: ResolvedTime::from_seconds(0.0).unwrap(),
             rate: 1.0,
@@ -1122,26 +1275,27 @@ mod tests {
             looping: None,
             keep_pitch: true,
         };
-        player.answer(&play, &mut window);
+        player.serve(&play, &mut answers);
         assert!(player.playing.is_none());
-        assert!(!window.is_playing());
+        assert!(matches!(answers.as_slice(), [Answer::PlaybackEnded]));
         assert!(player.device.is_none());
     }
 
     #[test]
     fn idle_transport_requests_never_open_the_audio_device() {
         let mut player = player(silent);
-        let mut window = song_window();
+        let mut answers = Vec::new();
         for request in [
             Request::Seek(ResolvedTime::from_seconds(-4.0).unwrap()),
             Request::Volume(charter_audio::Gain::default()),
             Request::Rate(1.5),
             Request::Pause,
         ] {
-            player.answer(&request, &mut window);
+            player.serve(&request, &mut answers);
         }
         assert!(player.device.is_none());
         assert!(player.playing.is_none());
+        assert!(answers.is_empty());
     }
 
     #[test]

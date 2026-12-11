@@ -463,6 +463,7 @@ pub(super) fn notice<R>(ui: &mut Ui, symbol: &str, body: impl FnOnce(&mut Ui) ->
 mod tests {
     use super::{elided, empty};
     use crate::window::test_support::*;
+    use charter_session::Action;
 
     /// The welcome screen `width` points wide, where files dropped on the window arrive when
     /// `drops`, offering to import the songs of `games` and to open `recent`.
@@ -606,11 +607,11 @@ mod tests {
     fn read_only_song_without_audio_offers_neither_drops_nor_chooser() {
         let mut document: serde_json::Value = serde_json::from_slice(&four_taps()).unwrap();
         document["metadata"]["audio"] = serde_json::json!(crate::new_song::NO_AUDIO);
-        let mut app = Window::new(&[]);
-        app.open(
-            Path::new("/songs/no-audio.json"),
-            &serde_json::to_vec(&document).unwrap(),
-        );
+        let mut app = Editor::new(&[]);
+        app.answer(charter_session::Answer::Opened {
+            path: (Path::new("/songs/no-audio.json")).to_path_buf(),
+            bytes: serde_json::to_vec(&document).unwrap(),
+        });
         let harness = window(app);
 
         assert!(harness.query_by_label_contains("Read only:").is_some());

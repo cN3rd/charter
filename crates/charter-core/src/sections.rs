@@ -209,7 +209,7 @@ mod tests {
                 let tick = serde_json::to_value(anchor.tick).unwrap().as_i64().unwrap();
                 (
                     i32::try_from(tick).unwrap(),
-                    crate::ResolvedTime::from(anchor.seconds).seconds(),
+                    ResolvedTime::from(anchor.seconds).seconds(),
                 )
             })
             .collect()

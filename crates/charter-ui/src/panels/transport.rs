@@ -302,7 +302,7 @@ pub(crate) fn status_bar(
                 left.separator();
                 let menu = left.menu_button(
                     (
-                        egui::RichText::new("■").color(style::layer_colour(row.colour)),
+                        RichText::new("■").color(style::layer_colour(row.colour)),
                         row.name.as_str().atom_shrink(true),
                     ),
                     |menu_ui| {

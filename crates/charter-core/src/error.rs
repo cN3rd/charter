@@ -105,7 +105,7 @@ pub enum Stream {
     Chart(usize),
 }
 
-impl fmt::Display for Location {
+impl Display for Location {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Self::Settings => f.write_str("settings"),

@@ -1,24 +1,33 @@
 //! The native host for the editor window: file dialogs, disk I/O, playback and timing search.
 
-use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use charter_core::{FileName, SongResource};
-use charter_ui::{Answer, Request, Saved, Window};
+use charter_session::{Action, Answer, Request, Saved, Session};
+use charter_ui::Window;
 
 use crate::disk::Disk;
 use crate::ffmpeg::{self, Ffmpeg};
 use crate::finder::Finder;
 use crate::player::Player;
+use crate::recovery::Recovery;
 use crate::report::chain;
-use crate::{SETTINGS, disk, is_copy_of, picture, project_file, song_dialog, stamp};
+use crate::{SETTINGS, disk, picture, project_file, song_dialog};
 
 /// The editor window, and the files and dialogs it asks for.
 pub(crate) struct Host<D: Disk> {
+    /// Headless editor model, owned independently of the view.
+    pub(crate) session: Session,
     /// Editor UI that requests file and audio operations from this host.
     pub(crate) window: Window,
+    /// Native services, independent of the view.
+    pub(crate) service: Service<D>,
+}
+
+/// Native file, audio and timing services.
+pub(crate) struct Service<D: Disk> {
     /// Where the autosave is kept, when the user's data folder is known.
-    pub(crate) recovery: Option<PathBuf>,
+    pub(crate) recovery: Recovery,
     /// Audio playback and loading for the open song.
     pub(crate) player: Player,
     /// Finds timing from the audio, and downloads the beat tracker it needs.
@@ -44,157 +53,216 @@ const ARTWORK: [&str; 10] = [
 )]
 impl<D: Disk + 'static> eframe::App for Host<D> {
     fn ui(&mut self, ui: &mut eframe::egui::Ui, _frame: &mut eframe::Frame) {
-        if self.player.update(&mut self.window)
-            | self.finder.update(&mut self.window)
-            | self.ffmpeg.update(&mut self.window)
+        self.session.update(Action::CheckAudio);
+        self.reconcile_jobs();
+        self.handle_requests();
+        let mut answers = Vec::new();
+        if self.service.player.update(&mut answers)
+            | self.service.finder.update(&mut answers)
+            | self.service.ffmpeg.update(&mut answers)
         {
             ui.ctx().request_repaint();
         }
-        if self.ffmpeg.refresh(&mut self.window, ffmpeg::installed) {
+        self.dispatch_answers(std::mem::take(&mut answers));
+        if self
+            .service
+            .ffmpeg
+            .refresh(&self.session, &mut answers, ffmpeg::installed)
+        {
             ui.ctx().request_repaint();
         }
-        self.window.ui(ui);
-        if self.ffmpeg.refresh(&mut self.window, ffmpeg::installed) {
+        self.dispatch_answers(std::mem::take(&mut answers));
+        self.window.ui(ui, &mut self.session);
+        self.reconcile_jobs();
+        if self
+            .service
+            .ffmpeg
+            .refresh(&self.session, &mut answers, ffmpeg::installed)
+        {
             ui.ctx().request_repaint();
         }
-        let requests = self.window.take_requests();
-        self.handle_requests(requests);
+        self.dispatch_answers(std::mem::take(&mut answers));
+        self.handle_requests();
+        if self.session.recovery().is_some() {
+            let now = ui.ctx().input(|input| input.time);
+            let stamp_at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs());
+            let wait = self.service.recovery.keep(
+                &mut self.session,
+                now,
+                stamp_at,
+                &self.service.disk,
+                &mut answers,
+            );
+            if let Some(seconds) = wait {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(seconds));
+            }
+            self.dispatch_answers(answers);
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        storage.set_string(SETTINGS, self.window.settings().to_kept());
+        save_settings(&self.session, storage);
     }
 }
 
+/// Persist only the settings differing from their defaults.
+pub(crate) fn save_settings(session: &Session, storage: &mut dyn eframe::Storage) {
+    storage.set_string(SETTINGS, session.settings().to_kept());
+}
+
 impl<D: Disk> Host<D> {
-    /// Handles UI requests and any requests they enqueue in turn.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one host dispatcher handles dialogs, playback and the two download workers"
-    )]
-    pub(crate) fn handle_requests(&mut self, mut requests: Vec<Request>) {
-        while !requests.is_empty() {
-            for request in requests {
-                match request {
-                    Request::SaveAs { name, bytes } => {
-                        // The name the dialog suggests is the project's, which becomes a folder.
-                        let name = name.strip_suffix(".json").unwrap_or(&name);
-                        match song_dialog().set_file_name(name).save_file() {
-                            Some(path) => self.save_as(&path, &bytes),
-                            None => self.window.answer(Answer::Saved(Saved::Cancelled)),
-                        }
-                    }
-                    Request::Open => {
-                        if let Some(path) = song_dialog().pick_file() {
-                            self.read(&path);
-                        }
-                    }
-                    Request::ChooseSnapshotFolder => {
-                        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                            self.window.answer(Answer::UsedSnapshotFolder {
-                                folder: folder.clone(),
-                            });
-                        }
-                    }
-                    Request::ChooseFfmpeg => {
-                        if let Some(path) = rfd::FileDialog::new().pick_file() {
-                            self.window
-                                .answer(Answer::UsedFfmpegPath { path: path.clone() });
-                        }
-                    }
-                    Request::ChooseTimingFile => {
-                        let file = rfd::FileDialog::new()
-                            .add_filter("osu! beatmap", &["osu"])
-                            .add_filter("text", &["txt"])
-                            .pick_file();
-                        if let Some(path) = file {
-                            self.read_timing(&path);
-                        }
-                    }
-                    Request::ChooseImport {
-                        formats,
-                        companions,
-                    } => {
-                        let file = filtered(rfd::FileDialog::new(), &formats).pick_file();
-                        if let Some(path) = file {
-                            self.read_import(&path, &companions);
-                        }
-                    }
-                    Request::ChooseExport { name, formats } => {
-                        let dialog = filtered(rfd::FileDialog::new(), &formats);
-                        if let Some(path) = dialog.set_file_name(name).save_file() {
-                            self.window
-                                .answer(Answer::ExportedSong { path: path.clone() });
-                        }
-                    }
-                    Request::ChooseAudio => {
-                        let audio = rfd::FileDialog::new()
-                            .add_filter("audio", &AUDIO)
-                            .pick_file();
-                        if let Some(path) = audio {
-                            self.window.answer(Answer::UsedAudio { file: path.clone() });
-                        }
-                    }
-                    Request::ChooseArtwork => {
-                        let file = rfd::FileDialog::new()
-                            .add_filter("picture or audio with a cover", &ARTWORK)
-                            .add_filter("picture", &PICTURES)
-                            .add_filter("audio with a cover", &AUDIO)
-                            .pick_file();
-                        if let Some(path) = file {
-                            self.choose_artwork(&path);
-                        }
-                    }
-                    Request::FindTiming {
-                        file,
-                        ticks_per_beat,
-                        tracker,
-                    } => {
-                        let onsets = self.window.onsets().map(<[_]>::to_vec);
-                        self.finder
-                            .find(file, ticks_per_beat, onsets, tracker, &mut self.window);
-                    }
-                    Request::DownloadWeights => self.finder.download(&mut self.window),
-                    Request::InstallFfmpeg => self
-                        .ffmpeg
-                        .start(&mut self.window, ffmpeg::native_platform()),
-                    Request::FindTimingOnCpu => self.finder.find_on_cpu(&mut self.window),
-                    Request::Play { .. }
-                    | Request::Preview { .. }
-                    | Request::Volume(_)
-                    | Request::Pause
-                    | Request::Seek(_)
-                    | Request::Rate(_) => {
-                        self.player.answer(&request, &mut self.window);
-                    }
-                    file_request @ (Request::Write { .. }
-                    | Request::Autosave { .. }
-                    | Request::CopyAudio { .. }
-                    | Request::ReadTags { .. }
-                    | Request::DecodeArtwork { .. }
-                    | Request::ReadArtwork { .. }
-                    | Request::OpenPath { .. }
-                    | Request::Snapshot { .. }
-                    | Request::WriteExport { .. }
-                    | Request::DropAutosave
-                    | Request::SetAsideAutosave) => self.answer(file_request),
-                }
-            }
-            requests = self.window.take_requests();
+    /// Drop receivers whose jobs are no longer wanted by the session.
+    fn reconcile_jobs(&mut self) {
+        if self.service.finder.ticket().is_some()
+            && self.service.finder.ticket() != self.session.timing_ticket()
+        {
+            self.service.finder.cancel();
+        }
+        if self.service.ffmpeg.ticket().is_some()
+            && self.service.ffmpeg.ticket() != self.session.ffmpeg_ticket()
+        {
+            self.service.ffmpeg.cancel();
         }
     }
 
-    /// Does what the window asked of the files; dialogs and playback are the caller's.
-    pub(crate) fn answer(&mut self, request: Request) {
+    /// Deliver fully formed answers from native services through the model and view.
+    pub(crate) fn dispatch_answers(&mut self, answers: Vec<Answer>) {
+        for answer in answers {
+            self.window.answer(&mut self.session, answer);
+        }
+    }
+
+    /// Serve requests and dispatch their answers until the session has no new requests.
+    fn handle_requests(&mut self) {
+        loop {
+            let requests = self.session.take_requests();
+            if requests.is_empty() {
+                break;
+            }
+            for request in requests {
+                let mut answers = Vec::new();
+                self.service.serve(&self.session, request, &mut answers);
+                self.dispatch_answers(answers);
+            }
+        }
+    }
+}
+
+impl<D: Disk> Service<D> {
+    /// Serve a native request and collect its answers without drawing the view.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "all request variants are dispatched together"
+    )]
+    pub(crate) fn serve(&mut self, session: &Session, request: Request, answers: &mut Vec<Answer>) {
         match request {
-            Request::Write { path, bytes } => self.write(path, &bytes),
+            Request::SaveAs { name, bytes } => {
+                let name = name.strip_suffix(".json").unwrap_or(&name);
+                match song_dialog().set_file_name(name).save_file() {
+                    Some(path) => self.save_as(session, &path, &bytes, answers),
+                    None => answers.push(Answer::Saved(Saved::Cancelled)),
+                }
+            }
+            Request::Open => {
+                if let Some(path) = song_dialog().pick_file() {
+                    self.read(&path, answers);
+                }
+            }
+            Request::ChooseSnapshotFolder => {
+                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                    answers.push(Answer::UsedSnapshotFolder { folder });
+                }
+            }
+            Request::ChooseFfmpeg => {
+                if let Some(path) = rfd::FileDialog::new().pick_file() {
+                    answers.push(Answer::UsedFfmpegPath { path });
+                }
+            }
+            Request::ChooseTimingFile => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("osu! beatmap", &["osu"])
+                    .add_filter("text", &["txt"])
+                    .pick_file()
+                {
+                    self.read_timing(&path, answers);
+                }
+            }
+            Request::ChooseImport {
+                formats,
+                companions,
+            } => {
+                if let Some(path) = filtered(rfd::FileDialog::new(), &formats).pick_file() {
+                    self.read_import(&path, &companions, answers);
+                }
+            }
+            Request::ChooseExport { name, formats } => {
+                if let Some(path) = filtered(rfd::FileDialog::new(), &formats)
+                    .set_file_name(name)
+                    .save_file()
+                {
+                    answers.push(Answer::ExportedSong { path });
+                }
+            }
+            Request::ChooseAudio => {
+                if let Some(file) = rfd::FileDialog::new()
+                    .add_filter("audio", &AUDIO)
+                    .pick_file()
+                {
+                    answers.push(Answer::UsedAudio { file });
+                }
+            }
+            Request::ChooseArtwork => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("picture or audio with a cover", &ARTWORK)
+                    .add_filter("picture", &PICTURES)
+                    .add_filter("audio with a cover", &AUDIO)
+                    .pick_file()
+                {
+                    self.choose_artwork(&path, answers);
+                }
+            }
+            Request::FindTiming {
+                ticket,
+                file,
+                ticks_per_beat,
+                tracker,
+            } => {
+                if self.finder.ticket() != Some(ticket) {
+                    self.finder.cancel();
+                }
+                let audio_file = session.opened().and_then(|open| open.editing.audio_file());
+                let onsets = session
+                    .analysis()
+                    .onsets(audio_file.as_deref())
+                    .map(<[_]>::to_vec);
+                self.finder
+                    .find(ticket, file, ticks_per_beat, onsets, tracker, answers);
+            }
+            Request::DownloadWeights { ticket } => self.finder.download(ticket, answers),
+            Request::InstallFfmpeg { ticket } => {
+                self.ffmpeg
+                    .start(ticket, ffmpeg::native_platform(), answers);
+            }
+            Request::FindTimingOnCpu { ticket } => self.finder.find_on_cpu(ticket, answers),
+            Request::LoadAudio { ticket, file } => {
+                self.player.replace_audio(ticket, file, session, answers);
+            }
+            playback @ (Request::Play { .. }
+            | Request::Preview { .. }
+            | Request::Volume(_)
+            | Request::Pause
+            | Request::Seek(_)
+            | Request::Rate(_)) => self.player.serve(&playback, answers),
+            Request::Write { path, bytes } => self.write(session, path, &bytes, answers),
             Request::WriteExport {
                 path,
                 bytes,
                 beside,
                 resources,
-            } => self.write_export(&path, &bytes, &beside, &resources),
-            Request::Autosave { bytes } => self.autosave(&bytes),
+            } => self.write_export(&path, &bytes, &beside, &resources, answers),
             Request::CopyAudio { from, to } => {
                 let transfer = disk::Transfer {
                     from: &from,
@@ -202,7 +270,7 @@ impl<D: Disk> Host<D> {
                 };
                 if let Err(error) = disk::copy_whole(&self.disk, transfer) {
                     let why = format!("{} to {}: {}", from.display(), to.display(), chain(&error));
-                    self.window.answer(Answer::AudioNotCopied { why });
+                    answers.push(Answer::AudioNotCopied { why });
                 }
             }
             Request::ReadTags { file } => {
@@ -210,7 +278,7 @@ impl<D: Disk> Host<D> {
                 if let Ok(bytes) = self.disk.read(&file) {
                     let extension = file.extension().and_then(|extension| extension.to_str());
                     let tags = charter_audio::tags(bytes, extension);
-                    self.window.answer(Answer::TagsRead {
+                    answers.push(Answer::TagsRead {
                         file: file.clone(),
                         title: tags.title,
                         artist: tags.artist,
@@ -218,7 +286,7 @@ impl<D: Disk> Host<D> {
                     if let Some(artwork) = tags.artwork
                         && let Some(found) = picture(artwork.bytes)
                     {
-                        self.window.answer(Answer::ArtworkEmbedded {
+                        answers.push(Answer::ArtworkEmbedded {
                             file: file.clone(),
                             extension: artwork.extension.to_owned(),
                             picture: found,
@@ -228,80 +296,34 @@ impl<D: Disk> Host<D> {
             }
             Request::DecodeArtwork { bytes } => {
                 let found = picture(bytes);
-                self.window
-                    .answer(Answer::ArtworkRestored { picture: found });
+                answers.push(Answer::ArtworkRestored { picture: found });
             }
             Request::ReadArtwork { file } => {
                 let found = self.disk.read(&file).ok().and_then(picture);
-                self.window.answer(Answer::ArtworkRead {
+                answers.push(Answer::ArtworkRead {
                     file,
                     picture: found,
                 });
             }
-            Request::OpenPath { path } => self.read(&path),
-            Request::Snapshot {
-                name,
-                bytes,
-                folders,
-                kept,
-            } => {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |since| since.as_secs());
-                self.snapshot(&name, &bytes, (&folders, kept), now);
-            }
-            Request::DropAutosave => {
-                if let Some(recovery) = &self.recovery {
-                    // Nothing to remove is fine, and a file left over is offered, then
-                    // removed, on the next run.
-                    drop(self.disk.remove(recovery));
-                }
-            }
-            Request::SetAsideAutosave => {
-                if let Some(recovery) = &self.recovery {
-                    let aside = recovery.with_file_name(charter_ui::UNREADABLE_AUTOSAVE);
-                    // One that will not move stays where the next run offers it again.
-                    drop(self.disk.rename(disk::Transfer {
-                        from: recovery,
-                        to: &aside,
-                    }));
-                }
-            }
-            Request::SaveAs { .. }
-            | Request::Open
-            | Request::ChooseSnapshotFolder
-            | Request::ChooseFfmpeg
-            | Request::ChooseTimingFile
-            | Request::ChooseImport { .. }
-            | Request::ChooseExport { .. }
-            | Request::ChooseAudio
-            | Request::ChooseArtwork
-            | Request::FindTiming { .. }
-            | Request::DownloadWeights
-            | Request::InstallFfmpeg
-            | Request::FindTimingOnCpu
-            | Request::Play { .. }
-            | Request::Preview { .. }
-            | Request::Volume(_)
-            | Request::Pause
-            | Request::Seek(_)
-            | Request::Rate(_) => {}
+            Request::OpenPath { path } => self.read(&path, answers),
+            Request::DropAutosave => self.recovery.drop(&self.disk),
         }
     }
 
     /// Write a game's export files, reporting each file that could not be written.
     fn write_export(
-        &mut self,
+        &self,
         path: &Path,
         bytes: &[u8],
         beside: &[(PathBuf, Vec<u8>)],
         resources: &[(PathBuf, PathBuf, SongResource)],
+        answers: &mut Vec<Answer>,
     ) {
         let disk = &self.disk;
         if let Some(folder) = path.parent()
             && let Err(error) = disk.make_folder(folder)
         {
-            return self.window.answer(Answer::ExportFailed {
+            return answers.push(Answer::ExportFailed {
                 path: folder.to_path_buf(),
                 why: chain(&error).to_string(),
             });
@@ -329,27 +351,27 @@ impl<D: Disk> Host<D> {
         for (place, result) in written {
             if let Err(error) = result {
                 failed = true;
-                self.window.answer(Answer::ExportFailed {
+                answers.push(Answer::ExportFailed {
                     path: place.to_path_buf(),
                     why: chain(&error).to_string(),
                 });
             }
         }
         if !failed {
-            self.window.answer(Answer::ExportWritten {
+            answers.push(Answer::ExportWritten {
                 path: path.to_path_buf(),
             });
         }
     }
 
-    /// Opens the song at `path`, or reports the read failure to the window.
-    pub(crate) fn read(&mut self, path: &Path) {
+    /// Read the song at `path`, or report the read failure.
+    pub(crate) fn read(&self, path: &Path, answers: &mut Vec<Answer>) {
         match self.disk.read(path) {
-            Ok(bytes) => self.window.answer(Answer::Opened {
+            Ok(bytes) => answers.push(Answer::Opened {
                 path: path.to_path_buf(),
                 bytes,
             }),
-            Err(error) => self.window.answer(Answer::Refused {
+            Err(error) => answers.push(Answer::Refused {
                 path: path.to_path_buf(),
                 why: error.to_string(),
                 not_found: error.kind() == std::io::ErrorKind::NotFound,
@@ -358,8 +380,17 @@ impl<D: Disk> Host<D> {
     }
 
     /// Writes the song and its accompanying assets, reporting the outcome to the window.
-    pub(crate) fn write(&mut self, path: PathBuf, bytes: &[u8]) {
-        let copied = match self.window.audio_copy_for(&path) {
+    pub(crate) fn write(
+        &self,
+        session: &Session,
+        path: PathBuf,
+        bytes: &[u8],
+        answers: &mut Vec<Answer>,
+    ) {
+        let copied = match session
+            .opened()
+            .and_then(|open| open.editing.audio_copy_for(&path))
+        {
             Some((from, to)) => disk::copy_whole(
                 &self.disk,
                 disk::Transfer {
@@ -370,14 +401,20 @@ impl<D: Disk> Host<D> {
             .map_err(|error| format!("{} to {}: {}", from.display(), to.display(), chain(&error))),
             None => Ok(()),
         };
-        let artwork = self.window.artwork_write_for(&path);
+        let artwork = session.opened().and_then(|open| {
+            open.editing
+                .artwork
+                .current
+                .as_ref()?
+                .write_for(&path, open.editing.artwork_file().as_deref())
+        });
         // What the artwork's file held before, to put back when the song's own write fails.
         let before = if let Some((to, _)) = &artwork {
             let old = if self.disk.exists(to) {
                 match self.disk.read(to) {
                     Ok(original_bytes) => Some(original_bytes),
                     Err(error) => {
-                        self.window.answer(Answer::Saved(Saved::Failed(format!(
+                        answers.push(Answer::Saved(Saved::Failed(format!(
                             "{}: {}",
                             to.display(),
                             chain(&error)
@@ -393,7 +430,7 @@ impl<D: Disk> Host<D> {
             None
         };
         let copied = copied.and_then(|()| match &artwork {
-            Some((to, artwork_bytes)) => self.write_artwork(to, artwork_bytes),
+            Some((to, artwork_bytes)) => self.write_artwork(session, to, artwork_bytes),
             None => Ok(()),
         });
         let wrote_artwork = copied.is_ok();
@@ -413,55 +450,12 @@ impl<D: Disk> Host<D> {
                 Saved::Failed(error)
             }
         };
-        self.window.answer(Answer::Saved(saved));
-    }
-
-    /// Writes `bytes` as a copy of the song `name` into each of `folders`, named for `now`, seconds
-    /// since 1970, and removes the oldest copies of it there past `kept`. Says what fails.
-    pub(crate) fn snapshot(
-        &mut self,
-        name: &str,
-        bytes: &[u8],
-        (folders, kept): (&[PathBuf], NonZeroU32),
-        now: u64,
-    ) {
-        let file = format!("{name} {}.json", stamp(now));
-        for folder in folders {
-            let written = self
-                .disk
-                .make_folder(folder)
-                .and_then(|()| disk::write_whole(&self.disk, &folder.join(&file), bytes));
-            if let Err(error) = written {
-                self.window.answer(Answer::SnapshotFailed {
-                    why: format!("{}: {}", folder.display(), chain(&error)),
-                });
-                continue;
-            }
-            // Copies of this song alone, which a date sorts oldest first.
-            let mut copies: Vec<PathBuf> = self
-                .disk
-                .list(folder)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|path| {
-                    let candidate = path.file_name().and_then(|file_name| file_name.to_str());
-                    candidate.is_some_and(|file_name| is_copy_of(file_name, name))
-                })
-                .collect();
-            copies.sort();
-            let extra = copies
-                .len()
-                .saturating_sub(usize::try_from(kept.get()).unwrap_or(usize::MAX));
-            for old in copies.iter().take(extra) {
-                // A copy left over is only a little disk.
-                drop(self.disk.remove(old));
-            }
-        }
+        answers.push(Answer::Saved(saved));
     }
 
     /// Takes `path`, chosen as the song's artwork, as it: a picture by its own name, or the
     /// cover in an audio file's tags.
-    pub(crate) fn choose_artwork(&mut self, path: &Path) {
+    pub(crate) fn choose_artwork(&self, path: &Path, answers: &mut Vec<Answer>) {
         let bytes = self.disk.read(path).ok();
         let extension = path.extension().and_then(|extension| extension.to_str());
         let audio = extension.is_some_and(|extension| {
@@ -474,12 +468,12 @@ impl<D: Disk> Host<D> {
                 .map(|bytes| charter_audio::tags(bytes, extension))
                 .and_then(|tags| tags.artwork)
                 .and_then(|artwork| Some((artwork.extension, picture(artwork.bytes)?)));
-            self.window.answer(Answer::ArtworkRipped {
+            answers.push(Answer::ArtworkRipped {
                 file: path.to_path_buf(),
                 cover: cover.map(|(at, picture)| (at.to_owned(), picture)),
             });
         } else {
-            self.window.answer(Answer::UsedArtwork {
+            answers.push(Answer::UsedArtwork {
                 file: path.to_path_buf(),
                 picture: bytes.and_then(picture),
             });
@@ -488,10 +482,12 @@ impl<D: Disk> Host<D> {
 
     /// Writes the song's artwork to `to`, unless a different picture the song did not name is
     /// there already, which is left alone and says why.
-    fn write_artwork(&self, to: &Path, bytes: &[u8]) -> Result<(), String> {
+    fn write_artwork(&self, session: &Session, to: &Path, bytes: &[u8]) -> Result<(), String> {
         let theirs = self.disk.exists(to)
             && self.disk.read(to).map_or(true, |kept| kept != bytes)
-            && !self.window.may_replace(to);
+            && !session
+                .opened()
+                .is_some_and(|open| open.editing.artwork.may_replace(to));
         if theirs {
             let name = to
                 .file_name()
@@ -508,10 +504,16 @@ impl<D: Disk> Host<D> {
 
     /// Saves a song the user chose to save as `chosen` into a project folder named for it,
     /// where its audio is copied too and, later, anything worked out from it.
-    pub(crate) fn save_as(&mut self, chosen: &Path, bytes: &[u8]) {
+    pub(crate) fn save_as(
+        &self,
+        session: &Session,
+        chosen: &Path,
+        bytes: &[u8],
+        answers: &mut Vec<Answer>,
+    ) {
         let Some(file) = project_file(chosen) else {
             let why = format!("{} cannot name a song", chosen.display());
-            self.window.answer(Answer::Saved(Saved::Failed(why)));
+            answers.push(Answer::Saved(Saved::Failed(why)));
             return;
         };
         let folder = file.parent().unwrap_or_else(|| Path::new(""));
@@ -520,24 +522,29 @@ impl<D: Disk> Host<D> {
                 "{} already holds a song. Choose that file to replace it, or another name",
                 folder.display()
             );
-            self.window.answer(Answer::Saved(Saved::Failed(why)));
+            answers.push(Answer::Saved(Saved::Failed(why)));
             return;
         }
         if let Err(error) = self.disk.make_folder(folder) {
             let why = format!("{}: {}", folder.display(), chain(&error));
-            self.window.answer(Answer::Saved(Saved::Failed(why)));
+            answers.push(Answer::Saved(Saved::Failed(why)));
             return;
         }
-        self.write(file, bytes);
+        self.write(session, file, bytes, answers);
     }
 
     /// Hands the window the song at `path` to import with those of the `companions` beside it
     /// that can be read, or says why the song could not be.
-    pub(crate) fn read_import(&mut self, path: &Path, companions: &[FileName]) {
+    pub(crate) fn read_import(
+        &self,
+        path: &Path,
+        companions: &[FileName],
+        answers: &mut Vec<Answer>,
+    ) {
         let bytes = match self.disk.read(path) {
             Ok(bytes) => bytes,
             Err(error) => {
-                return self.window.answer(Answer::Refused {
+                return answers.push(Answer::Refused {
                     path: path.to_path_buf(),
                     why: error.to_string(),
                     not_found: error.kind() == std::io::ErrorKind::NotFound,
@@ -555,7 +562,7 @@ impl<D: Disk> Host<D> {
                 ))
             })
             .collect();
-        self.window.answer(Answer::ImportedSong {
+        answers.push(Answer::ImportedSong {
             path: path.to_path_buf(),
             bytes,
             companions: found,
@@ -563,49 +570,30 @@ impl<D: Disk> Host<D> {
     }
 
     /// Hands the text of the file at `path` to the import timing window.
-    pub(crate) fn read_timing(&mut self, path: &Path) {
+    pub(crate) fn read_timing(&self, path: &Path, answers: &mut Vec<Answer>) {
         match self.disk.read(path) {
-            Ok(bytes) => self.window.answer(Answer::TimingFileRead {
+            Ok(bytes) => answers.push(Answer::TimingFileRead {
                 text: String::from_utf8_lossy(&bytes).into_owned(),
             }),
             Err(error) => {
                 let why = format!("{}: {}", path.display(), chain(&error));
-                self.window.answer(Answer::TimingFileFailed { why });
+                answers.push(Answer::TimingFileFailed { why });
             }
         }
     }
 
-    /// Writes the current unsaved song into the recovery file.
-    pub(crate) fn autosave(&mut self, bytes: &[u8]) {
-        let Some(recovery) = &self.recovery else {
-            self.window.answer(Answer::AutosaveFailed {
-                why: "there is no folder to keep it in".to_owned(),
-            });
-            return;
-        };
-        let kept = recovery
-            .parent()
-            .map_or(Ok(()), |folder| self.disk.make_folder(folder))
-            .and_then(|()| disk::write_whole(&self.disk, recovery, bytes));
-        if let Err(error) = kept {
-            let why = format!("{}: {}", recovery.display(), chain(&error));
-            self.window.answer(Answer::AutosaveFailed { why });
-        }
-    }
-
-    /// Offers to restore the autosave an earlier run left, if there is one.
-    pub(crate) fn recover(&mut self) {
-        let Some(recovery) = &self.recovery else {
-            return;
-        };
-        match self.disk.read(recovery) {
-            Ok(bytes) => self.window.answer(Answer::Recovered { bytes }),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => self.window.answer(Answer::Refused {
-                path: recovery.clone(),
-                why: error.to_string(),
-                not_found: error.kind() == std::io::ErrorKind::NotFound,
+    /// Offer a previous run's recoverable work or report why it cannot be read.
+    pub(crate) fn recover(
+        &mut self,
+        plugins: &'static [&'static dyn charter_core::RulesetPlugin],
+        answers: &mut Vec<Answer>,
+    ) {
+        match self.recovery.recover(&self.disk, plugins) {
+            Ok(Some(kept)) => answers.push(Answer::Recovered {
+                kept: Box::new(kept),
             }),
+            Ok(None) => {}
+            Err(why) => answers.push(Answer::Failed { why }),
         }
     }
 }

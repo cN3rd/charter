@@ -1,105 +1,27 @@
-//! Copy, cut, paste and duplicate editing.
-
-use super::{Clipped, Window, refused};
-
-impl Window {
-    /// Copies selected notes to the app-local clipboard and system clipboard request.
-    pub(super) fn copy(&mut self) {
-        let Some(song) = &self.song else {
-            return;
-        };
-        let copied = song.copied();
-        if copied.is_empty() {
-            return;
-        }
-        let clipped = Clipped {
-            charter_notes: copied,
-        };
-        self.clipboard.out = serde_json::to_string(&clipped).ok();
-        self.clipboard.clip = clipped.charter_notes;
-    }
-    /// Pastes notes from text when present, otherwise from the app-local clipboard.
-    pub(super) fn paste(&mut self, text: Option<&str>) {
-        let external = if let Some(text) = text {
-            let Ok(clipped) = serde_json::from_str::<Clipped>(text) else {
-                self.failure =
-                    Some("The clipboard holds no notes: copy some first (Ctrl+C).".to_owned());
-                return;
-            };
-            Some(clipped.charter_notes)
-        } else {
-            None
-        };
-        let clip = external.as_deref().unwrap_or(&self.clipboard.clip);
-        let Some(song) = &mut self.song else {
-            return;
-        };
-        if clip.is_empty() {
-            self.failure = Some("Nothing to paste: copy some notes first (Ctrl+C).".to_owned());
-            return;
-        }
-        match song.paste(clip, song.cursor()) {
-            Ok(0) => self.failure = Some("Nothing pasted: every place is taken.".to_owned()),
-            Ok(_) => {}
-            Err(why) => self.failure = Some(refused(&why)),
-        }
-    }
-    /// Duplicates selected notes just after the selection.
-    pub(super) fn duplicate(&mut self) {
-        let Some(song) = &mut self.song else {
-            return;
-        };
-        // After the selection's last end, so a hold is not copied over itself.
-        let last = song.chart().and_then(|chart| {
-            chart
-                .objects
-                .iter()
-                .filter(|object| song.is_selected(object))
-                .filter_map(|object| object.shape.end(object.tick))
-                .max()
-        });
-        let step = song
-            .document()
-            .document()
-            .ticks_per_beat
-            .note_length(song.snap());
-        let (Some(last), Some(step)) = (last, step) else {
-            return;
-        };
-        let Some(at) = last.next_on(step) else {
-            return;
-        };
-        self.failure = match song.duplicate_selection(at) {
-            Ok(0) => Some("Nothing duplicated: every place is taken.".to_owned()),
-            Ok(_) => None,
-            Err(why) => Some(refused(&why)),
-        };
-    }
-}
+//! Clipboard gesture integration tests.
 
 #[cfg(test)]
 mod tests {
     use crate::window::test_support::*;
-    use proptest::prelude::*;
 
     #[test]
     fn ctrl_c_copies_selected_notes_from_a_read_only_song() {
-        let mut app = Window::new(&[]);
-        app.open(Path::new("four.json"), &four_taps());
+        let mut app = Editor::new(&[]);
+        app.answer(Answer::Opened {
+            path: (Path::new("four.json")).to_path_buf(),
+            bytes: four_taps(),
+        });
         let mut harness = window(app);
-        assert!(harness.state().song.as_ref().unwrap().read_only().is_some());
+        assert!(harness.state().song().unwrap().read_only().is_some());
 
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         harness.run();
-        assert_eq!(
-            harness.state().song.as_ref().unwrap().selection().count(),
-            4
-        );
+        assert_eq!(harness.state().song().unwrap().selection().count(), 4);
 
         // egui-winit turns Ctrl+C into a Copy event before the window handles it.
         harness.event(egui::Event::Copy);
         harness.run();
-        assert_eq!(harness.state().clipboard.clip.len(), 4);
+        assert_eq!(harness.state().session.clipboard().clip.len(), 4);
     }
 
     #[test]
@@ -107,36 +29,16 @@ mod tests {
         let mut harness = editable_demo();
         harness.get_by_label("Add layer").click();
         harness.run();
-        assert_eq!(harness.state().song.as_ref().unwrap().layers().len(), 2);
+        assert_eq!(harness.state().song().unwrap().layers().len(), 2);
         harness.key_press_modifiers(
             egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
             egui::Key::N,
         );
         harness.run();
-        assert_eq!(harness.state().song.as_ref().unwrap().layers().len(), 3);
+        assert_eq!(harness.state().song().unwrap().layers().len(), 3);
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
         harness.run();
-        assert_eq!(harness.state().song.as_ref().unwrap().layers().len(), 2);
-    }
-    #[test]
-    fn copying_a_layer_to_another_chart_is_one_undo_step() {
-        let mut app = Window::new(PLUGINS);
-        app.open_demo();
-        app.apply(Action::AddLayer);
-        let before = app.song.as_ref().unwrap().document().to_json().unwrap();
-        app.apply(Action::CopyLayerToChart {
-            layer: LayerIndex::new(1),
-            chart: ChartIndex::new(1),
-        });
-        assert_ne!(
-            app.song.as_ref().unwrap().document().to_json().unwrap(),
-            before
-        );
-        app.apply(Action::Undo);
-        assert_eq!(
-            app.song.as_ref().unwrap().document().to_json().unwrap(),
-            before
-        );
+        assert_eq!(harness.state().song().unwrap().layers().len(), 2);
     }
     #[test]
     fn copied_notes_paste_at_the_cursor_from_the_clipboard_or_from_memory() {
@@ -145,7 +47,7 @@ mod tests {
         harness.event(egui::Event::Copy);
         harness.run();
         let clipped = Clipped {
-            charter_notes: harness.state().clipboard.clip.clone(),
+            charter_notes: harness.state().session.clipboard().clip.clone(),
         };
         assert_eq!(clipped.charter_notes.len(), 4);
         let text = serde_json::to_string(&clipped).unwrap();
@@ -212,12 +114,12 @@ mod tests {
         harness.run();
         harness.key_press(egui::Key::PageDown);
         harness.run();
-        let before = harness.state().song.as_ref().unwrap().cursor();
+        let before = harness.state().song().unwrap().cursor();
         let paste = Action::Here(Tick::new(7680), Box::new(Action::Paste(None)));
         harness.state_mut().apply(paste);
         harness.run();
         assert_eq!(lanes_at(&harness, 7680), [0]);
-        assert_eq!(harness.state().song.as_ref().unwrap().cursor(), before);
+        assert_eq!(harness.state().song().unwrap().cursor(), before);
     }
     #[test]
     fn the_menu_pastes_the_clipboard_where_it_was_opened_or_else_the_last_copy() {
@@ -228,7 +130,8 @@ mod tests {
         let clipped = Clipped {
             charter_notes: harness
                 .state()
-                .clipboard
+                .session
+                .clipboard()
                 .clip
                 .iter()
                 .take(1)
@@ -257,7 +160,7 @@ mod tests {
         let mut harness = editable_demo();
         harness.key_press(egui::Key::F1);
         harness.run();
-        let shown = |view: &Harness<'_, Window>| {
+        let shown = |view: &Harness<'_, Editor>| {
             view.query_all_by_label("Keyboard shortcuts")
                 .next()
                 .is_some()
@@ -279,29 +182,14 @@ mod tests {
         assert!(harness.query_by_label("Speed 99%").is_some());
     }
     #[test]
-    fn saving_a_song_into_another_folder_plans_its_audio_copy() {
-        let mut harness = four_taps_at("/songs/four.json");
-        let path = PathBuf::from("/elsewhere/four.json");
-        assert_eq!(
-            harness.state().audio_copy_for(&path),
-            Some((
-                PathBuf::from("/songs/a.ogg"),
-                PathBuf::from("/elsewhere/a.ogg"),
-            ))
-        );
-        harness.state_mut().saved(Saved::To(path));
-        harness.run();
-        assert_eq!(harness.state_mut().take_requests(), []);
-    }
-    #[test]
     fn saving_elsewhere_keeps_the_audios_relative_subdirectory() {
         let mut document: serde_json::Value = serde_json::from_slice(&four_taps()).unwrap();
         document["metadata"]["audio"] = serde_json::json!("assets/track.ogg");
-        let mut app = Window::new(PLUGINS);
-        app.open(
-            Path::new("/songs/four.json"),
-            &serde_json::to_vec(&document).unwrap(),
-        );
+        let mut app = Editor::new(PLUGINS);
+        app.answer(Answer::Opened {
+            path: (Path::new("/songs/four.json")).to_path_buf(),
+            bytes: serde_json::to_vec(&document).unwrap(),
+        });
         let mut harness = window(app);
 
         harness.key_press_modifiers(
@@ -322,7 +210,7 @@ mod tests {
                 PathBuf::from("/elsewhere/assets/track.ogg"),
             ))
         );
-        harness.state_mut().saved(Saved::To(path));
+        harness.state_mut().answer(Answer::Saved(Saved::To(path)));
         harness.run();
         assert_eq!(harness.state_mut().take_requests(), []);
     }
@@ -347,11 +235,11 @@ mod tests {
         assert_eq!(harness.state().audio_file(), original);
         harness
             .state_mut()
-            .saved(Saved::Failed("the copy failed".to_owned()));
+            .answer(Answer::Saved(Saved::Failed("the copy failed".to_owned())));
         harness.run();
         assert_eq!(harness.state().audio_file(), original);
-        assert!(harness.state().song.as_ref().unwrap().is_modified());
-        assert_eq!(harness.state().path, None);
+        assert!(harness.state().song().unwrap().is_modified());
+        assert_eq!(harness.state().path().map(Path::to_path_buf), None);
         assert_eq!(harness.state_mut().take_requests(), []);
     }
     #[test]
@@ -364,23 +252,14 @@ mod tests {
         let path = PathBuf::from("/songs/mine.json");
         assert!(harness.state().audio_copy_for(&path).is_some());
 
-        harness.state_mut().saved(Saved::To(path));
+        harness.state_mut().answer(Answer::Saved(Saved::To(path)));
         harness.run();
         assert_eq!(harness.state_mut().take_requests(), []);
         assert_eq!(
             harness.state().audio_file(),
             Some(PathBuf::from("/songs/track.ogg"))
         );
-        assert!(!harness.state().song.as_ref().unwrap().is_modified());
-    }
-    #[test]
-    fn saving_a_song_in_its_own_folder_copies_nothing() {
-        let mut harness = four_taps_at("/songs/four.json");
-        let path = PathBuf::from("/songs/renamed.json");
-        assert_eq!(harness.state().audio_copy_for(&path), None);
-        harness.state_mut().saved(Saved::To(path));
-        harness.run();
-        assert_eq!(harness.state_mut().take_requests(), []);
+        assert!(!harness.state().song().unwrap().is_modified());
     }
     #[test]
     fn the_shortcuts_filter_to_what_is_typed() {
@@ -396,7 +275,7 @@ mod tests {
     }
     #[test]
     fn shortcuts_work_with_no_song_open() {
-        let mut harness = window(Window::new(GAMES));
+        let mut harness = window(Editor::new(GAMES));
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::O);
         harness.run();
         assert_eq!(request(&mut harness), Request::Open);
@@ -416,14 +295,16 @@ mod tests {
                 PathBuf::from("/songs/track.ogg"),
             ))
         );
-        harness.state_mut().saved(Saved::To(path.clone()));
+        harness
+            .state_mut()
+            .answer(Answer::Saved(Saved::To(path.clone())));
         harness.run();
         assert_eq!(harness.state_mut().take_requests(), []);
         assert_eq!(harness.state().audio_copy_for(&path), None);
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
         harness.run();
         assert!(matches!(request(&mut harness), Request::Write { .. }));
-        harness.state_mut().saved(Saved::To(path));
+        harness.state_mut().answer(Answer::Saved(Saved::To(path)));
         harness.run();
         assert_eq!(harness.state_mut().take_requests(), []);
     }
@@ -433,13 +314,13 @@ mod tests {
         drop_file(&mut harness, "/songs/track.ogg");
         let path = PathBuf::from("/songs/mine.json");
         assert_eq!(harness.state().audio_copy_for(&path), None);
-        harness.state_mut().saved(Saved::To(path));
+        harness.state_mut().answer(Answer::Saved(Saved::To(path)));
         harness.run();
         assert_eq!(harness.state_mut().take_requests(), []);
     }
     #[test]
     fn editing_actions_without_a_song_neither_create_one_nor_request_a_save() {
-        let mut app = Window::new(PLUGINS);
+        let mut app = Editor::new(PLUGINS);
         for action in [
             Action::Place {
                 tick: Tick::new(0),
@@ -450,7 +331,7 @@ mod tests {
             Action::Redo,
             Action::Copy,
             Action::Paste(None),
-            Action::FindTiming(crate::Tracker::BeatThis),
+            Action::FindTiming(Tracker::BeatThis),
             Action::TogglePlay,
             Action::Save,
             Action::SaveAs,
@@ -458,7 +339,7 @@ mod tests {
             app.apply(action);
         }
         let mut harness = window(app);
-        assert!(harness.state().song.is_none());
+        assert!(harness.state().session.opened().is_none());
         assert_eq!(harness.state().title(), "charter");
         assert_eq!(harness.state_mut().take_requests(), []);
         assert_eq!(
@@ -475,7 +356,8 @@ mod tests {
         let clipped = Clipped {
             charter_notes: harness
                 .state()
-                .clipboard
+                .session
+                .clipboard()
                 .clip
                 .iter()
                 .take(1)
@@ -493,23 +375,6 @@ mod tests {
         }
         assert_eq!(note_count(&harness), 5);
         assert_eq!(lanes_at(&harness, 3840), [0]);
-        assert_eq!(harness.state().clipboard.pasting, None);
-    }
-
-    proptest! {
-        #![proptest_config(crate::proptest_config())]
-
-        #[test]
-        fn arbitrary_external_clipboard_text_never_panics(bytes in proptest::collection::vec(any::<u8>(), 0..4096)) {
-            let text = String::from_utf8_lossy(&bytes);
-            let mut app = Window::new(PLUGINS);
-            app.open(Path::new("four.json"), &four_taps());
-            app.paste(Some(&text));
-            prop_assert!(
-                app.song
-                    .as_ref()
-                    .is_some_and(|song| song.document().to_json().is_ok())
-            );
-        }
+        assert_eq!(harness.state().open.as_ref().unwrap().pasting, None);
     }
 }

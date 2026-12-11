@@ -40,7 +40,7 @@ struct Point {
 }
 
 /// Every timing point of `timing`, in order.
-fn points(timing: Valid<'_, charter_core::Timing>) -> Vec<Point> {
+fn points(timing: Valid<'_, Timing>) -> Vec<Point> {
     let mut points: Vec<Point> = timing
         .anchors
         .iter()
@@ -94,7 +94,7 @@ fn points(timing: Valid<'_, charter_core::Timing>) -> Vec<Point> {
 }
 
 /// The tempo in effect on `tick`: the latest BPM change at or before it, or the first.
-fn tempo_at(timing: Valid<'_, charter_core::Timing>, tick: Tick) -> Option<Bpm> {
+fn tempo_at(timing: Valid<'_, Timing>, tick: Tick) -> Option<Bpm> {
     timing.bpm_at(tick)
 }
 

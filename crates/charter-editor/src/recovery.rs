@@ -7,7 +7,10 @@ use charter_core::{Document, Error, RulesetPlugin};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use charter_editor::Song;
+use crate::Song;
+
+/// The name an autosave a run could not read is set aside under, beside the kept changes.
+pub const UNREADABLE_AUTOSAVE: &str = "recovery-unreadable.json";
 
 /// The autosave's serialised song and the files it needs to restore it.
 #[derive(Serialize, Deserialize)]
@@ -30,15 +33,15 @@ struct Autosave {
 
 /// What an autosave keeps.
 #[derive(Debug)]
-pub(crate) struct Kept {
+pub struct Kept {
     /// The file the song belongs to.
-    pub(crate) path: Option<PathBuf>,
+    pub path: Option<PathBuf>,
     /// The audio file dropped on the song.
-    pub(crate) audio: Option<PathBuf>,
+    pub audio: Option<PathBuf>,
     /// The restored chart and its editing state.
-    pub(crate) song: Song,
+    pub song: Song,
     /// The song's artwork, as the file it names is to hold it once saved.
-    pub(crate) artwork: Option<Vec<u8>>,
+    pub artwork: Option<Vec<u8>>,
 }
 
 /// The autosave file for `document`, which belongs to the file at `path` and plays the audio
@@ -47,7 +50,7 @@ pub(crate) struct Kept {
 /// # Errors
 ///
 /// Returns [`Error::Json`] if serialization fails, which the document's types rule out.
-pub(crate) fn write(
+pub fn write(
     path: Option<&Path>,
     audio: Option<&Path>,
     document: &Document,
@@ -68,7 +71,7 @@ pub(crate) fn write(
 /// # Errors
 ///
 /// Returns whatever keeps the bytes from being an autosave of a valid document.
-pub(crate) fn read(bytes: &[u8], plugins: &[&'static dyn RulesetPlugin]) -> Result<Kept, Error> {
+pub fn read(bytes: &[u8], plugins: &[&'static dyn RulesetPlugin]) -> Result<Kept, Error> {
     let autosave: Autosave = serde_json::from_slice(bytes)?;
     // The song goes through the reader every song goes through, limits and checks included.
     let song = Song::open(&serde_json::to_vec(&autosave.song)?, plugins)?;
@@ -82,7 +85,7 @@ pub(crate) fn read(bytes: &[u8], plugins: &[&'static dyn RulesetPlugin]) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use charter_editor::demo;
+    use crate::demo;
     use proptest::prelude::*;
 
     use super::*;
@@ -101,10 +104,7 @@ mod tests {
         assert_eq!(kept.path.as_deref(), Some(Path::new("songs/demo.json")));
         assert_eq!(kept.audio.as_deref(), Some(Path::new("/music/demo.ogg")));
         assert_eq!(kept.song.layers()[0].name, "Layer 0");
-        assert_eq!(
-            kept.song.document(),
-            charter_editor::Song::new(song, &[]).document()
-        );
+        assert_eq!(kept.song.document(), Song::new(song, &[]).document());
     }
 
     #[test]
@@ -143,7 +143,7 @@ mod tests {
     fn an_autosave_with_fields_it_does_not_know_is_refused() {
         let song = demo::song();
         let bytes = write(None, None, song.document(), None).unwrap();
-        let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let mut value: Value = serde_json::from_slice(&bytes).unwrap();
         value["later"] = serde_json::json!(true);
         read(&serde_json::to_vec(&value).unwrap(), &[]).unwrap_err();
     }

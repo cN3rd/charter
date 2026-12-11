@@ -63,15 +63,20 @@ pub(crate) use string_newtype;
 
 string_newtype!(
     /// A plugin's namespace: `[a-z][a-z0-9_]*`.
-    Namespace, "a namespace matching [a-z][a-z0-9_]*", |v| is_namespace(&v)
+    Namespace,
+    "a namespace matching [a-z][a-z0-9_]*",
+    |v| is_namespace(&v)
 );
 string_newtype!(
     /// The part of a key after its namespace: any non-empty text, dots included.
-    Name, "a non-empty name", |v| !v.is_empty()
+    Name,
+    "a non-empty name",
+    |v| !v.is_empty()
 );
 string_newtype!(
     /// A chart-local layer name, between 1 and 64 characters without surrounding whitespace or controls.
-    LayerName, "a layer name of 1 to 64 characters without surrounding whitespace or controls",
+    LayerName,
+    "a layer name of 1 to 64 characters without surrounding whitespace or controls",
     |v| !v.is_empty()
         && v.chars().count() <= 64
         && v.trim() == v

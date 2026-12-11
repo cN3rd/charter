@@ -4,7 +4,7 @@ use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
-use charter_ui::{Answer, FfmpegPlatform, Window};
+use charter_session::{Answer, FfmpegHelp, FfmpegJob, FfmpegOffer, Session, Ticket};
 use sha2::{Digest, Sha256};
 use ureq::ResponseExt;
 
@@ -20,7 +20,7 @@ pub(crate) struct Ffmpeg {
     /// Charter's data folder, or none when the host has no place for a release.
     folder: Option<PathBuf>,
     /// Download worker, while one is running.
-    download: Option<Receiver<Progress>>,
+    download: Option<(Ticket, Receiver<Progress>)>,
 }
 
 /// A download worker's progress or outcome.
@@ -33,6 +33,16 @@ enum Progress {
 }
 
 impl Ffmpeg {
+    /// Identity of the installation whose receiver is still active.
+    pub(crate) fn ticket(&self) -> Option<Ticket> {
+        self.download.as_ref().map(|(ticket, _)| *ticket)
+    }
+
+    /// Stop receiving a superseded installation.
+    pub(crate) fn cancel(&mut self) {
+        self.download = None;
+    }
+
     /// A host keeping optional release builds in `folder`.
     pub(crate) fn new(folder: Option<PathBuf>) -> Self {
         Self {
@@ -41,83 +51,112 @@ impl Ffmpeg {
         }
     }
 
-    /// Check on first draw and after a setting changes, reporting the result to the window.
+    /// Check on first draw and after a setting changes, reporting the result to the host.
     pub(crate) fn refresh(
         &mut self,
-        window: &mut Window,
+        session: &Session,
+        answers: &mut Vec<Answer>,
         find: impl FnOnce(&str) -> Option<PathBuf>,
     ) -> bool {
-        let configured = &window.settings().ffmpeg_path;
+        let configured = &session.settings().ffmpeg_path;
         if self.checked.as_ref() == Some(configured) {
             return false;
         }
         self.binary = find(configured);
         self.checked = Some(configured.clone());
-        window.answer(Answer::FfmpegFound {
+        if self.binary.is_some() {
+            self.cancel();
+        }
+        answers.push(Answer::FfmpegFound {
             binary: self.binary.clone(),
         });
         true
     }
 
     /// Install the release for `platform` on a worker after the user agreed.
-    pub(crate) fn start(&mut self, window: &mut Window, platform: FfmpegPlatform) {
+    pub(crate) fn start(&mut self, ticket: Ticket, platform: Platform, answers: &mut Vec<Answer>) {
         if self.download.is_some() || self.binary.is_some() {
             return;
         }
         let Some(source) = source_for(platform, std::env::consts::ARCH) else {
-            window.answer(Answer::FfmpegFailed {
-                why: "no ffmpeg download is available for this system".to_owned(),
+            answers.push(Answer::Ffmpeg {
+                ticket,
+                result: FfmpegJob::Failed {
+                    why: "no ffmpeg download is available for this system".to_owned(),
+                },
             });
             return;
         };
         let Some(folder) = self.folder.clone() else {
-            window.answer(Answer::FfmpegFailed {
-                why: "charter has no data folder to keep ffmpeg in".to_owned(),
+            answers.push(Answer::Ffmpeg {
+                ticket,
+                result: FfmpegJob::Failed {
+                    why: "charter has no data folder to keep ffmpeg in".to_owned(),
+                },
             });
             return;
         };
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
+            if send.send(Progress::Downloaded(0.0)).is_err() {
+                return;
+            }
             let result = fetch_and_install(&folder, source, &send);
             drop(send.send(Progress::Finished(result)));
         });
-        self.download = Some(receive);
-        window.answer(Answer::FfmpegProgress(0.0));
+        self.download = Some((ticket, receive));
+        answers.push(Answer::Ffmpeg {
+            ticket,
+            result: FfmpegJob::Progress(0.0),
+        });
     }
 
     /// Relay worker progress and results; true while the worker is still active.
-    pub(crate) fn update(&mut self, window: &mut Window) -> bool {
-        let Some(work) = &self.download else {
+    pub(crate) fn update(&mut self, answers: &mut Vec<Answer>) -> bool {
+        let Some((requested, work)) = &self.download else {
             return false;
         };
+        let ticket = *requested;
         loop {
             match work.try_recv() {
                 Ok(Progress::Downloaded(share)) => {
                     if self.binary.is_none() {
-                        window.answer(Answer::FfmpegProgress(share));
+                        answers.push(Answer::Ffmpeg {
+                            ticket,
+                            result: FfmpegJob::Progress(share),
+                        });
                     }
                 }
                 Ok(Progress::Finished(Ok(path))) => {
                     self.download = None;
                     if let Some(binary) = &self.binary {
-                        window.answer(Answer::FfmpegFound {
+                        answers.push(Answer::FfmpegFound {
                             binary: Some(binary.clone()),
                         });
                     } else {
-                        window.answer(Answer::FfmpegInstalled { path });
+                        answers.push(Answer::Ffmpeg {
+                            ticket,
+                            result: FfmpegJob::Installed { path },
+                        });
                     }
                     return false;
                 }
                 Ok(Progress::Finished(Err(why))) => {
                     self.download = None;
-                    window.answer(Answer::FfmpegFailed { why });
+                    answers.push(Answer::Ffmpeg {
+                        ticket,
+                        result: FfmpegJob::Failed { why },
+                    });
                     return false;
                 }
                 Err(TryRecvError::Empty) => return true,
                 Err(TryRecvError::Disconnected) => {
                     self.download = None;
-                    window.answer(Answer::FfmpegFailed {
-                        why: "the download stopped".to_owned(),
+                    answers.push(Answer::Ffmpeg {
+                        ticket,
+                        result: FfmpegJob::Failed {
+                            why: "the download stopped".to_owned(),
+                        },
                     });
                     return false;
                 }
@@ -189,34 +228,68 @@ fn package_manager(available: impl Fn(&str) -> bool) -> Option<&'static str> {
 }
 
 /// Only Linux offers an install command for a package manager on the PATH.
-fn install_command(platform: FfmpegPlatform, available: impl Fn(&str) -> bool) -> Option<String> {
-    (platform == FfmpegPlatform::Linux)
+fn install_command(platform: Platform, available: impl Fn(&str) -> bool) -> Option<String> {
+    (platform == Platform::Linux)
         .then(|| package_manager(available))
         .flatten()
         .map(str::to_owned)
 }
 
-/// Tell the window its host platform and, on Linux, an available install command.
-pub(crate) fn native_help() -> (FfmpegPlatform, Option<String>) {
+/// The help this system's window shows for getting `FFmpeg`.
+pub(crate) fn native_help() -> FfmpegHelp {
     let platform = native_platform();
     let path = std::env::var_os("PATH").unwrap_or_default();
     let folders: Vec<_> = std::env::split_paths(&path).collect();
     let command = install_command(platform, |tool| {
         folders.iter().any(|folder| folder.join(tool).is_file())
     });
-    (platform, command)
+    help(platform, command)
+}
+
+/// What to tell the user on `platform`, and what charter can do there.
+fn help(platform: Platform, command: Option<String>) -> FfmpegHelp {
+    const ELSEWHERE: &str = "If ffmpeg is elsewhere, set its path in Settings > Sounds.";
+    let download = |from: &str| FfmpegHelp {
+        text: format!(
+            "Download ffmpeg from {from} into charter's data folder? Nothing about your songs is \
+             sent. {ELSEWHERE}"
+        ),
+        offer: FfmpegOffer::Download,
+    };
+    match platform {
+        Platform::Windows => download("gyan.dev (about 115 MB)"),
+        Platform::MacOs => download("ffmpeg.martin-riedl.de"),
+        Platform::Linux => FfmpegHelp {
+            text: format!("Install ffmpeg with your system's package manager. {ELSEWHERE}"),
+            offer: command.map_or(FfmpegOffer::Nothing, FfmpegOffer::Command),
+        },
+        Platform::Other => FfmpegHelp::default(),
+    }
+}
+
+/// The systems charter knows how to help get `FFmpeg` on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Platform {
+    /// A release build downloads into charter's data folder.
+    Windows,
+    /// A release build downloads into charter's data folder.
+    MacOs,
+    /// The distribution's package manager installs it.
+    Linux,
+    /// The user installs it and chooses the binary.
+    Other,
 }
 
 /// Platform this binary was built for.
-pub(crate) const fn native_platform() -> FfmpegPlatform {
+pub(crate) const fn native_platform() -> Platform {
     if cfg!(target_os = "windows") {
-        FfmpegPlatform::Windows
+        Platform::Windows
     } else if cfg!(target_os = "macos") {
-        FfmpegPlatform::MacOs
+        Platform::MacOs
     } else if cfg!(target_os = "linux") {
-        FfmpegPlatform::Linux
+        Platform::Linux
     } else {
-        FfmpegPlatform::Other
+        Platform::Other
     }
 }
 
@@ -274,12 +347,12 @@ impl Source {
 }
 
 /// Release for this host, if a download is supported.
-fn source_for(platform: FfmpegPlatform, arch: &str) -> Option<Source> {
+fn source_for(platform: Platform, arch: &str) -> Option<Source> {
     match (platform, arch) {
-        (FfmpegPlatform::Windows, _) => Some(Source::Windows),
-        (FfmpegPlatform::MacOs, "aarch64") => Some(Source::MacArm64),
-        (FfmpegPlatform::MacOs, "x86_64") => Some(Source::MacAmd64),
-        (FfmpegPlatform::MacOs | FfmpegPlatform::Linux | FfmpegPlatform::Other, _) => None,
+        (Platform::Windows, _) => Some(Source::Windows),
+        (Platform::MacOs, "aarch64") => Some(Source::MacArm64),
+        (Platform::MacOs, "x86_64") => Some(Source::MacAmd64),
+        (Platform::MacOs | Platform::Linux | Platform::Other, _) => None,
     }
 }
 
@@ -301,7 +374,7 @@ fn copy_verified(
     expected_sha256: &str,
     length: Option<u64>,
     max_bytes: u64,
-    mut progress: impl FnMut(f32),
+    mut progress: impl FnMut(f32) -> bool,
 ) -> Result<(), String> {
     let mut buffer = vec![0_u8; 1 << 16];
     let mut hash = Sha256::new();
@@ -326,7 +399,9 @@ fn copy_verified(
             && read.saturating_mul(100).div_euclid(length) > told
         {
             told = read.saturating_mul(100).div_euclid(length);
-            progress(download_share(read, length));
+            if !progress(download_share(read, length)) {
+                return Err("ffmpeg download cancelled".into());
+            }
         }
     }
     if length.is_some_and(|length| length > 0 && read != length) {
@@ -381,7 +456,7 @@ fn extract_binary(
     if entry.size() > 512 * 1024 * 1024 {
         return Err("the ffmpeg binary in the ZIP is too large".into());
     }
-    let copied = std::io::copy(&mut entry, output)
+    let copied = io::copy(&mut entry, output)
         .map_err(|why| format!("could not extract ffmpeg from the ZIP: {why}"))?;
     if copied != entry.size() {
         return Err("the ffmpeg binary in the ZIP is incomplete".into());
@@ -450,7 +525,7 @@ fn fetch_and_install(
             &checksum,
             length,
             MAX_ARCHIVE_BYTES,
-            |share| drop(progress.send(Progress::Downloaded(share))),
+            |share| progress.send(Progress::Downloaded(share)).is_ok(),
         )?;
         file.sync_all()
             .map_err(|why| format!("{}: {why}", archive.display()))?;
@@ -567,23 +642,31 @@ mod tests {
 
     #[test]
     fn the_host_checks_again_after_the_binary_setting_changes() {
-        let mut window = charter_ui::Window::new(&[]);
+        let mut session = Session::default();
+        let mut answers = Vec::new();
         let mut ffmpeg = Ffmpeg::default();
-        assert!(ffmpeg.refresh(&mut window, |configured| {
+        assert!(ffmpeg.refresh(&session, &mut answers, |configured| {
             assert!(configured.is_empty());
             Some(PathBuf::from("/usr/bin/ffmpeg"))
         }));
         assert_eq!(ffmpeg.binary, Some(PathBuf::from("/usr/bin/ffmpeg")));
-        assert!(!ffmpeg.refresh(&mut window, |_| panic!("already checked")));
+        assert!(
+            matches!(answers.pop(), Some(Answer::FfmpegFound { binary: Some(path) }) if path == Path::new("/usr/bin/ffmpeg"))
+        );
+        assert!(!ffmpeg.refresh(&session, &mut answers, |_| panic!("already checked")));
+        assert!(answers.is_empty());
 
-        window.answer(Answer::UsedFfmpegPath {
+        session.answer(Answer::UsedFfmpegPath {
             path: Path::new("/tools/ffmpeg").to_path_buf(),
         });
-        assert!(ffmpeg.refresh(&mut window, |configured| {
+        assert!(ffmpeg.refresh(&session, &mut answers, |configured| {
             assert_eq!(configured, "/tools/ffmpeg");
             Some(PathBuf::from("/tools/ffmpeg"))
         }));
         assert_eq!(ffmpeg.binary, Some(PathBuf::from("/tools/ffmpeg")));
+        assert!(
+            matches!(answers.pop(), Some(Answer::FfmpegFound { binary: Some(path) }) if path == Path::new("/tools/ffmpeg"))
+        );
     }
 
     #[test]
@@ -612,22 +695,37 @@ mod tests {
 
     #[test]
     fn linux_package_commands_are_not_offered_on_other_platforms() {
-        for platform in [
-            charter_ui::FfmpegPlatform::Windows,
-            charter_ui::FfmpegPlatform::MacOs,
-            charter_ui::FfmpegPlatform::Other,
-        ] {
+        for platform in [Platform::Windows, Platform::MacOs, Platform::Other] {
             assert_eq!(install_command(platform, |_| true), None, "{platform:?}");
         }
         assert_eq!(
-            install_command(charter_ui::FfmpegPlatform::Linux, |tool| tool == "apt"),
+            install_command(Platform::Linux, |tool| tool == "apt"),
             Some("sudo apt install ffmpeg".to_owned())
         );
     }
 
     #[test]
+    fn help_names_the_download_source_or_the_package_command() {
+        for (platform, from) in [
+            (Platform::Windows, "gyan.dev"),
+            (Platform::MacOs, "ffmpeg.martin-riedl.de"),
+        ] {
+            let shown = help(platform, None);
+            assert!(shown.text.contains(from), "{platform:?}");
+            assert_eq!(shown.offer, FfmpegOffer::Download, "{platform:?}");
+        }
+        let command = "sudo apt install ffmpeg".to_owned();
+        assert_eq!(
+            help(Platform::Linux, Some(command.clone())).offer,
+            FfmpegOffer::Command(command)
+        );
+        assert_eq!(help(Platform::Linux, None).offer, FfmpegOffer::Nothing);
+        assert_eq!(help(Platform::Other, None), FfmpegHelp::default());
+    }
+
+    #[test]
     fn release_sources_use_the_hosts_platform_and_macs_architecture() {
-        let windows = source_for(FfmpegPlatform::Windows, "x86_64").unwrap();
+        let windows = source_for(Platform::Windows, "x86_64").unwrap();
         assert_eq!(
             windows.url(),
             "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
@@ -652,21 +750,21 @@ mod tests {
                 "https://ffmpeg.martin-riedl.de/download/macos/amd64/1789931890_9.0.2/ffmpeg.zip.sha256",
             ),
         ] {
-            let mac = source_for(FfmpegPlatform::MacOs, arch).unwrap();
+            let mac = source_for(Platform::MacOs, arch).unwrap();
             assert_eq!(mac.url(), url);
             let final_url = checksum.strip_suffix(".sha256").unwrap();
             assert_eq!(mac.checksum_url(final_url).unwrap(), checksum);
             assert_eq!(mac.binary_name(), "ffmpeg");
         }
-        let mac = source_for(FfmpegPlatform::MacOs, "aarch64").unwrap();
+        let mac = source_for(Platform::MacOs, "aarch64").unwrap();
         assert!(
             mac.checksum_url("https://ffmpeg.martin-riedl.de/download/other.zip")
                 .unwrap_err()
                 .contains("unexpected")
         );
-        assert!(source_for(FfmpegPlatform::Linux, "x86_64").is_none());
-        assert!(source_for(FfmpegPlatform::Other, "x86_64").is_none());
-        assert!(source_for(FfmpegPlatform::MacOs, "armv7").is_none());
+        assert!(source_for(Platform::Linux, "x86_64").is_none());
+        assert!(source_for(Platform::Other, "x86_64").is_none());
+        assert!(source_for(Platform::MacOs, "armv7").is_none());
     }
 
     #[test]
@@ -702,11 +800,32 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             Some(3),
             512 * 1024 * 1024,
-            |share| progress.push(share),
+            |share| {
+                progress.push(share);
+                true
+            },
         )
         .unwrap();
         assert_eq!(output, b"abc");
         assert_eq!(progress, [1.0]);
+    }
+
+    #[test]
+    fn a_disconnected_download_stops_before_reading_the_rest_of_the_archive() {
+        let body = vec![b'a'; 128 * 1024];
+        let mut reader = Cursor::new(body.as_slice());
+        let mut output = Vec::new();
+        let error = copy_verified(
+            &mut reader,
+            &mut output,
+            "",
+            Some(u64::try_from(body.len()).unwrap()),
+            u64::try_from(body.len()).unwrap(),
+            |_| false,
+        )
+        .unwrap_err();
+        assert!(error.contains("cancelled"), "{error}");
+        assert!(reader.position() < u64::try_from(body.len()).unwrap());
     }
 
     #[test]
@@ -719,7 +838,7 @@ mod tests {
             expected,
             Some(3),
             512 * 1024 * 1024,
-            |_| {},
+            |_| true,
         )
         .unwrap_err();
         assert!(mismatch.contains("checksum"), "{mismatch}");
@@ -730,7 +849,7 @@ mod tests {
             expected,
             Some(4),
             512 * 1024 * 1024,
-            |_| {},
+            |_| true,
         )
         .unwrap_err();
         assert!(incomplete.contains("incomplete"), "{incomplete}");
@@ -740,11 +859,11 @@ mod tests {
     fn an_oversized_ffmpeg_archive_is_refused_while_streaming() {
         let error = copy_verified(
             &mut Cursor::new(b"abc"),
-            &mut std::io::sink(),
+            &mut io::sink(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             Some(3),
             2,
-            |_| {},
+            |_| true,
         )
         .unwrap_err();
         assert!(error.contains("too large"), "{error}");
@@ -808,33 +927,75 @@ mod tests {
     fn a_download_worker_reports_failure_and_stops_without_network_access() {
         let (send, receive) = std::sync::mpsc::channel();
         let mut ffmpeg = Ffmpeg {
-            download: Some(receive),
+            download: Some((crate::test_support::ticket(), receive)),
             ..Ffmpeg::default()
         };
-        let mut window = Window::new(&[]);
-        window.answer(Answer::FfmpegFound { binary: None });
+        let mut session = Session::default();
+        session.update(charter_session::Action::InstallFfmpeg);
+        let mut answers = Vec::new();
         send.send(Progress::Downloaded(0.4)).unwrap();
-        assert!(ffmpeg.update(&mut window));
+        assert!(ffmpeg.update(&mut answers));
         send.send(Progress::Finished(Err("checksum mismatch".into())))
             .unwrap();
-        assert!(!ffmpeg.update(&mut window));
+        assert!(!ffmpeg.update(&mut answers));
         assert!(ffmpeg.download.is_none());
-        assert!(window.message().unwrap().contains("checksum mismatch"));
+        for answer in answers {
+            session.answer(answer);
+        }
+
+        assert!(session.failure().unwrap().contains("checksum mismatch"));
+    }
+
+    #[test]
+    fn superseded_ffmpeg_download_drops_its_receiver() {
+        let (send, receive) = std::sync::mpsc::channel();
+        let mut ffmpeg = Ffmpeg {
+            download: Some((crate::test_support::ticket(), receive)),
+            ..Ffmpeg::default()
+        };
+        ffmpeg.cancel();
+        assert!(send.send(Progress::Downloaded(0.5)).is_err());
+        assert!(ffmpeg.download.is_none());
+    }
+
+    #[test]
+    fn worker_answers_preserve_progress_before_failure() {
+        let (send, receive) = std::sync::mpsc::channel();
+        let mut ffmpeg = Ffmpeg {
+            download: Some((crate::test_support::ticket(), receive)),
+            ..Ffmpeg::default()
+        };
+        let mut answers = Vec::new();
+        send.send(Progress::Downloaded(0.4)).unwrap();
+        assert!(ffmpeg.update(&mut answers));
+        assert!(
+            matches!(answers.as_slice(), [Answer::Ffmpeg { result: FfmpegJob::Progress(share), .. }] if (*share - 0.4).abs() < f32::EPSILON)
+        );
+        send.send(Progress::Finished(Err("checksum mismatch".into())))
+            .unwrap();
+        assert!(!ffmpeg.update(&mut answers));
+        assert!(
+            matches!(answers.last(), Some(Answer::Ffmpeg { result: FfmpegJob::Failed { why }, .. }) if why == "checksum mismatch")
+        );
     }
 
     #[test]
     fn a_download_worker_keeps_the_installed_binary_as_the_setting() {
         let (send, receive) = std::sync::mpsc::channel();
         let mut ffmpeg = Ffmpeg {
-            download: Some(receive),
+            download: Some((crate::test_support::ticket(), receive)),
             ..Ffmpeg::default()
         };
-        let mut window = Window::new(&[]);
-        window.answer(Answer::FfmpegFound { binary: None });
+        let mut session = Session::default();
+        session.update(charter_session::Action::InstallFfmpeg);
+        let mut answers = Vec::new();
         send.send(Progress::Finished(Ok("/data/ffmpeg/ffmpeg.exe".into())))
             .unwrap();
-        assert!(!ffmpeg.update(&mut window));
-        assert_eq!(window.settings().ffmpeg_path, "/data/ffmpeg/ffmpeg.exe");
+        assert!(!ffmpeg.update(&mut answers));
+        for answer in answers {
+            session.answer(answer);
+        }
+        assert_eq!(session.settings().ffmpeg_path, "/data/ffmpeg/ffmpeg.exe");
         assert!(ffmpeg.download.is_none());
     }
 
@@ -843,30 +1004,39 @@ mod tests {
         let (send, receive) = std::sync::mpsc::channel();
         let mut ffmpeg = Ffmpeg {
             binary: Some("/tools/ffmpeg".into()),
-            download: Some(receive),
+            download: Some((crate::test_support::ticket(), receive)),
             ..Ffmpeg::default()
         };
-        let mut window = Window::new(&[]);
-        window.answer(Answer::UsedFfmpegPath {
+        let mut session = Session::default();
+        let mut answers = Vec::new();
+        session.answer(Answer::UsedFfmpegPath {
             path: Path::new("/tools/ffmpeg").to_path_buf(),
-        });
-        window.answer(Answer::FfmpegFound {
-            binary: Some("/tools/ffmpeg".into()),
         });
         send.send(Progress::Finished(Ok("/data/ffmpeg/ffmpeg".into())))
             .unwrap();
-        assert!(!ffmpeg.update(&mut window));
-        assert_eq!(window.settings().ffmpeg_path, "/tools/ffmpeg");
+        assert!(!ffmpeg.update(&mut answers));
+        for answer in answers {
+            session.answer(answer);
+        }
+        assert_eq!(session.settings().ffmpeg_path, "/tools/ffmpeg");
         assert!(ffmpeg.download.is_none());
     }
 
     #[test]
     fn download_does_not_start_without_a_data_folder() {
         let mut ffmpeg = Ffmpeg::default();
-        let mut window = Window::new(&[]);
-        window.answer(Answer::FfmpegFound { binary: None });
-        ffmpeg.start(&mut window, FfmpegPlatform::Windows);
-        assert!(window.message().unwrap().contains("no data folder"));
+        let mut session = Session::default();
+        let mut answers = Vec::new();
+        session.update(charter_session::Action::InstallFfmpeg);
+        ffmpeg.start(
+            session.ffmpeg_ticket().unwrap(),
+            Platform::Windows,
+            &mut answers,
+        );
+        for answer in answers {
+            session.answer(answer);
+        }
+        assert!(session.failure().unwrap().contains("no data folder"));
         assert!(ffmpeg.download.is_none());
     }
 }

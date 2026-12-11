@@ -4,6 +4,7 @@
 mod click;
 mod onsets;
 mod peaks;
+pub mod playback;
 mod resample;
 mod spectrum;
 mod tags;

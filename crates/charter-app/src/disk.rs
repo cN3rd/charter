@@ -565,7 +565,7 @@ mod tests {
     /// A solid red picture encoded without using the filesystem.
     fn picture_bytes(width: u32, height: u32, format: image::ImageFormat) -> Vec<u8> {
         let image = image::RgbImage::from_pixel(width, height, image::Rgb([255, 0, 0]));
-        let mut bytes = std::io::Cursor::new(Vec::new());
+        let mut bytes = io::Cursor::new(Vec::new());
         image.write_to(&mut bytes, format).unwrap();
         bytes.into_inner()
     }
@@ -917,25 +917,19 @@ mod tests {
 
     #[test]
     fn aac_in_mp4_is_copied_without_ffmpeg() {
-        assert_eq!(
-            m4a_conversion(Some(charter_audio::AudioCodec::Aac), true),
-            None
-        );
+        assert_eq!(m4a_conversion(Some(AudioCodec::Aac), true), None);
     }
 
     #[test]
     fn raw_aac_and_mp3_are_remuxed_even_if_they_are_named_m4a() {
-        for codec in [
-            charter_audio::AudioCodec::Aac,
-            charter_audio::AudioCodec::Mp3,
-        ] {
+        for codec in [AudioCodec::Aac, AudioCodec::Mp3] {
             assert_eq!(
                 m4a_conversion(Some(codec), false),
                 Some(M4aConversion::Remux)
             );
         }
         assert_eq!(
-            m4a_conversion(Some(charter_audio::AudioCodec::Mp3), true),
+            m4a_conversion(Some(AudioCodec::Mp3), true),
             Some(M4aConversion::Remux)
         );
     }
@@ -943,7 +937,7 @@ mod tests {
     #[test]
     fn other_or_unrecognised_audio_is_encoded() {
         assert_eq!(
-            m4a_conversion(Some(charter_audio::AudioCodec::Other), false),
+            m4a_conversion(Some(AudioCodec::Other), false),
             Some(M4aConversion::Encode)
         );
         assert_eq!(m4a_conversion(None, false), Some(M4aConversion::Encode));

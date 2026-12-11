@@ -11,11 +11,11 @@ use egui::{RichText, Ui};
 use crate::style;
 
 /// The audio a new song names until the user drops a file on it.
-pub(crate) const NO_AUDIO: &str = "no-audio-yet";
-/// What a new song is called, and by whom, until the user or its audio's tags say.
-pub(crate) const UNTITLED: &str = "Untitled";
+pub(crate) use charter_editor::NO_AUDIO;
 /// Default artist until the user or audio tags supply one.
-pub(crate) const UNKNOWN_ARTIST: &str = "Unknown artist";
+pub(crate) use charter_session::UNKNOWN_ARTIST;
+/// What a new song is called, and by whom, until the user or its audio's tags say.
+pub(crate) use charter_session::UNTITLED;
 
 /// Whether a new song gets a chart of one standard level, and what it is called.
 #[derive(Debug, Clone, PartialEq, Eq)]

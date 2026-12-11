@@ -72,9 +72,9 @@ string_newtype!(
     /// chart's directory, since links can change after parsing.
     ResourcePath,
     "a relative path of plain /-separated components",
-    |v| v.split('/').all(|c| {
-        !c.is_empty() && c != "." && c != ".." && !c.contains(['\\', ':', '\0'])
-    })
+    |v| v
+        .split('/')
+        .all(|c| { !c.is_empty() && c != "." && c != ".." && !c.contains(['\\', ':', '\0']) })
 );
 
 #[cfg(test)]

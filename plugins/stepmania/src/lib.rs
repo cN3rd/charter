@@ -1135,7 +1135,7 @@ mod tests {
         let song = read(&value).unwrap();
         assert_eq!(
             song.charts()[0].notes[0].keysound,
-            Some(charter_core::SampleId::new("clap").unwrap())
+            Some(SampleId::new("clap").unwrap())
         );
         let mut out = expected(objects);
         out["samples"] = value["samples"].clone();
@@ -1494,8 +1494,8 @@ mod tests {
         assert!(matches!(read(&label), Err(Error::UnknownKey { .. })));
     }
 
-    fn new_song(layout: usize, charts: &[&str]) -> charter_core::NewSong {
-        charter_core::NewSong {
+    fn new_song(layout: usize, charts: &[&str]) -> NewSong {
+        NewSong {
             metadata: Metadata {
                 title: "t".to_owned(),
                 artist: "a".to_owned(),

@@ -445,18 +445,12 @@ pub(crate) fn nudge_notches(events: &[egui::Event]) -> Option<(i32, bool)> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(
-        unused_imports,
-        reason = "shared imports keep moved tests close to their original form"
-    )]
-
     use charter_audio::Onset;
-    use charter_core::{Bpm, Tick, ValidDocument};
-    use charter_editor::{Pin, Song};
-    use egui::{Key, Modifiers, Pos2, vec2};
-    use egui_kittest::Harness;
+    use charter_core::{Bpm, Tick};
+    use charter_editor::Song;
+    use egui::{Key, Modifiers, vec2};
+
     use egui_kittest::kittest::Queryable;
-    use serde_json::json;
 
     use super::*;
     use crate::test_support::*;
@@ -477,7 +471,7 @@ mod tests {
         assert_eq!(harness.state().commands, []);
         harness.key_press(Key::Escape);
         harness.run();
-        assert_eq!(harness.state().window.gesture, pointer::Gesture::Idle);
+        assert_eq!(harness.state().window.gesture, Gesture::Idle);
         assert_eq!(harness.state().window.selection, [Tick::new(960)]);
         harness.key_press(Key::Escape);
         harness.run();
@@ -532,9 +526,7 @@ mod tests {
         harness.step();
         assert_eq!(
             harness.state().commands,
-            [Command::Audition(
-                charter_core::ResolvedTime::from_seconds(0.0).unwrap()
-            )]
+            [Command::Audition(ResolvedTime::from_seconds(0.0).unwrap())]
         );
     }
 
@@ -552,17 +544,17 @@ mod tests {
             [
                 Command::Edit(Edit::Nudge {
                     ticks: vec![Tick::new(960)],
-                    by: charter_core::TimeShift::from_seconds(0.001).unwrap(),
+                    by: TimeShift::from_seconds(0.001).unwrap(),
                     merge: false
                 }),
                 Command::Edit(Edit::Nudge {
                     ticks: vec![Tick::new(960)],
-                    by: charter_core::TimeShift::from_seconds(0.001).unwrap(),
+                    by: TimeShift::from_seconds(0.001).unwrap(),
                     merge: false
                 }),
                 Command::Edit(Edit::Nudge {
                     ticks: vec![Tick::new(0), Tick::new(960)],
-                    by: charter_core::TimeShift::from_seconds(0.001).unwrap(),
+                    by: TimeShift::from_seconds(0.001).unwrap(),
                     merge: false
                 })
             ]

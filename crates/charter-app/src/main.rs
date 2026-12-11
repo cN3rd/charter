@@ -13,18 +13,22 @@ mod ffmpeg;
 mod finder;
 mod host;
 mod player;
+mod recovery;
 mod report;
 mod stretch;
 
+#[cfg(test)]
+mod test_support;
+
 use charter_core::RulesetPlugin;
-use charter_ui::{Picture, Settings, Window};
+use charter_session::{Picture, Settings};
+use charter_ui::Window;
 
 use crate::ffmpeg::Ffmpeg;
-use crate::host::Host;
+use crate::host::{Host, Service};
+use crate::recovery::Recovery;
 #[cfg(test)]
-use crate::{finder::Finder, player::Player};
-#[cfg(test)]
-use charter_ui::{Answer, Request, Saved};
+use charter_session::{Answer, Request, Saved};
 
 /// The ruleset plugins built into charter.
 const PLUGINS: &[&dyn RulesetPlugin] = &[
@@ -115,32 +119,31 @@ fn main() -> eframe::Result {
             let settings = creation
                 .storage
                 .map_or_else(Settings::default, kept_settings);
-            let (platform, command) = ffmpeg::native_help();
-            let window = Window::new(PLUGINS)
-                .with_settings(settings)
-                .with_ffmpeg_help(platform, command);
-            let window = match eframe::storage_dir(APP) {
-                Some(folder) => window.with_data_folder(folder),
-                None => window,
-            };
+            let mut session = charter_session::Session::new(PLUGINS).with_settings(settings);
+            let window = Window::new().with_ffmpeg_help(ffmpeg::native_help());
+            let data_folder = eframe::storage_dir(APP);
             let window = window.with_fallback_fonts(cjk_fonts());
-            let window = if on_wayland() {
-                window.without_file_drops()
-            } else {
-                window
-            };
-            let mut host = Host {
-                window,
-                recovery: eframe::storage_dir(APP).map(|folder| folder.join("recovery.json")),
-                player: player::Player::default(),
-                finder: finder::Finder::new(eframe::storage_dir(APP)),
-                ffmpeg: Ffmpeg::new(eframe::storage_dir(APP)),
-                disk: disk::Real,
-            };
-            if let Some(path) = song_argument(std::env::args_os()) {
-                host.read(&path);
+            session = session.with_data_folder(data_folder.clone());
+            if on_wayland() {
+                session = session.without_file_drops();
             }
-            host.recover();
+            let mut host = Host {
+                session,
+                window,
+                service: Service {
+                    recovery: Recovery::new(data_folder),
+                    player: player::Player::default(),
+                    finder: finder::Finder::new(eframe::storage_dir(APP)),
+                    ffmpeg: Ffmpeg::new(eframe::storage_dir(APP)),
+                    disk: disk::Real,
+                },
+            };
+            let mut answers = Vec::new();
+            if let Some(path) = song_argument(std::env::args_os()) {
+                host.service.read(&path, &mut answers);
+            }
+            host.service.recover(PLUGINS, &mut answers);
+            host.dispatch_answers(answers);
             Ok(Box::new(host))
         }),
     )
@@ -238,8 +241,13 @@ fn picture(bytes: Vec<u8>) -> Option<Picture> {
         .to_rgba8();
     let size =
         [preview.width(), preview.height()].map(|side| usize::try_from(side).unwrap_or(usize::MAX));
-    let image = eframe::egui::ColorImage::from_rgba_unmultiplied(size, preview.as_raw());
-    Some((bytes, image))
+    Some((
+        bytes,
+        charter_session::Preview {
+            size,
+            rgba: preview.into_raw(),
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -260,20 +268,7 @@ mod tests {
         "timing": { "offset_seconds": 0.0, "events": [ { "tick": 0, "kind": { "bpm": 120.0 } } ] },
         "charts": [ { "name": "Easy", "lanes": 4 } ] }"#;
 
-    fn host(disk: Memory) -> Host<Memory> {
-        Host {
-            window: Window::new(&[]),
-            recovery: Some(PathBuf::from("/data/recovery.json")),
-            player: Player::default(),
-            finder: Finder::default(),
-            ffmpeg: Ffmpeg::default(),
-            disk,
-        }
-    }
-
-    fn files(host: &Host<Memory>, path: &str) -> bool {
-        host.disk.exists(Path::new(path))
-    }
+    use crate::test_support::{files, host};
 
     #[test]
     fn a_song_named_on_the_command_line_opens_by_its_absolute_path() {
@@ -300,11 +295,7 @@ mod tests {
             to: PathBuf::from("/s/b.ogg"),
         });
         assert_eq!(host.disk.read(Path::new("/s/b.ogg")).unwrap(), b"mine");
-        assert!(
-            host.window
-                .message()
-                .is_some_and(|message| message.contains("already holds different audio"))
-        );
+        assert!(host.answers.iter().any(|answer| matches!(answer, Answer::AudioNotCopied { why } if why.contains("already holds different audio"))));
     }
 
     #[test]
@@ -314,45 +305,35 @@ mod tests {
             from: PathBuf::from("/m/gone.ogg"),
             to: PathBuf::from("/s/gone.ogg"),
         });
-        assert!(
-            host.window
-                .message()
-                .unwrap()
-                .contains("gone.ogg is not there")
-        );
+        assert!(host.answers.iter().any(|answer| matches!(answer, Answer::AudioNotCopied { why } if why.contains("gone.ogg is not there"))));
     }
 
     #[test]
     fn saving_as_a_name_makes_a_project_folder_holding_the_song_and_its_audio() {
         let mut host = host(Memory::with(&[("/m/a.ogg", b"audio")]));
-        host.window.answer(Answer::Opened {
-            path: Path::new("/m/t.json").to_path_buf(),
-            bytes: SONG.to_vec(),
-        });
+        host.open("/m/t.json", SONG);
         host.save_as(Path::new("/s/My Song.json"), b"{}");
         assert!(files(&host, "/s/My Song/My Song.json"));
         assert!(!files(&host, "/s/My Song.json"));
-        assert_eq!(host.window.title(), "My Song.json - charter");
-        for request in host.window.take_requests() {
-            host.answer(request);
-        }
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::Saved(Saved::To(path))] if path == Path::new("/s/My Song/My Song.json"))
+        );
         assert!(files(&host, "/s/My Song/a.ogg"));
     }
 
     #[test]
     fn saving_a_song_handles_its_audio_copy_before_returning_to_the_ui() {
         let mut host = host(Memory::with(&[("/m/a.ogg", b"audio")]));
-        host.window.answer(Answer::Opened {
-            path: Path::new("/m/t.json").to_path_buf(),
-            bytes: SONG.to_vec(),
-        });
+        host.open("/m/t.json", SONG);
         host.handle_requests(vec![Request::Write {
             path: PathBuf::from("/s/Song/Song.json"),
             bytes: SONG.to_vec(),
         }]);
         assert!(files(&host, "/s/Song/Song.json"));
         assert!(files(&host, "/s/Song/a.ogg"));
-        assert!(host.window.take_requests().is_empty());
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::Saved(Saved::To(path))] if path == Path::new("/s/Song/Song.json"))
+        );
     }
 
     #[test]
@@ -360,6 +341,9 @@ mod tests {
         let mut host = host(Memory::default());
         host.save_as(Path::new("/s/Song"), b"{}");
         assert!(files(&host, "/s/Song/Song.json"));
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::Saved(Saved::To(path))] if path == Path::new("/s/Song/Song.json"))
+        );
     }
 
     #[test]
@@ -371,6 +355,9 @@ mod tests {
             b"new"
         );
         assert!(!files(&host, "/s/Song/Song/Song.json"));
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::Saved(Saved::To(path))] if path == Path::new("/s/Song/Song.json"))
+        );
     }
 
     #[test]
@@ -382,10 +369,7 @@ mod tests {
             b"theirs"
         );
         assert!(
-            host.window
-                .message()
-                .unwrap()
-                .contains("already holds a song")
+            matches!(host.answers.as_slice(), [Answer::Saved(Saved::Failed(why))] if why.contains("already holds a song"))
         );
     }
 
@@ -395,19 +379,15 @@ mod tests {
             ("/m/a.ogg", b"mine"),
             ("/s/Song/a.ogg", b"theirs"),
         ]));
-        host.window.answer(Answer::Opened {
-            path: Path::new("/m/t.json").to_path_buf(),
-            bytes: SONG.to_vec(),
-        });
+        host.open("/m/t.json", SONG);
         host.save_as(Path::new("/s/Song.json"), SONG);
-        let requests = host.window.take_requests();
-        host.handle_requests(requests);
         assert!(!files(&host, "/s/Song/Song.json"));
-        assert_eq!(host.window.title(), "t.json - charter");
+        assert_eq!(
+            host.session.opened().unwrap().editing.path.as_deref(),
+            Some(Path::new("/m/t.json"))
+        );
         assert!(
-            host.window
-                .message()
-                .is_some_and(|message| message.contains("different audio"))
+            matches!(host.answers.as_slice(), [Answer::Saved(Saved::Failed(why))] if why.contains("different audio"))
         );
     }
 
@@ -417,20 +397,13 @@ mod tests {
             partial_copy_fail: true,
             ..Memory::with(&[("/m/a.ogg", b"the whole recording")])
         });
-        host.window.answer(Answer::Opened {
-            path: Path::new("/m/t.json").to_path_buf(),
-            bytes: SONG.to_vec(),
-        });
+        host.open("/m/t.json", SONG);
         host.save_as(Path::new("/s/Song.json"), SONG);
-        let requests = host.window.take_requests();
-        host.handle_requests(requests);
         assert!(!files(&host, "/s/Song/Song.json"));
         assert!(!files(&host, "/s/Song/a.ogg"));
         assert!(!files(&host, "/s/Song/a.ogg.partial"));
         assert!(
-            host.window
-                .message()
-                .is_some_and(|message| message.contains("the disk is full"))
+            matches!(host.answers.as_slice(), [Answer::Saved(Saved::Failed(why))] if why.contains("the disk is full"))
         );
     }
 
@@ -441,9 +414,14 @@ mod tests {
             b"[TimingPoints]\n0,500,4,1,0,100,1,0",
         )]));
         host.read_timing(Path::new("/m/map.osu"));
-        assert_eq!(host.window.message(), None);
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::TimingFileRead { text }] if text == "[TimingPoints]\n0,500,4,1,0,100,1,0")
+        );
+        host.answers.clear();
         host.read_timing(Path::new("/m/gone.osu"));
-        assert!(host.window.message().unwrap().contains("gone.osu"));
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::TimingFileFailed { why }] if why.contains("gone.osu"))
+        );
     }
 
     #[test]
@@ -456,81 +434,9 @@ mod tests {
             path: PathBuf::from("/s/song.json"),
             bytes: b"{}".to_vec(),
         });
-        assert!(host.window.message().unwrap().contains("the disk is full"));
-    }
-
-    #[test]
-    fn the_autosave_is_kept_in_the_data_folder_and_dropped_on_request() {
-        let mut host = host(Memory::default());
-        host.answer(Request::Autosave {
-            bytes: b"kept".to_vec(),
-        });
-        assert!(files(&host, "/data/recovery.json"));
-        host.answer(Request::DropAutosave);
-        assert!(!files(&host, "/data/recovery.json"));
-        host.answer(Request::DropAutosave);
-        assert_eq!(host.window.message(), None);
-    }
-
-    #[test]
-    fn an_autosave_that_cannot_be_kept_says_why() {
-        let mut host = host(Memory {
-            unwritable: vec![PathBuf::from("/data/recovery.json.partial")],
-            ..Memory::default()
-        });
-        host.answer(Request::Autosave {
-            bytes: b"kept".to_vec(),
-        });
         assert!(
-            host.window
-                .message()
-                .unwrap()
-                .starts_with("Autosave failed")
+            matches!(host.answers.as_slice(), [Answer::Saved(Saved::Failed(why))] if why.contains("the disk is full"))
         );
-    }
-
-    #[test]
-    fn a_recovery_file_left_behind_is_offered_and_a_damaged_one_is_set_aside() {
-        let mut host = host(Memory::with(&[("/data/recovery.json", b"{ damaged")]));
-        host.recover();
-        assert!(
-            host.window
-                .message()
-                .unwrap()
-                .contains("could not be restored")
-        );
-        let requests = host.window.take_requests();
-        host.handle_requests(requests);
-        assert!(!files(&host, "/data/recovery.json"));
-        assert_eq!(
-            host.disk
-                .read(Path::new("/data/recovery-unreadable.json"))
-                .unwrap(),
-            b"{ damaged"
-        );
-    }
-
-    #[test]
-    fn an_unreadable_recovery_file_reports_the_path_and_error() {
-        let mut host = host(Memory {
-            unreadable: vec![PathBuf::from("/data/recovery.json")],
-            ..Memory::with(&[("/data/recovery.json", b"kept")])
-        });
-        host.recover();
-        assert!(host.window.message().is_some_and(|message| {
-            message.contains("recovery.json") && message.contains("access denied")
-        }));
-    }
-
-    #[test]
-    fn no_recovery_location_or_file_does_not_offer_a_missing_autosave() {
-        let mut host = host(Memory::default());
-        host.recover();
-        assert_eq!(host.window.message(), None);
-        host.recovery = None;
-        host.recover();
-        assert_eq!(host.window.message(), None);
-        assert_eq!(host.window.title(), "charter");
     }
 
     /// A PNG of `width` by `height` red pixels.
@@ -556,20 +462,20 @@ mod tests {
 
     /// An empty StepMania song naming `artwork` beside it.
     fn sm_song_with(artwork: Option<&str>) -> Vec<u8> {
-        let metadata = charter_core::Metadata {
+        let metadata = Metadata {
             title: "t".to_owned(),
             artist: "a".to_owned(),
-            audio: charter_core::ResourcePath::new("a.ogg").unwrap(),
+            audio: ResourcePath::new("a.ogg").unwrap(),
             preview: None,
-            artwork: artwork.map(|name| charter_core::ResourcePath::new(name).unwrap()),
+            artwork: artwork.map(|name| ResourcePath::new(name).unwrap()),
             genre: None,
-            ext: charter_core::Extensions::new(),
+            ext: Extensions::new(),
         };
         charter_stepmania::Plugin
-            .new_song(&charter_core::NewSong {
+            .new_song(&NewSong {
                 metadata,
                 layout: 0,
-                charts: vec![charter_core::NewChart::named("Easy")],
+                charts: vec![NewChart::named("Easy")],
             })
             .unwrap()
             .to_json()
@@ -579,17 +485,11 @@ mod tests {
     #[test]
     fn saving_writes_chosen_artwork_beside_the_song() {
         let mut host = host(Memory::with(&[("/m/a.ogg", b"audio")]));
-        host.window = Window::new(PLUGINS);
+        host.session = charter_session::Session::new(PLUGINS);
         let song = sm_song();
-        host.window.answer(Answer::Opened {
-            path: Path::new("/m/t.json").to_path_buf(),
-            bytes: song,
-        });
-        host.window.answer(Answer::UsedArtwork {
-            file: Path::new("/p/art.png").to_path_buf(),
-            picture: picture(png(2, 2)),
-        });
-        assert_eq!(host.window.message(), None);
+        host.open("/m/t.json", &song);
+        host.use_artwork("art.png", png(2, 2));
+        assert_eq!(host.session.failure(), None);
         host.handle_requests(vec![Request::Write {
             path: PathBuf::from("/s/Song/Song.json"),
             bytes: SONG.to_vec(),
@@ -604,15 +504,20 @@ mod tests {
     #[test]
     fn a_picture_chosen_as_artwork_is_taken_by_its_own_name() {
         let mut host = host(Memory::with(&[("/p/art.png", &png(2, 2))]));
-        host.window = Window::new(PLUGINS);
-        host.window.answer(Answer::Opened {
-            path: Path::new("/s/Song/Song.json").to_path_buf(),
+        host.session = charter_session::Session::new(PLUGINS);
+        host.session.answer(Answer::Opened {
+            path: PathBuf::from("/s/Song/Song.json"),
             bytes: sm_song(),
         });
         host.choose_artwork(Path::new("/p/art.png"));
-        assert_eq!(host.window.message(), None);
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::UsedArtwork { file, picture: Some((bytes, preview)) }] if file == Path::new("/p/art.png") && bytes == &png(2, 2) && preview.size == [512, 512])
+        );
+        for answer in std::mem::take(&mut host.answers) {
+            host.session.answer(answer);
+        }
         assert_eq!(
-            host.window
+            host.session
                 .artwork_write_for(Path::new("/s/Song/Song.json")),
             Some((PathBuf::from("/s/Song/art.png"), png(2, 2)))
         );
@@ -621,69 +526,46 @@ mod tests {
     #[test]
     fn an_audio_file_chosen_as_artwork_is_read_for_its_cover() {
         let mut host = host(Memory::with(&[("/m/track.flac", b"not tagged")]));
-        host.window = Window::new(PLUGINS);
-        host.window.answer(Answer::Opened {
-            path: Path::new("/s/Song/Song.json").to_path_buf(),
-            bytes: sm_song(),
-        });
+        host.session = charter_session::Session::new(PLUGINS);
+        host.open("/s/Song/Song.json", &sm_song());
         host.choose_artwork(Path::new("/m/track.flac"));
         assert!(
-            host.window
-                .message()
-                .is_some_and(|message| message.contains("has no cover in its tags")),
-            "{:?}",
-            host.window.message()
+            matches!(host.answers.as_slice(), [Answer::ArtworkRipped { file, cover: None }] if file == Path::new("/m/track.flac"))
         );
     }
 
     #[test]
     fn m4a_audio_chosen_as_artwork_is_read_for_its_cover() {
         let mut host = host(Memory::with(&[("/m/track.m4a", b"not tagged")]));
-        host.window = Window::new(PLUGINS);
-        host.window.answer(Answer::Opened {
-            path: Path::new("/s/Song/Song.json").to_path_buf(),
-            bytes: sm_song(),
-        });
+        host.session = charter_session::Session::new(PLUGINS);
+        host.open("/s/Song/Song.json", &sm_song());
         host.choose_artwork(Path::new("/m/track.m4a"));
         assert!(
-            host.window
-                .message()
-                .is_some_and(|message| message.contains("has no cover in its tags")),
-            "{:?}",
-            host.window.message()
+            matches!(host.answers.as_slice(), [Answer::ArtworkRipped { file, cover: None }] if file == Path::new("/m/track.m4a"))
         );
     }
 
     #[test]
     fn saving_writes_the_cover_new_audio_holds_into_the_song_folder() {
         let mut host = host(Memory::with(&[("/m/track.flac", b"audio")]));
-        host.window = Window::new(PLUGINS);
+        host.session = charter_session::Session::new(PLUGINS);
         let song = sm_song();
-        host.window.answer(Answer::Opened {
-            path: Path::new("/s/Song/Song.json").to_path_buf(),
-            bytes: song.clone(),
-        });
-        let audio = Path::new("/m/track.flac");
-        host.window.answer(Answer::UsedAudio {
-            file: audio.to_path_buf(),
-        });
-        host.window.take_requests();
-        let (bytes, _) = picture(png(2, 2)).unwrap();
-        host.window.answer(Answer::ArtworkEmbedded {
-            file: audio.to_path_buf(),
-            extension: "png".to_owned(),
-            picture: picture(bytes).unwrap(),
-        });
+        host.open("/s/Song/Song.json", &song);
+        host.use_audio(Path::new("/m/track.flac"));
+        host.use_artwork("cover.png", png(2, 2));
         host.handle_requests(vec![Request::Write {
             path: PathBuf::from("/s/Song/Song.json"),
             bytes: song,
         }]);
-        assert_eq!(host.window.message(), None);
+        assert_eq!(host.session.failure(), None);
         assert_eq!(
             host.disk.read(Path::new("/s/Song/cover.png")).unwrap(),
             png(2, 2)
         );
         assert!(files(&host, "/s/Song/track.flac"));
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::Saved(Saved::To(path))] if path == Path::new("/s/Song/Song.json"))
+        );
     }
 
     #[test]
@@ -692,22 +574,11 @@ mod tests {
             ("/m/track.flac", b"audio"),
             ("/s/Song/cover.png", b"theirs"),
         ]));
-        host.window = Window::new(PLUGINS);
+        host.session = charter_session::Session::new(PLUGINS);
         let song = sm_song();
-        host.window.answer(Answer::Opened {
-            path: Path::new("/s/Song/Song.json").to_path_buf(),
-            bytes: song.clone(),
-        });
-        let audio = Path::new("/m/track.flac");
-        host.window.answer(Answer::UsedAudio {
-            file: audio.to_path_buf(),
-        });
-        host.window.take_requests();
-        host.window.answer(Answer::ArtworkEmbedded {
-            file: audio.to_path_buf(),
-            extension: "png".to_owned(),
-            picture: picture(png(2, 2)).unwrap(),
-        });
+        host.open("/s/Song/Song.json", &song);
+        host.use_audio(Path::new("/m/track.flac"));
+        host.use_artwork("cover.png", png(2, 2));
         host.handle_requests(vec![Request::Write {
             path: PathBuf::from("/s/Song/Song.json"),
             bytes: song,
@@ -717,9 +588,7 @@ mod tests {
             b"theirs"
         );
         assert!(
-            host.window
-                .message()
-                .is_some_and(|message| message.contains("another picture named cover.png"))
+            matches!(host.answers.as_slice(), [Answer::Saved(Saved::Failed(why))] if why.contains("another picture named cover.png"))
         );
     }
 
@@ -805,33 +674,24 @@ mod tests {
             unwritable: vec![PathBuf::from("/s/Song/Song.json.partial")],
             ..Memory::with(&[("/s/Song/art.png", b"the old picture")])
         });
-        host.window = Window::new(PLUGINS);
+        host.session = charter_session::Session::new(PLUGINS);
         let song = sm_song_with(Some("art.png"));
-        host.window.answer(Answer::Opened {
-            path: Path::new("/s/Song/Song.json").to_path_buf(),
-            bytes: song.clone(),
-        });
-        host.window.answer(Answer::UsedArtwork {
-            file: Path::new("/p/art.png").to_path_buf(),
-            picture: picture(png(2, 2)),
-        });
-        host.window.take_requests();
+        host.open("/s/Song/Song.json", &song);
+        host.use_artwork("art.png", png(2, 2));
         host.write(PathBuf::from("/s/Song/Song.json"), &song);
         assert!(
-            host.window
-                .message()
-                .is_some_and(|message| message.contains("disk is full"))
+            matches!(host.answers.as_slice(), [Answer::Saved(Saved::Failed(why))] if why.contains("disk is full"))
         );
         assert_eq!(
             host.disk.read(Path::new("/s/Song/art.png")).unwrap(),
             b"the old picture"
         );
-        host.window.answer(Answer::UsedArtwork {
-            file: Path::new("/p/new.png").to_path_buf(),
-            picture: picture(png(2, 2)),
-        });
+        host.use_artwork("new.png", png(2, 2));
         host.write(PathBuf::from("/s/Song/Song.json"), &song);
         assert!(!files(&host, "/s/Song/new.png"));
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::Saved(Saved::Failed(first)), Answer::Saved(Saved::Failed(second))] if first.contains("disk is full") && second.contains("disk is full"))
+        );
     }
 
     #[test]
@@ -845,83 +705,39 @@ mod tests {
     }
 
     #[test]
-    fn snapshots_go_into_each_folder_and_keep_only_the_newest() {
-        let mut host = host(Memory::with(&[
-            ("/snaps/Song/Song 2026-01-01 00.00.00 UTC.json", b"oldest"),
-            ("/snaps/Song/Song 2026-01-02 00.00.00 UTC.json", b"older"),
-            (
-                "/snaps/Song/Other 2020-01-01 00.00.00 UTC.json",
-                b"another song",
-            ),
-            ("/snaps/Song/notes.txt", b"theirs"),
-        ]));
-        let folders = [
-            PathBuf::from("/snaps/Song"),
-            PathBuf::from("/s/Song/autosaves"),
-        ];
-        host.snapshot(
-            "Song",
-            b"now",
-            (&folders, NonZeroU32::new(2).unwrap()),
-            1_790_142_012,
-        );
-        let copy = "Song 2026-09-23 05.40.12 UTC.json";
-        assert_eq!(host.disk.read(&folders[0].join(copy)).unwrap(), b"now");
-        assert_eq!(host.disk.read(&folders[1].join(copy)).unwrap(), b"now");
-        assert!(!files(
-            &host,
-            "/snaps/Song/Song 2026-01-01 00.00.00 UTC.json"
-        ));
-        assert!(files(
-            &host,
-            "/snaps/Song/Song 2026-01-02 00.00.00 UTC.json"
-        ));
-        assert!(files(
-            &host,
-            "/snaps/Song/Other 2020-01-01 00.00.00 UTC.json"
-        ));
-        assert!(files(&host, "/snaps/Song/notes.txt"));
-        assert_eq!(host.window.message(), None);
-    }
-
-    #[test]
-    fn a_snapshot_that_cannot_be_written_says_where() {
-        let copy = "/snaps/Song/Song 1970-01-01 00.00.00 UTC.json.partial";
-        let mut host = host(Memory {
-            unwritable: vec![PathBuf::from(copy)],
-            ..Memory::default()
-        });
-        host.snapshot(
-            "Song",
-            b"now",
-            (
-                &[PathBuf::from("/snaps/Song")],
-                NonZeroU32::new(20).unwrap(),
-            ),
-            0,
-        );
-        assert!(
-            host.window
-                .message()
-                .is_some_and(|message| message.contains("/snaps/Song"))
-        );
-    }
-
-    #[test]
     fn a_recent_song_opens_through_the_host_and_one_gone_leaves_the_list() {
         let mut host = host(Memory::with(&[("/s/song.json", SONG)]));
         host.answer(Request::OpenPath {
             path: PathBuf::from("/s/song.json"),
         });
-        assert_eq!(host.window.title(), "song.json - charter");
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::Opened { path, bytes }] if path == Path::new("/s/song.json") && bytes == SONG)
+        );
+        for answer in std::mem::take(&mut host.answers) {
+            host.session.answer(answer);
+        }
         assert_eq!(
-            host.window.settings().recent,
+            host.session.opened().unwrap().editing.path.as_deref(),
+            Some(Path::new("/s/song.json"))
+        );
+        assert_eq!(
+            host.session.settings().recent,
             [PathBuf::from("/s/song.json")]
         );
         host.answer(Request::OpenPath {
             path: PathBuf::from("/s/gone.json"),
         });
-        assert!(host.window.message().unwrap().contains("did not open"));
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::Refused { path, not_found: true, .. }] if path == Path::new("/s/gone.json"))
+        );
+        for answer in std::mem::take(&mut host.answers) {
+            host.session.answer(answer);
+        }
+        assert!(host.session.failure().unwrap().contains("did not open"));
+        assert_eq!(
+            host.session.settings().recent,
+            [PathBuf::from("/s/song.json")]
+        );
     }
 
     #[test]
@@ -934,31 +750,60 @@ mod tests {
             unreadable: vec![retry.clone()],
             ..Memory::with(&[("/s/retry.json", SONG), ("/s/broken.json", b"{ broken")])
         });
-        host.window = Window::new(PLUGINS).with_settings(Settings {
+        host.session = charter_session::Session::new(PLUGINS).with_settings(Settings {
             recent: recent.clone(),
             ..Settings::default()
         });
-
         host.read(&retry);
-        assert!(host.window.message().unwrap().contains("access denied"));
-        assert_eq!(host.window.settings().recent, recent);
+        assert!(matches!(
+            host.answers.as_slice(),
+            [Answer::Refused {
+                not_found: false,
+                ..
+            }]
+        ));
+        for answer in std::mem::take(&mut host.answers) {
+            host.session.answer(answer);
+        }
+        assert!(host.session.failure().unwrap().contains("access denied"));
+        assert_eq!(host.session.settings().recent, recent);
         host.read(&broken);
-        assert!(host.window.message().unwrap().contains("did not open"));
-        assert_eq!(host.window.settings().recent, recent);
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::Opened { bytes, .. }] if bytes == b"{ broken")
+        );
+        for answer in std::mem::take(&mut host.answers) {
+            host.session.answer(answer);
+        }
+        assert!(host.session.failure().unwrap().contains("did not open"));
+        assert_eq!(host.session.settings().recent, recent);
         host.read(&gone);
-        assert!(host.window.message().unwrap().contains("did not open"));
-        assert_eq!(host.window.settings().recent, [retry, broken]);
+        assert!(matches!(
+            host.answers.as_slice(),
+            [Answer::Refused {
+                not_found: true,
+                ..
+            }]
+        ));
+        for answer in std::mem::take(&mut host.answers) {
+            host.session.answer(answer);
+        }
+        assert!(host.session.failure().unwrap().contains("did not open"));
+        assert_eq!(host.session.settings().recent, [retry, broken]);
     }
 
     #[test]
     fn tags_of_audio_that_cannot_be_read_leave_the_song_alone() {
         let mut host = host(Memory::with(&[("/s/song.json", SONG)]));
-        host.read(Path::new("/s/song.json"));
+        host.open("/s/song.json", SONG);
         host.answer(Request::ReadTags {
             file: PathBuf::from("/s/gone.ogg"),
         });
-        assert_eq!(host.window.message(), None);
-        assert_eq!(host.window.title(), "song.json - charter");
+        assert_eq!(host.session.failure(), None);
+        assert!(host.answers.is_empty());
+        assert_eq!(
+            host.session.opened().unwrap().editing.path.as_deref(),
+            Some(Path::new("/s/song.json"))
+        );
     }
 
     #[test]
@@ -1027,35 +872,39 @@ mod tests {
             Some(cover.clone())
         );
         let mut host = host(Memory::with(&[("/m/track.flac", &audio)]));
-        host.window = Window::new(PLUGINS);
-        host.window.answer(Answer::Opened {
-            path: Path::new("/s/Song/Song.json").to_path_buf(),
-            bytes: sm_song(),
-        });
-        host.window.answer(Answer::UsedAudio {
-            file: Path::new("/m/track.flac").to_path_buf(),
-        });
-        host.window.take_requests();
+        host.session = charter_session::Session::new(PLUGINS);
+        host.open("/s/Song/Song.json", &sm_song());
 
         host.answer(Request::ReadTags {
             file: PathBuf::from("/m/track.flac"),
         });
 
-        assert_eq!(
-            host.window
-                .artwork_write_for(Path::new("/s/Song/Song.json")),
-            Some((PathBuf::from("/s/Song/cover.png"), cover))
-        );
-        assert_eq!(host.window.message(), None);
+        assert!(host.answers.iter().any(|answer| matches!(answer, Answer::TagsRead { file, title, .. } if file == Path::new("/m/track.flac") && title.as_deref() == Some("Track"))));
+        assert!(host.answers.iter().any(|answer| matches!(answer, Answer::ArtworkEmbedded { file, extension, picture: (bytes, preview) } if file == Path::new("/m/track.flac") && extension == "png" && bytes == &cover && preview.size[0] < preview.size[1] && preview.size[1] == 512)));
     }
 
     #[test]
     fn a_song_read_from_the_disk_opens_and_one_missing_says_why() {
         let mut host = host(Memory::with(&[("/s/song.json", SONG)]));
         host.read(Path::new("/s/song.json"));
-        assert_eq!(host.window.title(), "song.json - charter");
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::Opened { path, bytes }] if path == Path::new("/s/song.json") && bytes == SONG)
+        );
+        for answer in std::mem::take(&mut host.answers) {
+            host.session.answer(answer);
+        }
+        assert_eq!(
+            host.session.opened().unwrap().editing.path.as_deref(),
+            Some(Path::new("/s/song.json"))
+        );
         host.read(Path::new("/s/other.json"));
-        assert!(host.window.message().unwrap().contains("did not open"));
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::Refused { path, not_found: true, .. }] if path == Path::new("/s/other.json"))
+        );
+        for answer in std::mem::take(&mut host.answers) {
+            host.session.answer(answer);
+        }
+        assert!(host.session.failure().unwrap().contains("did not open"));
     }
 
     #[test]
@@ -1064,10 +913,21 @@ mod tests {
             unreadable: vec![PathBuf::from("/s/other.json")],
             ..Memory::with(&[("/s/song.json", SONG), ("/s/other.json", SONG)])
         });
-        host.read(Path::new("/s/song.json"));
+        host.open("/s/song.json", SONG);
         host.read(Path::new("/s/other.json"));
-        assert_eq!(host.window.title(), "song.json - charter");
-        assert!(host.window.message().unwrap().contains("access denied"));
+        assert_eq!(
+            host.session.opened().unwrap().editing.path.as_deref(),
+            Some(Path::new("/s/song.json"))
+        );
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::Refused { path, why, not_found: false }] if path == Path::new("/s/other.json") && why.contains("access denied"))
+        );
+        host.session.answer(host.answers.pop().unwrap());
+        assert_eq!(
+            host.session.opened().unwrap().editing.path.as_deref(),
+            Some(Path::new("/s/song.json"))
+        );
+        assert!(host.session.failure().unwrap().contains("access denied"));
     }
 
     #[test]
@@ -1076,10 +936,7 @@ mod tests {
         host.save_as(Path::new("/s/.json"), b"mine");
         assert!(!files(&host, "/s/.json"));
         assert!(
-            host.window
-                .message()
-                .unwrap()
-                .contains("cannot name a song")
+            matches!(host.answers.as_slice(), [Answer::Saved(Saved::Failed(why))] if why.contains("cannot name a song"))
         );
     }
 
@@ -1092,10 +949,7 @@ mod tests {
         host.save_as(Path::new("/s/Song.json"), b"new");
         assert!(!files(&host, "/s/Song/Song.json"));
         assert!(
-            host.window
-                .message()
-                .unwrap()
-                .contains("folder cannot be created")
+            matches!(host.answers.as_slice(), [Answer::Saved(Saved::Failed(why))] if why.contains("folder cannot be created"))
         );
     }
 
@@ -1111,7 +965,9 @@ mod tests {
             b"old"
         );
         assert!(!files(&host, "/s/Song/Song.json.partial"));
-        assert!(host.window.message().unwrap().contains("move failed"));
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::Saved(Saved::Failed(why))] if why.contains("move failed"))
+        );
     }
 
     #[test]
@@ -1120,19 +976,15 @@ mod tests {
             unreadable: vec![PathBuf::from("/s/Song/art.png")],
             ..Memory::with(&[("/s/Song/art.png", b"their picture")])
         });
-        host.window = Window::new(PLUGINS);
-        host.window.answer(Answer::Opened {
-            path: Path::new("/s/Song/Song.json").to_path_buf(),
-            bytes: sm_song(),
-        });
-        host.window.answer(Answer::UsedArtwork {
-            file: Path::new("/p/art.png").to_path_buf(),
-            picture: picture(png(2, 2)),
-        });
+        host.session = charter_session::Session::new(PLUGINS);
+        host.open("/s/Song/Song.json", &sm_song());
+        host.use_artwork("art.png", png(2, 2));
         host.write(PathBuf::from("/s/Song/Song.json"), &sm_song());
         assert!(!files(&host, "/s/Song/Song.json"));
         assert!(!files(&host, "/s/Song/art.png.partial"));
-        assert!(host.window.message().unwrap().contains("access denied"));
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::Saved(Saved::Failed(why))] if why.contains("access denied"))
+        );
     }
 
     #[test]
@@ -1145,23 +997,19 @@ mod tests {
                 ("/s/Song/art.png", b"old picture"),
             ])
         });
-        host.window = Window::new(PLUGINS);
+        host.session = charter_session::Session::new(PLUGINS);
         let song = sm_song_with(Some("art.png"));
-        host.window.answer(Answer::Opened {
-            path: Path::new("/s/Song/Song.json").to_path_buf(),
-            bytes: song.clone(),
-        });
-        host.window.answer(Answer::UsedArtwork {
-            file: Path::new("/p/art.png").to_path_buf(),
-            picture: picture(png(2, 2)),
-        });
+        host.open("/s/Song/Song.json", &song);
+        host.use_artwork("art.png", png(2, 2));
         host.write(PathBuf::from("/s/Song/Song.json"), &song);
         assert_eq!(
             host.disk.read(Path::new("/s/Song/Song.json")).unwrap(),
             b"old song"
         );
         assert!(files(&host, "/s/Song/art.png"));
-        assert!(host.window.message().unwrap().contains("access denied"));
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::Saved(Saved::Failed(why))] if why.contains("access denied"))
+        );
     }
 
     #[test]
@@ -1170,19 +1018,15 @@ mod tests {
             unwritable: vec![PathBuf::from("/s/Song/art.png.partial")],
             ..Memory::default()
         });
-        host.window = Window::new(PLUGINS);
-        host.window.answer(Answer::Opened {
-            path: Path::new("/s/Song/Song.json").to_path_buf(),
-            bytes: sm_song(),
-        });
-        host.window.answer(Answer::UsedArtwork {
-            file: Path::new("/p/art.png").to_path_buf(),
-            picture: picture(png(2, 2)),
-        });
+        host.session = charter_session::Session::new(PLUGINS);
+        host.open("/s/Song/Song.json", &sm_song());
+        host.use_artwork("art.png", png(2, 2));
         host.write(PathBuf::from("/s/Song/Song.json"), &sm_song());
         assert!(!files(&host, "/s/Song/Song.json"));
         assert!(!files(&host, "/s/Song/art.png"));
-        assert!(host.window.message().unwrap().contains("disk is full"));
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::Saved(Saved::Failed(why))] if why.contains("disk is full"))
+        );
     }
 
     #[test]
@@ -1191,15 +1035,9 @@ mod tests {
             unwritable: vec![PathBuf::from("/s/Song/Song.json.partial")],
             ..Memory::with(&[("/s/Song/Song.json", b"old song")])
         });
-        host.window = Window::new(PLUGINS);
-        host.window.answer(Answer::Opened {
-            path: Path::new("/s/Song/Song.json").to_path_buf(),
-            bytes: sm_song(),
-        });
-        host.window.answer(Answer::UsedArtwork {
-            file: Path::new("/p/art.png").to_path_buf(),
-            picture: picture(png(2, 2)),
-        });
+        host.session = charter_session::Session::new(PLUGINS);
+        host.open("/s/Song/Song.json", &sm_song());
+        host.use_artwork("art.png", png(2, 2));
         host.write(PathBuf::from("/s/Song/Song.json"), &sm_song());
         assert_eq!(
             host.disk.read(Path::new("/s/Song/Song.json")).unwrap(),
@@ -1207,32 +1045,8 @@ mod tests {
         );
         assert!(!files(&host, "/s/Song/art.png"));
         assert!(!files(&host, "/s/Song/Song.json.partial"));
-        assert!(host.window.message().unwrap().contains("disk is full"));
-    }
-
-    #[test]
-    fn an_autosave_with_a_stuck_move_preserves_the_last_recovery() {
-        let mut host = host(Memory {
-            stuck: true,
-            ..Memory::with(&[("/data/recovery.json", b"older changes")])
-        });
-        host.autosave(b"new changes");
-        assert_eq!(
-            host.disk.read(Path::new("/data/recovery.json")).unwrap(),
-            b"older changes"
-        );
-        assert!(!files(&host, "/data/recovery.json.partial"));
-        assert!(host.window.message().unwrap().contains("move failed"));
-    }
-
-    #[test]
-    fn autosaving_without_a_recovery_folder_reports_the_missing_location() {
-        let mut host = host(Memory::default());
-        host.recovery = None;
-        host.autosave(b"changes");
-        assert_eq!(
-            host.window.message(),
-            Some("Autosave failed: there is no folder to keep it in")
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::Saved(Saved::Failed(why))] if why.contains("disk is full"))
         );
     }
 
@@ -1243,25 +1057,25 @@ mod tests {
             ..Memory::with(&[("/m/map.osu", b"[TimingPoints]\n0,500,4,1,0,100,1,0")])
         });
         host.read_timing(Path::new("/m/map.osu"));
-        let message = host.window.message().unwrap();
-        assert!(message.contains("Could not read the timing"));
-        assert!(message.contains("map.osu") && message.contains("access denied"));
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::TimingFileFailed { why }] if why.contains("map.osu") && why.contains("access denied"))
+        );
     }
 
     /// A new Tap Tap Revenge song as its game's own track file.
     fn ttr2_track() -> Vec<u8> {
-        let song = charter_core::NewSong {
-            metadata: charter_core::Metadata {
+        let song = NewSong {
+            metadata: Metadata {
                 title: "sudo".to_owned(),
                 artist: "Mr. Bill".to_owned(),
-                audio: charter_core::ResourcePath::new("audio.ogg").unwrap(),
+                audio: ResourcePath::new("audio.ogg").unwrap(),
                 preview: None,
                 artwork: None,
                 genre: None,
-                ext: charter_core::Extensions::new(),
+                ext: Extensions::new(),
             },
             layout: 0,
-            charts: vec![charter_core::NewChart {
+            charts: vec![NewChart {
                 name: "Extreme".to_owned(),
                 level: Some(3),
             }],
@@ -1282,7 +1096,7 @@ mod tests {
         clippy::missing_trait_methods,
         reason = "a test plugin: the trait's defaults for everything but importing"
     )]
-    impl charter_core::RulesetPlugin for Companions {
+    impl RulesetPlugin for Companions {
         fn id(&self) -> &'static str {
             "companions"
         }
@@ -1326,7 +1140,7 @@ mod tests {
             (path, b"notes"),
             ("/t/sudo.track/info.plist", b"columns"),
         ]));
-        host.window = Window::new(&[&Companions]);
+        host.session = charter_session::Session::new(&[&Companions]);
         host.read_import(
             Path::new(path),
             &[
@@ -1334,8 +1148,15 @@ mod tests {
                 FileName::new("missing.plist").unwrap(),
             ],
         );
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::ImportedSong { path: found, bytes, companions }]
+            if found == Path::new(path) && bytes == b"notes" && companions.len() == 1 && companions.get(&FileName::new("info.plist").unwrap()).is_some_and(|beside| beside == b"columns"))
+        );
+        for answer in std::mem::take(&mut host.answers) {
+            host.session.answer(answer);
+        }
         assert_eq!(
-            host.window.message(),
+            host.session.failure(),
             Some(
                 "/t/sudo.track/taptrack.ttr2_track did not import: notes with [\"info.plist columns\"]"
             )
@@ -1346,10 +1167,16 @@ mod tests {
     fn a_track_several_games_read_waits_on_which_before_opening() {
         let path = "/t/sudo.track/taptrack.ttr2_track";
         let mut host = host(Memory::with(&[(path, &ttr2_track())]));
-        host.window = Window::new(PLUGINS);
+        host.session = charter_session::Session::new(PLUGINS);
         host.read_import(Path::new(path), &[FileName::new("info.plist").unwrap()]);
-        assert_eq!(host.window.message(), None);
-        assert_eq!(host.window.title(), "charter");
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::ImportedSong { path: found, bytes, companions }] if found == Path::new(path) && bytes == &ttr2_track() && companions.is_empty())
+        );
+        for answer in std::mem::take(&mut host.answers) {
+            host.session.answer(answer);
+        }
+        assert_eq!(host.session.failure(), None);
+        assert!(host.session.opened().is_none());
     }
 
     #[test]
@@ -1359,11 +1186,12 @@ mod tests {
             unreadable: vec![PathBuf::from(path)],
             ..Memory::with(&[(path, b"MThd")])
         });
-        host.window = Window::new(PLUGINS);
+        host.session = charter_session::Session::new(PLUGINS);
         host.read_import(Path::new(path), &[]);
-        let message = host.window.message().unwrap();
-        assert!(message.contains("notes.mid did not open") && message.contains("access denied"));
-        assert_eq!(host.window.title(), "charter");
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::Refused { path: refused, why, not_found: false }] if refused == Path::new(path) && why.contains("access denied"))
+        );
+        assert!(host.session.opened().is_none());
     }
 
     #[test]
@@ -1383,12 +1211,13 @@ mod tests {
             host.disk.read(Path::new("/out/notes.mid")).unwrap(),
             b"MThd"
         );
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::ExportWritten { path }] if path == Path::new("/out/notes.mid"))
+        );
+        host.answers.clear();
         host.handle_requests(vec![export("/full/notes.mid")]);
         assert!(
-            host.window
-                .message()
-                .unwrap()
-                .starts_with("/full/notes.mid was not written")
+            matches!(host.answers.as_slice(), [Answer::ExportFailed { path, why }] if path == Path::new("/full/notes.mid") && why.contains("the disk is full"))
         );
     }
 
@@ -1414,43 +1243,49 @@ mod tests {
             .unwrap();
         let mut host = host(Memory::with(&[("/songs/audio.ogg", b"vorbis")]));
         host.ffmpeg.binary = Some(PathBuf::from("/tools/ffmpeg"));
-        host.window = Window::new(PLUGINS);
-        host.window.answer(Answer::Opened {
+        host.session = charter_session::Session::new(PLUGINS);
+        host.session.answer(Answer::Opened {
             path: PathBuf::from("/songs/sudo.json"),
             bytes: document.to_json().unwrap(),
         });
-        host.window.answer(Answer::ExportedSong {
+        host.session.answer(Answer::ExportedSong {
             path: PathBuf::from("/out/sudo"),
         });
         assert!(
-            host.window
-                .message()
+            host.session
+                .failure()
                 .unwrap()
                 .starts_with("Exporting Tap Tap Revenge track")
         );
-        let requests = host.window.take_requests();
+        let requests = host.session.take_requests();
         assert!(matches!(requests.as_slice(), [Request::WriteExport { .. }]));
         host.handle_requests(requests);
+        for answer in std::mem::take(&mut host.answers) {
+            host.session.answer(answer);
+        }
         assert!(files(&host, "/out/taptrack.ttr2_track"));
         assert!(files(&host, "/out/info.plist"));
         assert!(files(&host, "/out/audio.m4a"));
         assert!(
-            host.window
-                .message()
+            host.session
+                .failure()
                 .unwrap()
                 .starts_with("Exported Tap Tap Revenge track to /out/taptrack.ttr2_track")
         );
 
         host.disk.remove(Path::new("/songs/audio.ogg")).unwrap();
-        host.window.answer(Answer::ExportedSong {
+        host.session.answer(Answer::ExportedSong {
             path: PathBuf::from("/second/sudo"),
         });
-        let second_requests = host.window.take_requests();
+        let second_requests = host.session.take_requests();
         host.handle_requests(second_requests);
+        for answer in std::mem::take(&mut host.answers) {
+            host.session.answer(answer);
+        }
         assert!(files(&host, "/second/taptrack.ttr2_track"));
         assert!(
-            host.window
-                .message()
+            host.session
+                .failure()
                 .unwrap()
                 .starts_with("/second/audio.m4a was not written")
         );
@@ -1486,10 +1321,7 @@ mod tests {
         assert_eq!(read("info.plist"), b"<plist/>");
         assert_eq!(read("audio.m4a"), b"aac:new audio");
         assert!(
-            host.window
-                .message()
-                .unwrap()
-                .starts_with("/out/sudo.track/artwork.png was not written")
+            matches!(host.answers.as_slice(), [Answer::ExportFailed { path, .. }] if path == &folder.join("artwork.png"))
         );
     }
 
@@ -1528,7 +1360,9 @@ mod tests {
             assert_eq!(canvas.get_pixel(centre, 0).0, [0, 0, 0, 0]);
             assert_eq!(canvas.get_pixel(centre, centre).0[3], 255);
         }
-        assert_eq!(host.window.message(), None);
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::ExportWritten { path }] if path == &folder.join("taptrack.ttr2_track"))
+        );
     }
 
     #[test]
@@ -1544,12 +1378,8 @@ mod tests {
                 SongResource::M4aAudio,
             )],
         }]);
-        assert_eq!(
-            host.window.message(),
-            Some(
-                "/out/audio.m4a was not written: ffmpeg was found neither at the configured path \
-                 nor on the PATH"
-            )
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::ExportFailed { path, why }] if path == Path::new("/out/audio.m4a") && why == "ffmpeg was found neither at the configured path nor on the PATH")
         );
         assert!(!host.disk.exists(Path::new("/out/audio.m4a.partial")));
         assert!(host.disk.exists(Path::new("/out/taptrack.ttr2_track")));
@@ -1610,14 +1440,15 @@ mod tests {
         // No data folder, and on Linux no release either: the host's platform decides which
         // stops it, so this checks only the hand-off. ffmpeg's own tests pick the platform.
         let mut host = host(Memory::default());
-        host.window.answer(Answer::FfmpegFound { binary: None });
-        host.handle_requests(vec![Request::InstallFfmpeg]);
+        host.session.update(charter_session::Action::InstallFfmpeg);
+        let requests = host.session.take_requests();
+        host.handle_requests(requests);
         assert!(
-            host.window
-                .message()
-                .is_some_and(|message| message.starts_with("ffmpeg did not install: "))
+            matches!(host.answers.as_slice(), [Answer::Ffmpeg { result: charter_session::FfmpegJob::Failed { why }, .. }] if why == "no ffmpeg download is available for this system" || why == "charter has no data folder to keep ffmpeg in")
         );
-        assert!(!host.ffmpeg.update(&mut host.window));
+        let mut answers = Vec::new();
+        assert!(!host.ffmpeg.update(&mut answers));
+        assert!(answers.is_empty());
     }
 
     #[test]
@@ -1638,22 +1469,26 @@ mod tests {
     fn reading_artwork_from_disk_makes_its_original_bytes_available_for_a_new_project() {
         let image = png(2, 3);
         let mut host = host(Memory::with(&[("/s/Song/art.png", &image)]));
-        host.window = Window::new(PLUGINS);
-        host.window.answer(Answer::Opened {
-            path: Path::new("/s/Song/Song.json").to_path_buf(),
-            bytes: sm_song_with(Some("art.png")),
-        });
-        host.window.answer(Answer::UsedArtwork {
-            file: Path::new("/p/art.png").to_path_buf(),
+        host.session = charter_session::Session::new(PLUGINS);
+        host.open("/s/Song/Song.json", &sm_song_with(Some("art.png")));
+        host.session.answer(Answer::UsedArtwork {
+            file: PathBuf::from("/p/art.png"),
             picture: picture(png(1, 1)),
         });
-        host.window
+        host.session
             .answer(Answer::Saved(Saved::To(PathBuf::from("/s/Song/Song.json"))));
         host.answer(Request::ReadArtwork {
             file: PathBuf::from("/s/Song/art.png"),
         });
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::ArtworkRead { file, picture: Some((bytes, preview)) }] if file == Path::new("/s/Song/art.png") && bytes == &image && preview.size[0] < preview.size[1] && preview.size[1] == 512)
+        );
+        for answer in std::mem::take(&mut host.answers) {
+            host.session.answer(answer);
+        }
         assert_eq!(
-            host.window.artwork_write_for(Path::new("/other/Song.json")),
+            host.session
+                .artwork_write_for(Path::new("/other/Song.json")),
             Some((PathBuf::from("/other/art.png"), image))
         );
     }
@@ -1664,40 +1499,51 @@ mod tests {
             unreadable: vec![PathBuf::from("/s/Song/art.png")],
             ..Memory::with(&[("/s/Song/art.png", b"not readable")])
         });
-        host.window = Window::new(PLUGINS);
-        host.window.answer(Answer::Opened {
-            path: Path::new("/s/Song/Song.json").to_path_buf(),
-            bytes: sm_song_with(Some("art.png")),
-        });
-        host.window.answer(Answer::UsedArtwork {
-            file: Path::new("/p/art.png").to_path_buf(),
+        host.session = charter_session::Session::new(PLUGINS);
+        host.open("/s/Song/Song.json", &sm_song_with(Some("art.png")));
+        host.session.answer(Answer::UsedArtwork {
+            file: PathBuf::from("/p/art.png"),
             picture: picture(png(1, 1)),
         });
-        host.window
+        host.session
             .answer(Answer::Saved(Saved::To(PathBuf::from("/s/Song/Song.json"))));
         host.answer(Request::ReadArtwork {
             file: PathBuf::from("/s/Song/art.png"),
         });
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::ArtworkRead { file, picture: None }] if file == Path::new("/s/Song/art.png"))
+        );
+        for answer in std::mem::take(&mut host.answers) {
+            host.session.answer(answer);
+        }
         assert_eq!(
-            host.window.artwork_write_for(Path::new("/other/Song.json")),
+            host.session
+                .artwork_write_for(Path::new("/other/Song.json")),
             None
         );
     }
 
     #[test]
-    fn decoding_autosaved_artwork_restores_its_pending_file_and_bytes() {
+    fn decoding_artwork_does_not_replace_pending_file_and_bytes() {
         let image = png(2, 3);
         let mut host = host(Memory::default());
-        host.window = Window::new(PLUGINS);
-        host.window.answer(Answer::Opened {
-            path: Path::new("/s/Song/Song.json").to_path_buf(),
-            bytes: sm_song_with(Some("art.png")),
+        host.session = charter_session::Session::new(PLUGINS);
+        host.open("/s/Song/Song.json", &sm_song_with(Some("art.png")));
+        host.session.answer(Answer::UsedArtwork {
+            file: PathBuf::from("/pictures/art.png"),
+            picture: picture(image.clone()),
         });
         host.answer(Request::DecodeArtwork {
             bytes: image.clone(),
         });
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::ArtworkRestored { picture: Some((bytes, preview)) }] if bytes == &image && preview.size[0] < preview.size[1] && preview.size[1] == 512)
+        );
+        for answer in std::mem::take(&mut host.answers) {
+            host.session.answer(answer);
+        }
         assert_eq!(
-            host.window
+            host.session
                 .artwork_write_for(Path::new("/s/Song/Song.json")),
             Some((PathBuf::from("/s/Song/art.png"), image))
         );
@@ -1719,13 +1565,12 @@ mod tests {
 
     #[test]
     fn saving_settings_keeps_only_changes_for_the_next_run() {
-        let mut host = host(Memory::default());
-        host.window = Window::new(&[]).with_settings(Settings {
+        let session = charter_session::Session::new(&[]).with_settings(Settings {
             zoom: 175.0.into(),
             ..Settings::default()
         });
         let mut storage = Kept::default();
-        eframe::App::save(&mut host, &mut storage);
+        host::save_settings(&session, &mut storage);
         assert_eq!(
             eframe::Storage::get_string(&storage, SETTINGS).as_deref(),
             Some(r#"{"zoom":175.0}"#)

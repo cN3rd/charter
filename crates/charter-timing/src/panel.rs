@@ -12,7 +12,7 @@ use crate::{Command, Edit, Frame, Gesture, TimingWindow};
 
 /// What is being typed into the inspector, while a field has the keyboard.
 #[derive(Debug, Default)]
-pub struct Drafts {
+pub(crate) struct Drafts {
     /// Uncommitted audio moment in seconds.
     seconds: Option<String>,
     /// Uncommitted bar position typed for an anchor.
@@ -714,7 +714,7 @@ mod tests {
     fn preview(harness: &mut Harness<'_, WindowTest>) {
         let pins = harness.state().song.anchors();
         harness.state_mut().window.preview = Some((
-            crate::accuracy::Fitted {
+            accuracy::Fitted {
                 pins,
                 tail: Bpm::try_from(135.0).unwrap(),
                 before_ms: 10.0,
@@ -860,7 +860,7 @@ mod tests {
         let mut window = TimingWindow::default();
         window.drafts.focus_seconds = true;
         let cache = crate::refreshed(None, &song, &[], &window);
-        let frame = crate::frame(&song, &[], (&cache, crate::rows::Layout::Bars), 0.0);
+        let frame = crate::frame(&song, &[], (&cache, Layout::Bars), 0.0);
         let ctx = egui::Context::default();
         let mut commands = Vec::new();
         let show = |events, draft_window: &mut TimingWindow, emitted: &mut Vec<Command>| {
@@ -893,7 +893,7 @@ mod tests {
         show(vec![tab()], &mut window, &mut commands);
 
         assert_eq!(commands.len(), 1, "{commands:?}");
-        let crate::Command::Edit(edit) = commands.remove(0) else {
+        let Command::Edit(edit) = commands.remove(0) else {
             panic!("expected a tempo edit");
         };
         edit.apply(&mut song).unwrap();

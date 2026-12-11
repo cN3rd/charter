@@ -1670,8 +1670,10 @@ dependencies = [
  "charter-autotiming",
  "charter-beatthis-burn",
  "charter-core",
+ "charter-editor",
  "charter-mapperatorinator-burn",
  "charter-osu-mania",
+ "charter-session",
  "charter-stepmania",
  "charter-ttr",
  "charter-ui",
@@ -1739,6 +1741,7 @@ dependencies = [
  "charter-core",
  "charter-stepmania",
  "proptest",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
 ]
@@ -1768,6 +1771,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "charter-session"
+version = "0.0.0"
+dependencies = [
+ "charter-audio",
+ "charter-core",
+ "charter-editor",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "charter-stepmania"
 version = "0.0.0"
 dependencies = [
@@ -1793,6 +1808,7 @@ dependencies = [
  "charter-audio",
  "charter-core",
  "charter-editor",
+ "charter-session",
  "charter-style",
  "egui",
  "egui_kittest",
@@ -1819,6 +1835,7 @@ dependencies = [
  "charter-audio",
  "charter-core",
  "charter-editor",
+ "charter-session",
  "charter-stepmania",
  "charter-style",
  "charter-timing",

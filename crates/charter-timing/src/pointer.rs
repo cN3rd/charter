@@ -536,18 +536,12 @@ pub(crate) fn menu(
 
 #[cfg(test)]
 mod tests {
-    #![allow(
-        unused_imports,
-        reason = "shared imports keep moved tests close to their original form"
-    )]
-
     use charter_audio::Onset;
-    use charter_core::{Bpm, Tick, ValidDocument};
-    use charter_editor::{Pin, Song};
+    use charter_core::Tick;
+
     use egui::{Key, Modifiers, Pos2, vec2};
-    use egui_kittest::Harness;
+
     use egui_kittest::kittest::Queryable;
-    use serde_json::json;
 
     use super::*;
     use crate::test_support::*;
@@ -569,7 +563,7 @@ mod tests {
         assert_eq!(*tick, Tick::new(2880));
         assert!((seconds.seconds() - 1.5).abs() < 1e-4);
         assert!((from.seconds() - 1.0).abs() < 1e-4);
-        assert_eq!(harness.state().window.gesture, pointer::Gesture::Idle);
+        assert_eq!(harness.state().window.gesture, Gesture::Idle);
     }
 
     #[test]
@@ -581,7 +575,7 @@ mod tests {
         harness.run();
         let from = row_point(&harness, 960);
         let to = row_point(&harness, 1440);
-        crate::test_support::drag(&mut harness, from, to, Modifiers::NONE);
+        test_support::drag(&mut harness, from, to, Modifiers::NONE);
         assert_eq!(
             harness.state().commands,
             [Command::Edit(Edit::MoveAnchors(vec![(
@@ -589,7 +583,7 @@ mod tests {
                 Tick::new(1440)
             )]))]
         );
-        assert_eq!(harness.state().window.gesture, pointer::Gesture::Idle);
+        assert_eq!(harness.state().window.gesture, Gesture::Idle);
     }
 
     #[test]
@@ -597,7 +591,7 @@ mod tests {
         let mut harness = timing_harness();
         let from = row_point(&harness, 960);
         let to = row_point(&harness, 1200);
-        crate::test_support::drag(&mut harness, from, to, Modifiers::COMMAND);
+        test_support::drag(&mut harness, from, to, Modifiers::COMMAND);
         let [Command::Edit(Edit::Nudge { ticks, by, merge })] = harness.state().commands.as_slice()
         else {
             panic!("expected audio nudge: {:?}", harness.state().commands);
@@ -636,10 +630,10 @@ mod tests {
         let mut harness = timing_harness();
         let from = row_point(&harness, 400);
         let to = row_point(&harness, 1500);
-        crate::test_support::drag(&mut harness, from, to, Modifiers::NONE);
+        test_support::drag(&mut harness, from, to, Modifiers::NONE);
         assert_eq!(harness.state().window.selection, [Tick::new(960)]);
         assert_eq!(harness.state().commands, []);
-        assert_eq!(harness.state().window.gesture, pointer::Gesture::Idle);
+        assert_eq!(harness.state().window.gesture, Gesture::Idle);
     }
 
     #[test]
@@ -726,7 +720,7 @@ mod tests {
         let mut harness = timing_harness();
         let from = row_point(&harness, 960);
         let to = row_point(&harness, 2400);
-        crate::test_support::drag(&mut harness, from, to, Modifiers::NONE);
+        test_support::drag(&mut harness, from, to, Modifiers::NONE);
         assert_eq!(
             harness.state().commands,
             [Command::Edit(Edit::MoveAnchors(vec![(
@@ -799,7 +793,7 @@ mod tests {
         let mut harness = timing_harness();
         let from = row_point(&harness, 960);
         let to = row_point(&harness, 2400);
-        crate::test_support::drag(&mut harness, from, to, Modifiers::COMMAND);
+        test_support::drag(&mut harness, from, to, Modifiers::COMMAND);
         let [Command::Edit(Edit::Nudge { ticks, by, merge })] = harness.state().commands.as_slice()
         else {
             panic!("expected constrained nudge: {:?}", harness.state().commands);
@@ -850,7 +844,7 @@ mod tests {
         click(&mut harness, first, Modifiers::NONE);
         click(&mut harness, second, Modifiers::SHIFT);
         let to = row_point(&harness, 1440);
-        crate::test_support::drag(&mut harness, second, to, Modifiers::NONE);
+        test_support::drag(&mut harness, second, to, Modifiers::NONE);
         assert_eq!(
             harness.state().commands,
             [Command::Edit(Edit::MoveAnchors(vec![
@@ -936,7 +930,7 @@ mod tests {
                 snapped: false
             })
         );
-        window.gesture = pointer::Gesture::Idle;
+        window.gesture = Gesture::Idle;
         assert_eq!(
             anchor_near(&frame, &row, row.x(&frame.bars, Tick::new(960))),
             Some(Tick::new(960))

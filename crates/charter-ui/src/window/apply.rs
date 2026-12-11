@@ -1,11 +1,7 @@
 //! Action dispatch from panels, keys and gestures.
 
-use super::{
-    Action, KeepNotes, LayerIndex, Mode, Note, PASTE_WAIT, PendingPaste, Rate, Request, Saving,
-    Selecting, Song, Step, Tick, TickOffset, Toggled, Window, grow, nudge_bpm, pattern, placing_at,
-    refused, retime, stretch,
-};
-use charter_core::TimeShift;
+use super::{Action, PASTE_WAIT, PendingPaste, Window};
+use charter_session::Outcome;
 
 impl Window {
     /// Applies actions that affect the window state rather than the open song.
@@ -13,224 +9,83 @@ impl Window {
         clippy::wildcard_enum_match_arm,
         reason = "this dispatcher handles only window-global actions; song actions are ignored here"
     )]
-    pub(super) fn apply_to_window(&mut self, action: &Action) {
+    pub(super) const fn apply_to_window(&mut self, action: &Action) {
         match *action {
-            Action::ToggleLayerColours => {
-                self.settings.colour_notes_by_layer = !self.settings.colour_notes_by_layer;
-            }
-            Action::OpenDemo => self.open_demo(),
-            Action::Open => self.requests.push(Request::Open),
-            #[expect(
-                clippy::ref_patterns,
-                reason = "every other arm copies its fields out of the dereferenced action"
-            )]
-            Action::OpenRecent(ref path) => {
-                self.requests.push(Request::OpenPath { path: path.clone() });
-            }
-            Action::ClearRecent => self.settings.recent.clear(),
-            Action::Save => self.saving = Some(Saving::InPlace),
-            Action::SaveAs => self.saving = Some(Saving::Elsewhere),
             Action::Settings => self.settings_open = !self.settings_open,
             Action::Calibrate => self.calibration.set_open(true),
             Action::ToggleSync => self.sync.set_open(!self.sync.is_open()),
             Action::ShowSync => self.sync.set_open(true),
             Action::ShowImport => self.import.set_open(true),
-            Action::ChooseTimingFile => self.requests.push(Request::ChooseTimingFile),
             Action::Help => self.help.shortcuts = !self.help.shortcuts,
             Action::About => self.help.about = !self.help.about,
-            Action::ToggleSongPanel => self.settings.song_panel = !self.settings.song_panel,
-            Action::ToggleMetronome => self.settings.metronome = !self.settings.metronome,
-            Action::ToggleTicks => self.settings.note_ticks = !self.settings.note_ticks,
-            Action::ToggleTunedLanes => self.settings.tuned_lanes = !self.settings.tuned_lanes,
-            Action::SetGrid(grid) => self.settings.grid = grid,
-            Action::TogglePlay => self.toggle_play(),
-            Action::Audition(from) => self.audition(from),
-            Action::PlaySnippet(side) => self.play_snippet(side),
             Action::AskResetTiming => self.dialogs.resetting = true,
-            Action::FindTiming(tracker) => self.find_timing(tracker),
-            Action::CancelTiming => self.cancel_timing(),
-            Action::ImportSong => self.ask_import(),
-            Action::ExportSong => self.ask_export(),
-            Action::Loop { from, to } => self.toggle_loop(from, to),
-            Action::ToggleRate => self.toggle_rate(),
-            Action::MuteMetronome(muted) => {
-                self.playback.muted = muted;
-                self.replay();
-            }
-            Action::ChooseAudio => self.requests.push(Request::ChooseAudio),
-            Action::ChooseArtwork => self.requests.push(Request::ChooseArtwork),
-            Action::NudgeRate(step) => self.set_rate(self.playback.rate.by(step)),
-            Action::SetRate(factor) => self.set_rate(Rate::of(factor)),
-            Action::SetVolumes(volumes) => self.settings.volumes = volumes,
-            Action::NewSong => {
-                self.dialogs.new_song.get_or_insert_default();
-            }
             _ => {}
         }
     }
     /// Applies one action, closing any open lane-key chord first when needed.
-    pub(super) fn apply(&mut self, action: Action) {
-        // A chord's notes undo as one, but anything else done while it is held is its own step.
-        let chord = matches!(
-            action,
-            Action::Toggle(..) | Action::LaneUp(_) | Action::LanesReleased
-        );
-        if !chord
-            && let Some(step) = self.typing.chord_since.take()
-            && let Some(song) = &mut self.song
+    pub(super) fn apply(&mut self, session: &mut super::Session, action: Action) {
+        if matches!(action, Action::Paste(Some(_)))
+            && let Some(open) = &mut self.open
         {
-            song.merge_since(step);
+            open.pasting = None;
         }
-        if let Action::Here(tick, action) = action {
-            // Done on the line the menu was opened on, and the cursor left where it was.
-            let was = self.song.as_ref().map(Song::cursor);
-            self.apply(Action::JumpTo(tick));
-            self.apply(*action);
-            if let Some(was) = was {
-                self.apply(Action::JumpTo(was));
+        let grid = self.sync.grid().resolution;
+        if session.timing_grid() != Some(grid) {
+            session.update(Action::SetTimingGrid(grid));
+        }
+        let view_action = action.clone();
+        let outcome = session.update(action);
+        self.sync_file_view(session);
+        self.apply_to_window(&view_action);
+        match outcome {
+            Outcome::PasteRequested => {
+                if let Some(open) = &mut self.open {
+                    open.pasting = Some(PendingPaste { wait: PASTE_WAIT });
+                    self.request_paste = true;
+                }
             }
-            return;
+            Outcome::LayerRenamed | Outcome::ChartOpened => {
+                self.apply_layer_action(session, &view_action);
+            }
+            Outcome::TimingEdited(refusal) => {
+                self.apply_timing_action(session, &view_action, refusal.as_ref());
+            }
+            Outcome::None
+            | Outcome::SpectrumReady { .. }
+            | Outcome::TimingFileRead(_)
+            | Outcome::FfmpegFound { .. }
+            | Outcome::FfmpegFailed
+            | Outcome::FfmpegInstalled
+            | Outcome::FfmpegProgress(_) => {}
         }
-        if let Action::PasteHere(tick) = action {
-            // The host answers with the clipboard's text as a paste, or nothing without any.
-            self.clipboard.pasting = Some(PendingPaste {
-                tick,
-                wait: PASTE_WAIT,
-            });
-            self.clipboard.request_paste = true;
-            return;
-        }
-        if let Action::Paste(Some(_)) = &action
-            && let Some(PendingPaste { tick, .. }) = self.clipboard.pasting.take()
-        {
-            self.apply(Action::Here(tick, Box::new(action)));
-            return;
-        }
-        self.apply_to_window(&action);
-        let input_latency = self.input_latency();
-        let Some(song) = &mut self.song else {
-            return;
-        };
-        song.keep_notes(if self.settings.notes_keep_time {
-            KeepNotes::InTime
-        } else {
-            KeepNotes::OnBeats
-        });
-        let _: bool = self.apply_layer_action(&action)
-            || self.apply_cursor_action(&action, input_latency)
-            || self.apply_timing_action(&action)
-            || self.apply_marker_action(&action)
-            || self.apply_selection_action(&action);
+        self.apply_cursor_action(&view_action);
     }
 
     /// Applies a layer-stack action, returning whether it matched.
-    #[expect(clippy::too_many_lines, reason = "one arm per layer-stack action")]
     #[expect(
         clippy::wildcard_enum_match_arm,
         reason = "this helper handles only layer actions and lets the next helper try the rest"
     )]
-    fn apply_layer_action(&mut self, action: &Action) -> bool {
-        let Some(song) = &mut self.song else {
+    fn apply_layer_action(&mut self, session: &super::Session, action: &Action) -> bool {
+        let Some(open) = &mut self.open else {
             return false;
         };
         match action {
-            Action::AddLayer => self.failure = song.add_layer().err().as_ref().map(refused),
-            Action::SetActiveLayer(index) => song.set_active_layer(*index),
-            Action::StepLayer(step) => {
-                let active = song.active_layer();
-                song.set_active_layer(LayerIndex::new(match step {
-                    Step::Earlier => active.get().saturating_sub(1),
-                    Step::Later => active.get().saturating_add(1),
-                }));
-            }
-            Action::MoveSelectionToLayer(index) => {
-                self.failure = song
-                    .move_selection_to_layer(*index)
-                    .err()
-                    .as_ref()
-                    .map(refused);
-            }
-            Action::SelectLayer(index) => song.select_layer(*index),
-            Action::SetLayerView(index, view) => {
-                self.failure = song
-                    .set_layer_view(*index, *view)
-                    .err()
-                    .as_ref()
-                    .map(refused);
-            }
-            Action::SoloLayer(index) => {
-                self.failure = song.solo_layer(*index).err().as_ref().map(refused);
-            }
-            Action::SetLayerLocked(index, locked) => {
-                self.failure = song
-                    .set_layer_locked(*index, *locked)
-                    .err()
-                    .as_ref()
-                    .map(refused);
-            }
-            Action::RecolourLayer(index, colour) => {
-                self.failure = song
-                    .recolour_layer(*index, *colour)
-                    .err()
-                    .as_ref()
-                    .map(refused);
-            }
-            Action::RenameLayer(index, name) => {
-                self.failure = song.rename_layer(*index, name).err().as_ref().map(refused);
-                if self
+            Action::RenameLayer(index, _) => {
+                if open
                     .song_drafts
                     .layer_name
                     .as_ref()
                     .is_some_and(|(editing, _)| editing == index)
                 {
-                    self.song_drafts.refocus_layer_name = self.failure.is_some();
-                    if self.failure.is_none() {
-                        self.song_drafts.layer_name = None;
+                    open.song_drafts.refocus_layer_name = session.failure().is_some();
+                    if session.failure().is_none() {
+                        open.song_drafts.layer_name = None;
                     }
                 }
             }
-            Action::MoveLayer { from, to } => {
-                self.failure = song.move_layer(*from, *to).err().as_ref().map(refused);
-            }
-            Action::MergeActiveLayer => {
-                self.failure = song
-                    .merge_layer_down(song.active_layer())
-                    .err()
-                    .as_ref()
-                    .map(refused);
-            }
-            Action::MergeLayer(index) => {
-                self.failure = song.merge_layer_down(*index).err().as_ref().map(refused);
-            }
-            Action::DeleteLayer(index, notes) => {
-                self.failure = song
-                    .delete_layer(*index, *notes)
-                    .err()
-                    .as_ref()
-                    .map(refused);
-            }
-            Action::CopyLayerToChart { layer, chart } => {
-                self.failure = match song.copy_layer_to_chart(*layer, *chart) {
-                    Ok(0) => None,
-                    Ok(skipped) => Some(format!("{skipped} overlapping notes skipped")),
-                    Err(why) => Some(refused(&why)),
-                };
-            }
-            Action::ToggleActiveLayerView => {
-                let index = song.active_layer();
-                if let Some(row) = song.layers().get(index.get()) {
-                    let view = if row.view == charter_core::LayerView::Hidden {
-                        charter_core::LayerView::Shown
-                    } else {
-                        charter_core::LayerView::Hidden
-                    };
-                    self.failure = song.set_layer_view(index, view).err().as_ref().map(refused);
-                }
-            }
-            Action::OpenChart(index) => {
-                song.open_chart(*index);
-                self.typing.holding.clear();
-                self.typing.pressed.clear();
+            Action::OpenChart(_) => {
+                open.typing.lane_keys = crate::keys::LaneKeys::default();
             }
             _ => return false,
         }
@@ -242,258 +97,38 @@ impl Window {
         clippy::wildcard_enum_match_arm,
         reason = "this helper handles only cursor and lane-key actions"
     )]
-    fn apply_cursor_action(&mut self, action: &Action, input_latency: f64) -> bool {
-        let Some(song) = &mut self.song else {
+    fn apply_cursor_action(&mut self, action: &Action) -> bool {
+        let Some(open) = &mut self.open else {
             return false;
         };
         match action {
-            Action::Move(step) => {
-                song.step(*step);
-                self.failure = stretch(song, &self.typing.holding).or_else(|| self.failure.take());
+            Action::ZoomBy(factor) => {
+                open.zoom = open.zoom.by(*factor);
             }
-            Action::MoveMeasure(step) => {
-                song.step_measure(*step);
-                self.failure = stretch(song, &self.typing.holding).or_else(|| self.failure.take());
-            }
-            Action::FinerSnap => song.finer_snap(),
-            Action::CoarserSnap => song.coarser_snap(),
-            Action::ZoomBy(factor) => self.zoom = self.zoom.by(*factor),
-            Action::Toggle(lane, note) => {
-                // Mines and removals are not held, so a chord starts once, with its first key.
-                if self.typing.chord_since.is_none() {
-                    self.typing.chord_since = Some(song.history_step());
-                }
-                let at = placing_at(
-                    song,
-                    self.playback.playing.is_some().then_some(input_latency),
-                );
-                let toggled = song.toggle(at, *lane, note.kind());
-                if matches!(toggled, Ok(Toggled::Placed)) {
-                    self.typing.placed = true;
-                    if *note == Note::Tap {
-                        self.typing.holding.push((*lane, at));
-                        if self.playback.playing.is_some() {
-                            let now = song.timing().time_at(song.cursor()).seconds();
-                            self.typing.pressed.push((*lane, now - input_latency));
-                        }
-                    }
-                }
-                self.failure = toggled.err().as_ref().map(refused);
-            }
-            Action::LaneUp(lane) => {
-                if self.playback.playing.is_some() {
-                    // Where the key came up is where the hold ends.
-                    let now = TimeShift::from_seconds(input_latency)
-                        .map(|latency| song.timing().time_at(song.cursor()) - latency);
-                    let held: Vec<_> = self
-                        .typing
-                        .holding
-                        .iter()
-                        .copied()
-                        .filter(|(held, _)| held == lane)
-                        .collect();
-                    self.failure = now
-                        .and_then(|now| grow(song, &held, &self.typing.pressed, now))
-                        .or_else(|| self.failure.take());
-                }
-                self.typing.holding.retain(|(held, _)| held != lane);
-                self.typing.pressed.retain(|(held, _)| held != lane);
-            }
-            // Playback moves the cursor on already; a jump would seek the audio ahead.
-            Action::LanesReleased => {
-                // A chord, and the holds it grew while playing, undo as one.
-                if let Some(step) = self.typing.chord_since.take() {
-                    song.merge_since(step);
-                }
-                if std::mem::take(&mut self.typing.placed)
-                    && self.settings.auto_jump
-                    && self.playback.playing.is_none()
-                {
-                    song.step(Step::Later);
-                }
-            }
-            Action::Undo => {
-                self.typing.placed = false;
-                self.typing.holding.clear();
-                self.typing.pressed.clear();
-                self.failure = song.undo().err().as_ref().map(refused);
-            }
-            Action::Redo => {
-                self.typing.placed = false;
-                self.typing.holding.clear();
-                self.typing.pressed.clear();
-                self.failure = song.redo().err().as_ref().map(refused);
-            }
-            Action::Place { tick, lane, note } => {
-                self.failure = song
-                    .toggle(*tick, *lane, note.kind())
-                    .err()
-                    .as_ref()
-                    .map(refused);
-            }
-            Action::Stretch { lane, from, to } => {
-                self.failure = song.stretch(*lane, *from, *to).err().as_ref().map(refused);
-            }
-            Action::Select(Some(note), how) => song.select([note.clone()], *how),
-            Action::Select(None, Selecting::Replace) | Action::ClearSelection => {
-                song.clear_selection();
-            }
-            Action::Select(None, Selecting::Add | Selecting::Subtract) => {}
             _ => return false,
         }
         true
     }
 
-    /// Applies timing-window and cursor-jump actions.
+    /// Reacts to timing-window edits after the session has applied them.
     #[expect(
         clippy::wildcard_enum_match_arm,
         reason = "this helper handles only timing and jump actions"
     )]
-    fn apply_timing_action(&mut self, action: &Action) -> bool {
-        let Some(song) = &mut self.song else {
-            return false;
-        };
+    fn apply_timing_action(
+        &mut self,
+        session: &super::Session,
+        action: &Action,
+        refusal: Option<&charter_editor::Refusal>,
+    ) -> bool {
         match action {
-            Action::SelectBetween {
-                from_tick,
-                to_tick,
-                from_lane,
-                to_lane,
-                how,
-            } => {
-                song.select_between(*from_tick..=*to_tick, *from_lane..=*to_lane, *how);
-            }
-            Action::SetBpmAt(..)
-            | Action::MovePointTo(..)
-            | Action::SetMetadata(_)
-            | Action::SetSetting { .. }
-            | Action::SetMeterAt(..)
-            | Action::RemoveTimingAt(_)
-            | Action::SetOffset(_)
-            | Action::AddBpm
-            | Action::NudgeOffset(_)
-            | Action::ImportTiming(_)
-            | Action::ResetTiming
-            | Action::MoveTiming { .. } => self.failure = retime(song, action),
-            // The timing window says itself why its edits were refused.
-            Action::Timing(edit) => match edit.apply(song) {
-                Err(why) => {
+            Action::Timing(edit) => {
+                if let Some(why) = refusal {
                     let now = self.frame_time;
-                    self.sync.refused(edit, &why, song.timing(), now);
-                }
-                // A loop plays again from its start, so the edit is heard on this pass.
-                Ok(()) => {
-                    if let Some(Mode::Loop(from, to)) = self.playback.playing {
-                        self.play_loop(from, to);
+                    if let Some(song) = session.song() {
+                        self.sync.refused(edit, why, song.timing(), now);
                     }
                 }
-            },
-            Action::JumpTo(tick) => song.jump_to(*tick),
-            Action::JumpEnd => song.jump_to(song.end()),
-            _ => return false,
-        }
-        true
-    }
-
-    /// Applies marker and section-list actions.
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "this helper handles only marker actions"
-    )]
-    fn apply_marker_action(&mut self, action: &Action) -> bool {
-        let Some(song) = &mut self.song else {
-            return false;
-        };
-        match action {
-            Action::MoveMarker { key, to } => {
-                self.failure = song.move_marker(key, *to).err().as_ref().map(refused);
-            }
-            Action::JumpSection(step) => {
-                if let Some(tick) = song.section_from(*step) {
-                    song.jump_to(tick);
-                }
-            }
-            Action::ToggleBookmark => {
-                self.failure = song.toggle_bookmark().err().as_ref().map(refused);
-            }
-            Action::NudgeBpm(by) => self.failure = nudge_bpm(song, *by),
-            Action::SetSection(text) => {
-                self.failure = song.set_section(text).err().as_ref().map(refused);
-            }
-            Action::RemoveMarker(key) => {
-                self.failure = song.remove_marker(key).err().as_ref().map(refused);
-            }
-            _ => return false,
-        }
-        true
-    }
-
-    /// Applies selection, clipboard and note-transform actions.
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "this helper handles only selection actions"
-    )]
-    fn apply_selection_action(&mut self, action: &Action) -> bool {
-        let Some(song) = &mut self.song else {
-            return false;
-        };
-        match action {
-            Action::SelectAll => song.select_all(),
-            Action::DeleteSelection => {
-                self.failure = song.delete_selection().err().as_ref().map(refused);
-            }
-            Action::Copy => self.copy(),
-            Action::Cut => {
-                self.copy();
-                if let Some(open_song) = &mut self.song {
-                    self.failure = open_song.delete_selection().err().as_ref().map(refused);
-                }
-            }
-            Action::Paste(text) => self.paste(text.as_deref()),
-            Action::Duplicate => self.duplicate(),
-            Action::ShiftSelection { snaps, lanes } => {
-                let step = song
-                    .document()
-                    .document()
-                    .ticks_per_beat
-                    .note_length(song.snap())
-                    .map_or(0, |step| i64::from(u32::from(step)));
-                let ticks =
-                    i32::try_from(i64::from(*snaps).saturating_mul(step)).unwrap_or(i32::MAX);
-                self.failure = song
-                    .move_selection(TickOffset::new(i64::from(ticks)), *lanes)
-                    .err()
-                    .as_ref()
-                    .map(refused);
-            }
-            Action::Mirror => self.failure = song.mirror_selection().err().as_ref().map(refused),
-            Action::Quantize => {
-                self.failure = song.quantize_selection().err().as_ref().map(refused);
-            }
-            Action::ChangeNotes(change) => {
-                self.failure = song.change_selection(*change).err().as_ref().map(refused);
-            }
-            Action::Pattern {
-                steps,
-                per_beat,
-                lane,
-            } => self.failure = pattern(song, steps, *per_beat, *lane),
-            Action::SelectLane(lane) => {
-                song.select_between(
-                    Tick::new(i32::MIN)..=Tick::new(i32::MAX),
-                    *lane..=*lane,
-                    Selecting::Replace,
-                );
-            }
-            Action::ResizeNotes(step) => {
-                self.failure = song.resize_notes(*step).err().as_ref().map(refused);
-            }
-            Action::MoveSelection { ticks, lanes } => {
-                self.failure = song
-                    .move_selection(*ticks, *lanes)
-                    .err()
-                    .as_ref()
-                    .map(refused);
             }
             _ => return false,
         }
@@ -505,7 +140,7 @@ impl Window {
 mod tests {
     use crate::window::test_support::*;
 
-    fn refused_layer_rename() -> Harness<'static, Window> {
+    fn refused_layer_rename() -> Harness<'static, Editor> {
         let mut harness = editable_demo();
         harness.state_mut().apply(Action::AddLayer);
         harness.run();
@@ -523,8 +158,8 @@ mod tests {
         assert!(
             harness
                 .state()
-                .failure
-                .as_deref()
+                .session
+                .failure()
                 .is_some_and(|why| why.contains("A layer named Layer 0 already exists"))
         );
         let field = harness.query_by_role_and_label(Role::TextInput, "Rename Layer 1");
@@ -539,7 +174,7 @@ mod tests {
 
         retype(&mut harness, "Rename Layer 1", "Percussion");
         assert_eq!(
-            harness.state().song.as_ref().unwrap().layers()[0].name,
+            harness.state().song().unwrap().layers()[0].name,
             "Percussion"
         );
         assert!(harness.query_by_label("Layer Percussion").is_some());
@@ -562,10 +197,7 @@ mod tests {
                 .query_by_role_and_label(Role::TextInput, "Rename Layer 1")
                 .is_none()
         );
-        assert_eq!(
-            harness.state().song.as_ref().unwrap().layers()[0].name,
-            "Layer 1"
-        );
+        assert_eq!(harness.state().song().unwrap().layers()[0].name, "Layer 1");
     }
 
     #[test]
@@ -576,7 +208,7 @@ mod tests {
         harness.key_press_modifiers(egui::Modifiers::ALT, egui::Key::Num2);
         harness.run();
         assert_eq!(
-            harness.state().song.as_ref().unwrap().active_layer(),
+            harness.state().song().unwrap().active_layer(),
             LayerIndex::new(1)
         );
         assert!(harness.query_by_label("Layer 0").is_some());
@@ -586,22 +218,22 @@ mod tests {
             egui::Key::Num1,
         );
         harness.run();
-        let song = harness.state().song.as_ref().unwrap();
+        let song = harness.state().song().unwrap();
         assert_eq!(song.layers()[0].notes, 1);
         assert_eq!(note_count(&harness), before);
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
         harness.run();
-        assert_eq!(harness.state().song.as_ref().unwrap().layers()[0].notes, 0);
+        assert_eq!(harness.state().song().unwrap().layers()[0].notes, 0);
     }
     #[test]
     fn view_menu_toggles_the_persisted_layer_tint_setting() {
         let mut harness = editable_demo();
-        assert!(!harness.state().settings.colour_notes_by_layer);
+        assert!(!harness.state().settings().colour_notes_by_layer);
         harness.get_by_label("View").click();
         harness.run();
         harness.get_by_label("Colour notes by layer").click();
         harness.run();
-        let settings = &harness.state().settings;
+        let settings = harness.state().settings();
         assert!(settings.colour_notes_by_layer);
         assert!(Settings::from_kept(&settings.to_kept()).colour_notes_by_layer);
     }
@@ -616,10 +248,7 @@ mod tests {
             harness.state_mut().apply(action);
             harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
             harness.run();
-            assert_eq!(
-                harness.state().song.as_ref().unwrap().selection().count(),
-                0
-            );
+            assert_eq!(harness.state().song().unwrap().selection().count(), 0);
         }
     }
     #[test]
@@ -873,8 +502,7 @@ mod tests {
         select_note(&mut harness, 3, 720);
         let source = harness
             .state()
-            .song
-            .as_ref()
+            .song()
             .unwrap()
             .chart()
             .unwrap()
@@ -886,7 +514,7 @@ mod tests {
             .clone();
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::D);
         harness.run();
-        let song = harness.state().song.as_ref().unwrap();
+        let song = harness.state().song().unwrap();
         assert!(
             song.chart()
                 .unwrap()
@@ -923,7 +551,7 @@ mod tests {
         }
         harness.event(middle(to, false));
         harness.run();
-        let cursor = harness.state().song.as_ref().unwrap().cursor();
+        let cursor = harness.state().song().unwrap().cursor();
         assert_eq!(cursor, Tick::new(960), "dragging the chart up goes on");
         assert_eq!(note_count(&harness), 4);
         harness.event(egui::Event::MouseWheel {
@@ -933,7 +561,7 @@ mod tests {
             phase: egui::TouchPhase::Move,
         });
         harness.run();
-        let moved_cursor = harness.state().song.as_ref().unwrap().cursor();
+        let moved_cursor = harness.state().song().unwrap().cursor();
         assert_eq!(moved_cursor, Tick::new(3840));
     }
     #[test]
@@ -941,10 +569,7 @@ mod tests {
         let mut harness = editable_four_taps();
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         harness.run();
-        assert_eq!(
-            harness.state().song.as_ref().unwrap().selection().count(),
-            4
-        );
+        assert_eq!(harness.state().song().unwrap().selection().count(), 4);
         let pos = on_line(&harness, lane_x(&harness, 2), 480);
         harness.hover_at(pos);
         for pressed in [true, false] {
@@ -957,7 +582,7 @@ mod tests {
         }
         harness.run();
         assert!(harness.query_by_label("4 notes selected").is_some());
-        let selected = harness.state().song.as_ref().unwrap().selection().count();
+        let selected = harness.state().song().unwrap().selection().count();
         assert_eq!(selected, 4);
     }
     #[test]
@@ -979,7 +604,7 @@ mod tests {
         );
 
         assert_eq!(note_count(&harness), 4);
-        assert!(!harness.state().song.as_ref().unwrap().is_modified());
+        assert!(!harness.state().song().unwrap().is_modified());
     }
     #[test]
     fn ctrl_shift_clicking_places_a_mine() {
@@ -1048,10 +673,10 @@ mod tests {
         harness.key_press(egui::Key::Tab);
         harness.run();
         assert!(harness.ctx.memory(egui::Memory::focused).is_some());
-        let before = harness.state().song.as_ref().unwrap().cursor();
+        let before = harness.state().song().unwrap().cursor();
         harness.key_press(egui::Key::ArrowDown);
         harness.run();
-        assert!(harness.state().song.as_ref().unwrap().cursor() > before);
+        assert!(harness.state().song().unwrap().cursor() > before);
     }
     #[test]
     fn ctrl_clicking_places_a_tap_however_the_notefield_runs() {
@@ -1068,7 +693,7 @@ mod tests {
             let mut harness = turned_demo(direction);
             let at = turned_spot(&harness, 3, 0);
             click(&mut harness, at, egui::Modifiers::NONE);
-            let song = harness.state().song.as_ref().unwrap();
+            let song = harness.state().song().unwrap();
             assert_eq!(song.selection().count(), 1, "{direction:?}");
         }
     }
@@ -1088,7 +713,7 @@ mod tests {
         let mut harness = editable_demo();
         harness.key_press(egui::Key::End);
         harness.run();
-        let song = harness.state().song.as_ref().unwrap();
+        let song = harness.state().song().unwrap();
         assert_eq!(song.cursor(), song.end());
         assert_ne!(song.cursor(), Tick::new(0));
         harness.key_press(egui::Key::Home);
@@ -1183,7 +808,7 @@ mod tests {
                 b + (b - a).normalized() * 30.0,
             );
             drag(&mut harness, a, b, egui::Modifiers::NONE);
-            let song = harness.state().song.as_ref().unwrap();
+            let song = harness.state().song().unwrap();
             assert!(song.selection().count() >= 1, "{direction:?}");
         }
     }
@@ -1208,7 +833,7 @@ mod tests {
         let x = field(&harness).columns.ruler_x();
         let (from, to) = (on_line(&harness, x, 480), on_line(&harness, x, 1440));
         drag(&mut harness, from, to, egui::Modifiers::NONE);
-        let song = harness.state().song.as_ref().unwrap();
+        let song = harness.state().song().unwrap();
         assert_eq!(song.document().document().markers[0].tick, Tick::new(1440));
     }
     #[test]
@@ -1245,9 +870,11 @@ mod tests {
     #[test]
     fn a_ctrl_drag_draws_its_hold_while_a_message_comes_and_goes() {
         let mut harness = editable_four_taps();
-        harness
-            .state_mut()
-            .refuse(Path::new("other.json"), "it is not a song");
+        harness.state_mut().answer(Answer::Refused {
+            path: (Path::new("other.json")).to_path_buf(),
+            why: "it is not a song".to_owned(),
+            not_found: false,
+        });
         harness.run();
         let (from, to) = (spot(&harness, 3, 240, 0.0), spot(&harness, 3, 720, -3.0));
         drag(&mut harness, from, to, egui::Modifiers::COMMAND);
@@ -1336,7 +963,7 @@ mod tests {
         let mut harness = editable_demo();
         harness.get_by_label("Edit").click();
         harness.run();
-        let disabled = |view: &Harness<'_, Window>, item: &str| {
+        let disabled = |view: &Harness<'_, Editor>, item: &str| {
             view.get_by_label_contains(item)
                 .accesskit_node()
                 .is_disabled()
@@ -1384,7 +1011,7 @@ mod tests {
     fn fallback_fonts_are_installed_in_the_windows_text_families() {
         let bytes = include_bytes!("../../../charter-style/assets/fonts/Inter-Regular.ttf");
         let app =
-            Window::default().with_fallback_fonts(vec![("fallback".to_owned(), bytes.to_vec())]);
+            Editor::new(&[]).with_fallback_fonts(vec![("fallback".to_owned(), bytes.to_vec())]);
         let harness = window(app);
         harness.ctx.fonts(|fonts| {
             let definitions = fonts.definitions();

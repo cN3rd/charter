@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
 use charter_audio::{Onset, Track};
 use charter_core::{BeatLength, ResolvedTime, Section, TicksPerBeat, Timing};
-use charter_ui::{Answer, Tracker, Window};
+use charter_session::{Answer, Ticket, TimingJob, Tracker};
 use sha2::{Digest, Sha256};
 
 use crate::report::chain;
@@ -43,6 +43,8 @@ const fn source(tracker: Tracker) -> Source {
 
 /// A song to time with a model.
 struct Job {
+    /// Identity of the request this work belongs to.
+    ticket: Ticket,
     /// Song audio.
     file: PathBuf,
     /// Chart resolution.
@@ -71,7 +73,7 @@ enum State {
     /// Waiting for permission to run on the CPU.
     NeedsCpu(Job),
     /// Finding the timing on a worker.
-    Finding(Receiver<Progress>),
+    Finding((Ticket, Receiver<Progress>)),
 }
 
 /// What a thread of the finder has to say.
@@ -88,7 +90,7 @@ enum Progress {
     Found(Result<Timing, String>),
 }
 
-/// Finds timing when the window asks, a job at a time.
+/// Finds timing when the session asks, a job at a time.
 #[derive(Default)]
 pub(crate) struct Finder {
     /// The data folder the weights are kept in, when the user's is known.
@@ -110,6 +112,22 @@ impl std::fmt::Debug for Finder {
 }
 
 impl Finder {
+    /// Identity of the pending or running job.
+    pub(crate) const fn ticket(&self) -> Option<Ticket> {
+        match &self.state {
+            State::Idle => None,
+            State::NeedsWeights(job) | State::NeedsCpu(job) | State::Downloading { job, .. } => {
+                Some(job.ticket)
+            }
+            State::Finding((ticket, _)) => Some(*ticket),
+        }
+    }
+
+    /// Stop waiting for the current search.
+    pub(crate) fn cancel(&mut self) {
+        self.state = State::Idle;
+    }
+
     /// A finder keeping the weights in `folder`.
     pub(crate) fn new(folder: Option<PathBuf>) -> Self {
         Self {
@@ -118,89 +136,124 @@ impl Finder {
         }
     }
 
-    /// Where `tracker`'s weights are kept, or tells the window there is nowhere to keep them.
-    fn weights(&self, tracker: Tracker, window: &mut Window) -> Option<PathBuf> {
+    /// Where `tracker`'s weights are kept, or tells the host there is nowhere to keep them.
+    fn weights(
+        &self,
+        ticket: Ticket,
+        tracker: Tracker,
+        answers: &mut Vec<Answer>,
+    ) -> Option<PathBuf> {
         let folder = self.folder.as_ref();
         if folder.is_none() {
-            window.answer(Answer::TimingFound(Err(
-                "charter has no data folder to keep the beat tracker in".into(),
-            )));
+            answers.push(Answer::Timing {
+                ticket,
+                result: TimingJob::Found(Err(
+                    "charter has no data folder to keep the beat tracker in".into(),
+                )),
+            });
         }
         folder.map(|folder| folder.join(source(tracker).file_name))
     }
 
     /// Starts finding the timing of the audio in `file` at `ticks_per_beat` with `tracker`, with
-    /// the `onsets` already found in it, or asks the window to let the weights download first.
+    /// the `onsets` already found in it, or asks the host to let the weights download first.
     pub(crate) fn find(
         &mut self,
+        ticket: Ticket,
         file: PathBuf,
         ticks_per_beat: TicksPerBeat,
         onsets: Option<Vec<Onset>>,
         tracker: Tracker,
-        window: &mut Window,
+        answers: &mut Vec<Answer>,
     ) {
         if matches!(&self.state, State::Downloading { .. } | State::Finding(_)) {
-            window.answer(Answer::TimingRefused {
-                why: "a timing search is already running".to_owned(),
+            answers.push(Answer::Timing {
+                ticket,
+                result: TimingJob::Refused {
+                    why: "a timing search is already running".to_owned(),
+                },
             });
             return;
         }
         self.start(
             Job {
+                ticket,
                 file,
                 ticks_per_beat,
                 onsets,
                 tracker,
             },
             false,
-            window,
+            answers,
         );
     }
 
     /// Finds the timing waiting on the user's agreement to run on the CPU.
-    pub(crate) fn find_on_cpu(&mut self, window: &mut Window) {
+    pub(crate) fn find_on_cpu(&mut self, ticket: Ticket, answers: &mut Vec<Answer>) {
         match std::mem::take(&mut self.state) {
-            State::NeedsCpu(job) => self.start(job, true, window),
+            State::NeedsCpu(job) if job.ticket == ticket => self.start(job, true, answers),
+            State::NeedsCpu(job) => {
+                self.state = State::NeedsCpu(job);
+                answers.push(Answer::Timing {
+                    ticket,
+                    result: TimingJob::Refused {
+                        why: "no CPU run is waiting".to_owned(),
+                    },
+                });
+            }
             state @ (State::Idle
             | State::NeedsWeights(_)
             | State::Downloading { .. }
             | State::Finding(_)) => {
                 self.state = state;
-                window.answer(Answer::TimingRefused {
-                    why: "no CPU run is waiting".to_owned(),
+                answers.push(Answer::Timing {
+                    ticket,
+                    result: TimingJob::Refused {
+                        why: "no CPU run is waiting".to_owned(),
+                    },
                 });
             }
         }
     }
 
     /// Starts finding the timing `job` asks for, on the CPU when `on_cpu` and otherwise on the
-    /// graphics card when its model wants one, or asks the window to let the weights download
+    /// graphics card when its model wants one, or asks the host to let the weights download
     /// first.
-    fn start(&mut self, job: Job, on_cpu: bool, window: &mut Window) {
+    fn start(&mut self, job: Job, on_cpu: bool, answers: &mut Vec<Answer>) {
         let Job {
+            ticket,
             file,
             ticks_per_beat,
             onsets,
             tracker,
         } = job;
-        let Some(weights) = self.weights(tracker, window) else {
+        let Some(weights) = self.weights(ticket, tracker, answers) else {
             return;
         };
         if !weights.exists() {
             self.state = State::NeedsWeights(Job {
+                ticket,
                 file,
                 ticks_per_beat,
                 onsets,
                 tracker,
             });
-            window.answer(Answer::WeightsNeeded);
+            answers.push(Answer::Timing {
+                ticket,
+                result: TimingJob::WeightsNeeded,
+            });
             return;
         }
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             use charter_mapperatorinator_burn::Device;
 
-            let tell = |share| drop(send.send(Progress::Finding(share)));
+            if send.send(Progress::Finding(0.0)).is_err() {
+                return;
+            }
+            // ponytail: the model's callback cannot interrupt inference; make it fallible if the
+            // model exposes a cancellation checkpoint.
+            let tell = |share| send.send(Progress::Finding(share)).is_ok();
             let found = match tracker {
                 Tracker::BeatThis => timing_of(&file, &weights, ticks_per_beat, onsets),
                 Tracker::Mapperatorinator if on_cpu => {
@@ -211,6 +264,7 @@ impl Finder {
                 }
                 Tracker::Mapperatorinator => {
                     drop(send.send(Progress::NoGpu(Job {
+                        ticket,
                         file,
                         ticks_per_beat,
                         onsets,
@@ -221,14 +275,24 @@ impl Finder {
             };
             drop(send.send(Progress::Found(found)));
         });
-        self.state = State::Finding(receive);
+        self.state = State::Finding((ticket, receive));
     }
 
     /// Downloads the waiting song's model's weights, the user having agreed, then finds its
     /// timing.
-    pub(crate) fn download(&mut self, window: &mut Window) {
+    pub(crate) fn download(&mut self, ticket: Ticket, answers: &mut Vec<Answer>) {
         let job = match std::mem::take(&mut self.state) {
-            State::NeedsWeights(job) => job,
+            State::NeedsWeights(job) if job.ticket == ticket => job,
+            State::NeedsWeights(job) => {
+                self.state = State::NeedsWeights(job);
+                answers.push(Answer::Timing {
+                    ticket,
+                    result: TimingJob::Refused {
+                        why: "no download is waiting".to_owned(),
+                    },
+                });
+                return;
+            }
             state @ (State::Idle
             | State::Downloading { .. }
             | State::NeedsCpu(_)
@@ -239,19 +303,25 @@ impl Finder {
                     "no download is waiting"
                 };
                 self.state = state;
-                window.answer(Answer::TimingRefused {
-                    why: why.to_owned(),
+                answers.push(Answer::Timing {
+                    ticket,
+                    result: TimingJob::Refused {
+                        why: why.to_owned(),
+                    },
                 });
                 return;
             }
         };
         let tracker = job.tracker;
-        let Some(weights) = self.weights(tracker, window) else {
+        let Some(weights) = self.weights(job.ticket, tracker, answers) else {
             self.state = State::NeedsWeights(job);
             return;
         };
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
+            if send.send(Progress::Downloaded(0.0)).is_err() {
+                return;
+            }
             let done = fetch(&source(tracker), &weights, &send);
             drop(send.send(Progress::Weights(done)));
         });
@@ -260,42 +330,61 @@ impl Finder {
 
     /// Passes on what the finder's thread has to say. Says whether it is still at work, so the
     /// window keeps drawing its progress.
-    pub(crate) fn update(&mut self, window: &mut Window) -> bool {
-        let work = match &self.state {
-            State::Downloading { work, .. } | State::Finding(work) => work,
+    pub(crate) fn update(&mut self, answers: &mut Vec<Answer>) -> bool {
+        let (ticket, work) = match &self.state {
+            State::Downloading { job, work } => (job.ticket, work),
+            State::Finding((ticket, work)) => (*ticket, work),
             State::Idle | State::NeedsWeights(_) | State::NeedsCpu(_) => return false,
         };
         loop {
             match work.try_recv() {
-                Ok(Progress::Downloaded(share)) => window.answer(Answer::WeightsProgress(share)),
-                Ok(Progress::Finding(share)) => window.answer(Answer::FindingProgress(share)),
+                Ok(Progress::Downloaded(share)) => answers.push(Answer::Timing {
+                    ticket,
+                    result: TimingJob::WeightsProgress(share),
+                }),
+                Ok(Progress::Finding(share)) => answers.push(Answer::Timing {
+                    ticket,
+                    result: TimingJob::FindingProgress(share),
+                }),
                 Ok(Progress::NoGpu(job)) => {
                     self.state = State::NeedsCpu(job);
-                    window.answer(Answer::GpuMissing);
+                    answers.push(Answer::Timing {
+                        ticket,
+                        result: TimingJob::GpuMissing,
+                    });
                     return false;
                 }
                 Ok(Progress::Weights(Ok(()))) => {
                     if let State::Downloading { job, .. } = std::mem::take(&mut self.state) {
-                        self.start(job, false, window);
+                        self.start(job, false, answers);
                     }
                     return true;
                 }
                 Ok(Progress::Weights(Err(why))) => {
                     self.state = State::Idle;
-                    window.answer(Answer::TimingFound(Err(format!(
-                        "the beat tracker did not download: {why}"
-                    ))));
+                    answers.push(Answer::Timing {
+                        ticket,
+                        result: TimingJob::Found(Err(format!(
+                            "the beat tracker did not download: {why}"
+                        ))),
+                    });
                     return false;
                 }
                 Ok(Progress::Found(found)) => {
                     self.state = State::Idle;
-                    window.answer(Answer::TimingFound(found));
+                    answers.push(Answer::Timing {
+                        ticket,
+                        result: TimingJob::Found(found),
+                    });
                     return false;
                 }
                 Err(TryRecvError::Empty) => return true,
                 Err(TryRecvError::Disconnected) => {
                     self.state = State::Idle;
-                    window.answer(Answer::TimingFound(Err("the timing finder stopped".into())));
+                    answers.push(Answer::Timing {
+                        ticket,
+                        result: TimingJob::Found(Err("the timing finder stopped".into())),
+                    });
                     return false;
                 }
             }
@@ -355,7 +444,7 @@ fn mapperatorinator(
     weights: &Path,
     ticks_per_beat: TicksPerBeat,
     device: charter_mapperatorinator_burn::Device,
-    mut progress: impl FnMut(f32),
+    mut progress: impl FnMut(f32) -> bool,
 ) -> Result<Timing, String> {
     let bytes =
         std::fs::read(file).map_err(|why| format!("{}: {}", file.display(), chain(&why)))?;
@@ -369,7 +458,7 @@ fn mapperatorinator(
     let count = |windows: usize| u64::try_from(windows).unwrap_or(u64::MAX);
     let points = timer
         .run(&mono, |done, all| {
-            progress(download_share(count(done), count(all)));
+            let _delivered = progress(download_share(count(done), count(all)));
         })
         .map_err(|why| format!("{why:#}"))?;
     let sections = sections(&points)?;
@@ -480,7 +569,9 @@ fn copy_weights(
         {
             told = read.saturating_mul(100).div_euclid(length);
             let share = download_share(read, length);
-            drop(progress.send(Progress::Downloaded(share)));
+            if progress.send(Progress::Downloaded(share)).is_err() {
+                return Err("beat tracker download cancelled".into());
+            }
         }
     }
     if length.is_some_and(|length| length > 0 && read != length) {
@@ -509,14 +600,23 @@ mod tests {
     use sha2::{Digest, Sha256};
     use std::io::Cursor;
 
-    fn window() -> Window {
-        let mut window = Window::new(crate::PLUGINS);
-        window.answer(Answer::OpenedDemo);
-        window
+    fn failure(answers: &[Answer]) -> Option<&str> {
+        answers.iter().rev().find_map(|answer| {
+            if let Answer::Timing {
+                result: TimingJob::Refused { why } | TimingJob::Found(Err(why)),
+                ..
+            } = answer
+            {
+                Some(why.as_str())
+            } else {
+                None
+            }
+        })
     }
 
     fn job(tracker: Tracker) -> Job {
         Job {
+            ticket: crate::test_support::ticket(),
             file: PathBuf::from("/songs/a.ogg"),
             ticks_per_beat: TicksPerBeat::default(),
             onsets: None,
@@ -525,8 +625,29 @@ mod tests {
     }
 
     #[test]
+    fn worker_progress_and_failure_are_emitted_in_order() {
+        let (send, receive) = std::sync::mpsc::channel();
+        let mut finder = Finder {
+            state: State::Finding((crate::test_support::ticket(), receive)),
+            ..Finder::default()
+        };
+        send.send(Progress::Finding(0.5)).unwrap();
+        let mut answers = Vec::new();
+        assert!(finder.update(&mut answers));
+        assert!(
+            matches!(answers.as_slice(), [Answer::Timing { result: TimingJob::FindingProgress(share), .. }] if (*share - 0.5).abs() < f32::EPSILON)
+        );
+        send.send(Progress::Found(Err("too few beats".into())))
+            .unwrap();
+        assert!(!finder.update(&mut answers));
+        assert!(
+            matches!(answers.last(), Some(Answer::Timing { result: TimingJob::Found(Err(why)), .. }) if why == "too few beats")
+        );
+    }
+
+    #[test]
     fn a_stopped_worker_drops_the_request_waiting_on_its_weights() {
-        let mut window = window();
+        let mut answers = Vec::new();
         let (send, receive) = std::sync::mpsc::channel();
         let mut finder = Finder {
             state: State::Downloading {
@@ -537,14 +658,35 @@ mod tests {
         };
         drop(send);
 
-        assert!(!finder.update(&mut window));
+        assert!(!finder.update(&mut answers));
         assert!(matches!(finder.state, State::Idle));
-        assert!(window.message().unwrap().contains("timing finder stopped"));
+        assert!(failure(&answers).unwrap().contains("timing finder stopped"));
+    }
+
+    #[test]
+    fn cancelling_a_finder_drops_both_kinds_of_worker_receiver() {
+        let (search_send, search_receive) = std::sync::mpsc::channel();
+        let mut finder = Finder {
+            state: State::Finding((crate::test_support::ticket(), search_receive)),
+            ..Finder::default()
+        };
+        finder.cancel();
+        assert!(search_send.send(Progress::Finding(0.5)).is_err());
+        assert!(matches!(finder.state, State::Idle));
+
+        let (download_send, download_receive) = std::sync::mpsc::channel();
+        finder.state = State::Downloading {
+            job: job(Tracker::BeatThis),
+            work: download_receive,
+        };
+        finder.cancel();
+        assert!(download_send.send(Progress::Downloaded(0.5)).is_err());
+        assert!(matches!(finder.state, State::Idle));
     }
 
     #[test]
     fn a_download_failure_reports_its_cause_and_forgets_the_waiting_song() {
-        let mut window = window();
+        let mut answers = Vec::new();
         let (send, receive) = std::sync::mpsc::channel();
         let mut finder = Finder {
             state: State::Downloading {
@@ -556,20 +698,21 @@ mod tests {
         send.send(Progress::Weights(Err("server refused the request".into())))
             .unwrap();
 
-        assert!(!finder.update(&mut window));
+        assert!(!finder.update(&mut answers));
         assert!(matches!(finder.state, State::Idle));
         assert!(
-            window
-                .message()
+            failure(&answers)
                 .unwrap()
                 .contains("the beat tracker did not download: server refused the request")
         );
-        assert!(!finder.update(&mut window));
+        answers.clear();
+        assert!(!finder.update(&mut answers));
+        assert!(answers.is_empty());
     }
 
     #[test]
     fn a_second_download_is_refused_without_replacing_its_worker() {
-        let mut window = window();
+        let mut answers = Vec::new();
         let (send, receive) = std::sync::mpsc::channel();
         let mut finder = Finder {
             state: State::Downloading {
@@ -579,55 +722,58 @@ mod tests {
             ..Finder::default()
         };
 
-        finder.download(&mut window);
+        finder.download(crate::test_support::ticket(), &mut answers);
 
-        assert!(window.message().unwrap().contains("already running"));
+        assert!(failure(&answers).unwrap().contains("already running"));
         send.send(Progress::Downloaded(0.5)).unwrap();
-        assert!(finder.update(&mut window));
+        assert!(finder.update(&mut answers));
         assert!(matches!(finder.state, State::Downloading { .. }));
     }
 
     #[test]
     fn a_cpu_run_without_a_waiting_job_is_refused() {
-        let mut window = window();
+        let mut answers = Vec::new();
         let mut finder = Finder::default();
 
-        finder.find_on_cpu(&mut window);
+        finder.find_on_cpu(crate::test_support::ticket(), &mut answers);
 
-        assert!(window.message().unwrap().contains("CPU run"));
-        assert!(!finder.update(&mut window));
+        assert!(failure(&answers).unwrap().contains("CPU run"));
+        answers.clear();
+        assert!(!finder.update(&mut answers));
+        assert!(answers.is_empty());
     }
 
     #[test]
     fn another_search_is_refused_while_a_worker_is_running() {
-        let mut window = window();
+        let mut answers = Vec::new();
         let (send, receive) = std::sync::mpsc::channel();
         let mut finder = Finder {
-            state: State::Finding(receive),
+            state: State::Finding((crate::test_support::ticket(), receive)),
             ..Finder::default()
         };
 
         finder.find(
+            crate::test_support::ticket(),
             PathBuf::from("/songs/b.ogg"),
             TicksPerBeat::default(),
             None,
             Tracker::BeatThis,
-            &mut window,
+            &mut answers,
         );
 
-        assert!(window.message().unwrap().contains("already running"));
+        assert!(failure(&answers).unwrap().contains("already running"));
         send.send(Progress::Found(Err("too few beats".into())))
             .unwrap();
-        assert!(!finder.update(&mut window));
-        assert!(window.message().unwrap().contains("too few beats"));
+        assert!(!finder.update(&mut answers));
+        assert!(failure(&answers).unwrap().contains("too few beats"));
     }
 
     #[test]
     fn no_graphics_card_asks_first_and_keeps_the_whole_job_for_the_cpu() {
-        let mut window = window();
+        let mut answers = Vec::new();
         let (send, receive) = std::sync::mpsc::channel();
         let mut finder = Finder {
-            state: State::Finding(receive),
+            state: State::Finding((crate::test_support::ticket(), receive)),
             ..Finder::default()
         };
         let found = vec![Onset {
@@ -636,14 +782,15 @@ mod tests {
         }];
         send.send(Progress::Finding(0.5)).unwrap();
         send.send(Progress::NoGpu(Job {
+            ticket: crate::test_support::ticket(),
             file: PathBuf::from("/songs/a.ogg"),
-            ticks_per_beat: charter_core::TicksPerBeat::default(),
+            ticks_per_beat: TicksPerBeat::default(),
             onsets: Some(found.clone()),
             tracker: Tracker::Mapperatorinator,
         }))
         .unwrap();
 
-        assert!(!finder.update(&mut window));
+        assert!(!finder.update(&mut answers));
         let State::NeedsCpu(job) = &finder.state else {
             panic!("the job should wait for the CPU");
         };
@@ -652,50 +799,58 @@ mod tests {
         // The onsets were measured before the graphics card was ruled out, so the CPU run must not
         // have to measure them again.
         assert_eq!(job.onsets.as_deref(), Some(found.as_slice()));
-        assert!(window.message().is_none());
-        finder.find_on_cpu(&mut window);
+        assert!(failure(&answers).is_none());
+        assert!(matches!(
+            answers.last(),
+            Some(Answer::Timing {
+                result: TimingJob::GpuMissing,
+                ..
+            })
+        ));
+        finder.find_on_cpu(crate::test_support::ticket(), &mut answers);
         assert!(matches!(finder.state, State::Idle));
     }
 
     #[test]
     fn a_download_without_a_waiting_song_is_refused() {
-        let mut window = window();
+        let mut answers = Vec::new();
         let mut finder = Finder::default();
 
-        finder.download(&mut window);
+        finder.download(crate::test_support::ticket(), &mut answers);
 
-        assert!(window.message().unwrap().contains("download"));
+        assert!(failure(&answers).unwrap().contains("download"));
         assert!(matches!(finder.state, State::Idle));
-        assert!(!finder.update(&mut window));
+        answers.clear();
+        assert!(!finder.update(&mut answers));
+        assert!(answers.is_empty());
     }
 
     #[test]
     fn progress_keeps_the_finder_active_until_the_worker_reports_a_result() {
-        let mut window = window();
+        let mut answers = Vec::new();
         let (send, receive) = std::sync::mpsc::channel();
         let mut finder = Finder {
-            state: State::Finding(receive),
+            state: State::Finding((crate::test_support::ticket(), receive)),
             ..Finder::default()
         };
 
-        assert!(finder.update(&mut window));
+        assert!(finder.update(&mut answers));
         send.send(Progress::Finding(0.42)).unwrap();
-        assert!(finder.update(&mut window));
+        assert!(finder.update(&mut answers));
         assert!(matches!(finder.state, State::Finding(_)));
         send.send(Progress::Found(Err("too few beats".into())))
             .unwrap();
-        assert!(!finder.update(&mut window));
+        assert!(!finder.update(&mut answers));
         assert!(matches!(finder.state, State::Idle));
-        assert!(window.message().unwrap().contains("too few beats"));
+        assert!(failure(&answers).unwrap().contains("too few beats"));
     }
 
     #[test]
-    fn found_timing_waits_for_the_windows_review() {
-        let mut window = window();
-        let before = window.title();
+    fn found_timing_is_emitted_for_the_views_review() {
+        let mut answers = Vec::new();
         let (send, receive) = std::sync::mpsc::channel();
         let mut finder = Finder {
-            state: State::Finding(receive),
+            state: State::Finding((crate::test_support::ticket(), receive)),
             ..Finder::default()
         };
         let timing = Timing {
@@ -706,12 +861,14 @@ mod tests {
             tempo: charter_core::Bpm::try_from(132.0).unwrap(),
             events: vec![],
         };
-        send.send(Progress::Found(Ok(timing))).unwrap();
+        send.send(Progress::Found(Ok(timing.clone()))).unwrap();
 
-        assert!(!finder.update(&mut window));
+        assert!(!finder.update(&mut answers));
         assert!(matches!(finder.state, State::Idle));
-        assert_eq!(window.title(), before);
-        assert_eq!(window.message(), None);
+        assert!(
+            matches!(answers.as_slice(), [Answer::Timing { result: TimingJob::Found(Ok(found)), .. }] if found == &timing)
+        );
+        assert_eq!(failure(&answers), None);
     }
 
     #[test]
@@ -760,7 +917,7 @@ mod tests {
     fn a_weight_stream_matching_its_expected_hash_is_accepted() {
         let expected = format!("{:x}", Sha256::digest(b"weights"));
         let mut output = Vec::new();
-        let (send, _) = std::sync::mpsc::channel();
+        let (send, receive) = std::sync::mpsc::channel();
 
         copy_weights(
             &mut Cursor::new(b"weights"),
@@ -772,13 +929,14 @@ mod tests {
         .unwrap();
 
         assert_eq!(output, b"weights");
+        drop(receive);
     }
 
     #[test]
     fn a_weight_stream_with_the_wrong_hash_is_refused_even_when_its_length_matches() {
         let expected = format!("{:x}", Sha256::digest(b"weights"));
         let mut output = Vec::new();
-        let (send, _) = std::sync::mpsc::channel();
+        let (send, receive) = std::sync::mpsc::channel();
 
         let error = copy_weights(
             &mut Cursor::new(b"weightz"),
@@ -791,12 +949,13 @@ mod tests {
 
         assert!(error.contains("does not match the published weights"));
         assert_eq!(output, b"weightz");
+        drop(receive);
     }
 
     #[test]
     fn a_short_weight_response_is_not_accepted_as_a_complete_checkpoint() {
         let mut output = Vec::new();
-        let (send, _) = std::sync::mpsc::channel();
+        let (send, receive) = std::sync::mpsc::channel();
 
         let expected = format!("{:x}", Sha256::digest(b"partial"));
         let error = copy_weights(
@@ -810,6 +969,7 @@ mod tests {
 
         assert!(error.contains("incomplete"));
         assert_eq!(output, b"partial");
+        drop(receive);
     }
 
     #[test]
@@ -820,11 +980,11 @@ mod tests {
             reason = "a failing test writer; the standard provided methods are right"
         )]
         impl Write for FailingWriter {
-            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-                Err(std::io::Error::other("out of space"))
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::other("out of space"))
             }
 
-            fn flush(&mut self) -> std::io::Result<()> {
+            fn flush(&mut self) -> io::Result<()> {
                 Ok(())
             }
         }
@@ -851,8 +1011,8 @@ mod tests {
             reason = "a failing test reader; the standard provided methods are right"
         )]
         impl Read for FailingReader {
-            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-                Err(std::io::Error::other("stream broke"))
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("stream broke"))
             }
         }
         let (send, receive) = std::sync::mpsc::channel();
@@ -867,25 +1027,26 @@ mod tests {
     }
 
     #[test]
-    fn without_a_data_folder_the_window_hears_why_nothing_was_found() {
-        let mut window = window();
+    fn without_a_data_folder_the_host_hears_why_nothing_was_found() {
+        let mut answers = Vec::new();
         let mut finder = Finder::new(None);
         finder.find(
+            crate::test_support::ticket(),
             PathBuf::from("/songs/a.ogg"),
-            charter_core::TicksPerBeat::default(),
+            TicksPerBeat::default(),
             None,
             Tracker::Mapperatorinator,
-            &mut window,
+            &mut answers,
         );
         assert!(
-            window
-                .message()
-                .is_some_and(|message| message.contains("no data folder")),
+            failure(&answers).is_some_and(|message| message.contains("no data folder")),
             "{:?}",
-            window.message()
+            failure(&answers)
         );
         assert!(matches!(finder.state, State::Idle));
-        assert!(!finder.update(&mut window));
+        answers.clear();
+        assert!(!finder.update(&mut answers));
+        assert!(answers.is_empty());
     }
 
     #[test]
@@ -923,15 +1084,24 @@ mod tests {
     #[test]
     fn each_model_keeps_its_own_weights_in_the_data_folder() {
         let finder = Finder::new(Some(PathBuf::from("/data")));
-        let mut window = window();
+        let mut answers = Vec::new();
         assert_eq!(
-            finder.weights(Tracker::BeatThis, &mut window),
+            finder.weights(
+                crate::test_support::ticket(),
+                Tracker::BeatThis,
+                &mut answers
+            ),
             Some(PathBuf::from("/data/beat_this-final0.ckpt"))
         );
         assert_eq!(
-            finder.weights(Tracker::Mapperatorinator, &mut window),
+            finder.weights(
+                crate::test_support::ticket(),
+                Tracker::Mapperatorinator,
+                &mut answers
+            ),
             Some(PathBuf::from("/data/timingator-v32-f16.gguf"))
         );
+        assert!(answers.is_empty());
         assert!(
             source(Tracker::Mapperatorinator)
                 .url

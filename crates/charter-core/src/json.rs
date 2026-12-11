@@ -717,7 +717,7 @@ mod tests {
         assert_eq!(round_trip(&example), example);
     }
 
-    fn v0(timing: &serde_json::Value) -> Vec<u8> {
+    fn v0(timing: &Value) -> Vec<u8> {
         let value = serde_json::json!({
             "format_version": 0,
             "ruleset": { "id": "t", "version": "1" },
@@ -1161,7 +1161,7 @@ mod tests {
         #![proptest_config(crate::proptest_config())]
 
         #[test]
-        fn arbitrary_short_json_never_panics(the_bytes in proptest::collection::vec(any::<u8>(), 0..512)) {
+        fn arbitrary_short_json_never_panics(the_bytes in vec(any::<u8>(), 0..512)) {
             drop(ValidDocument::from_json(&the_bytes));
         }
     }

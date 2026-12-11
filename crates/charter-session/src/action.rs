@@ -1,17 +1,15 @@
-//! What a panel, key or gesture asks the editor to do, and the notes a lane key places.
+//! Messages from the view to the editor update loop.
 
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::wildcard_imports,
-        reason = "window submodules share one private implementation vocabulary"
-    )
-)]
-use super::*;
+use crate::Tracker;
+use charter_core::{
+    Kind, LaneIndex, LaneOffset, MarkerKey, NoteValue, ResolvedTime, Tick, TickOffset,
+};
+use charter_editor::{ChartIndex, LayerIndex, NoteAt, Selecting, Step};
+use std::path::PathBuf;
 
 /// A note a lane key places.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Note {
+pub enum Note {
     /// A note that starts and ends at its tick.
     Tap,
     /// A mine placed at its tick rather than a playable note.
@@ -20,7 +18,8 @@ pub(crate) enum Note {
 
 impl Note {
     /// The chart's note kind to store for this lane-key choice.
-    pub(super) const fn kind(self) -> Kind {
+    #[must_use]
+    pub const fn kind(self) -> Kind {
         match self {
             Self::Tap => Kind::Tap,
             Self::Mine => Kind::Mine,
@@ -30,7 +29,7 @@ impl Note {
 
 /// Something a panel, key or gesture asks the editor to do.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Action {
+pub enum Action {
     /// Make a layer above the active one.
     AddLayer,
     /// Choose the layer at this row.
@@ -189,6 +188,22 @@ pub(crate) enum Action {
     /// Pastes what the system clipboard holds at the tick, or with no text there the notes
     /// copied last.
     PasteHere(Tick),
+    /// Use or discard timing offered by the latest search.
+    ReviewFoundTiming(bool),
+    /// Accept or decline downloading the timing tracker's weights.
+    AnswerWeights(bool),
+    /// Accept or decline the timing tracker's CPU fallback.
+    AnswerCpu(bool),
+    /// Start an `FFmpeg` installation requested from the help dialog.
+    InstallFfmpeg,
+    /// Commit changes made in the settings form to the persisted model.
+    ReplaceSettings(Box<crate::Settings>),
+    /// Ask to close the window, prompting when edits are unsaved.
+    CloseRequested,
+    /// The native window was told to close.
+    CloseSent,
+    /// Drop audio load state that belongs to a previous file.
+    CheckAudio,
     /// Asks the host for a song to open.
     Open,
     /// Opens a song opened before.
@@ -205,12 +220,56 @@ pub(crate) enum Action {
     Calibrate,
     /// Shows the dialog that starts a song.
     NewSong,
+    /// Create the song submitted in the view's draft with the named plugin.
+    CreateSong {
+        /// Ruleset plugin selected by the form.
+        ruleset: String,
+        /// Metadata, layout and charts submitted by the user.
+        song: Box<charter_core::NewSong>,
+    },
+    /// Dismiss the new-song form without changing the open song.
+    CancelNewSong,
+    /// Continue or cancel a pending replacement after asking about unsaved edits.
+    AnswerSaveChanges(charter_editor::file_flow::SaveDecision),
+    /// Restore the offered autosave, or discard it.
+    AnswerRestore(bool),
+    /// Compare newly read audio tags with the new-song draft's editable fields.
+    ReviewDraftTags {
+        /// Whether neither field has been edited.
+        blank: bool,
+        /// Whether at least one supplied tag differs from the draft.
+        differs: bool,
+    },
+    /// Use the tags offered for the song or the new-song form.
+    AcceptTags,
+    /// Keep the title and artist already in the song or form.
+    DismissTags,
     /// Plays the audio from the cursor, or pauses it.
     TogglePlay,
     /// Asks the host to let the user choose the song's audio.
     ChooseAudio,
     /// Asks the host to let the user choose a picture for the song's artwork.
     ChooseArtwork,
+    /// Asks the host to let the user choose where snapshots are kept.
+    ChooseSnapshotFolder,
+    /// Asks the host to let the user choose an `FFmpeg` binary.
+    ChooseFfmpeg,
+    /// Plays these tones, timed from now in seconds, at the user's volumes.
+    Preview(Vec<(f64, charter_audio::Tone)>),
+    /// Shows the user why something they typed was refused.
+    Fail(String),
+    /// Hides the message shown to the user.
+    DismissFailure,
+    /// Ends a frame of input: seeks if the cursor moved while playing, follows sound changes
+    /// unless the pointer is still `down`, keeps artwork in step and sends a staged save.
+    EndFrame {
+        /// Where the cursor was before this frame's actions.
+        cursor_before: Option<Tick>,
+        /// Whether a pointer button is held, so live sound changes wait for its release.
+        pointer_down: bool,
+    },
+    /// Follows the timing window's grid with a gridded metronome.
+    SetTimingGrid(NoteValue),
     /// Makes the audio play this much faster, or slower when negative.
     NudgeRate(f64),
     /// Makes the audio play at this factor of its speed.
@@ -259,7 +318,7 @@ pub(crate) enum Action {
     /// Puts the cursor where the open chart's last note ends.
     JumpEnd,
     /// An edit the timing window asks for.
-    Timing(charter_timing::Edit),
+    Timing(crate::Edit),
     /// Play from this audio moment with the metronome on, to hear an edit.
     Audition(ResolvedTime),
     /// Play the settings' snippet of audio before the cursor, or after it, leaving the cursor be.
@@ -321,6 +380,10 @@ pub(crate) enum Action {
     ImportSong,
     /// Asks where to write the open song in another program's format.
     ExportSong,
+    /// Confirm a format offered for an imported or exported song.
+    ChooseFormat(crate::FormatId),
+    /// Dismiss a format choice without importing or exporting.
+    CancelFormat,
     /// Draws the notefield's grid down to this note value.
     SetGrid(NoteValue),
 }
