@@ -11,7 +11,7 @@ use crate::{
     Ticket, TimingJob,
 };
 use charter_audio::playback::{Analysis, AudioStatus, Loaded, OfFile};
-use charter_core::{LaneIndex, RulesetPlugin, Tick, TimeShift};
+use charter_core::{LaneIndex, ResolvedTime, RulesetPlugin, Tick};
 use charter_editor::editing::{fresh_timing, nudge_bpm, pattern};
 use charter_editor::file_flow::SaveLocation;
 use charter_editor::playback::{Mode, Rate};
@@ -183,8 +183,8 @@ struct HeldNote {
     lane: LaneIndex,
     /// Beat-grid tick where the tap was placed.
     start: Tick,
-    /// Signed audio-time shift at key down; absent outside playback.
-    pressed_at: Option<TimeShift>,
+    /// Audio moment at key down; absent outside playback.
+    pressed_at: Option<ResolvedTime>,
 }
 
 /// Editing state carried across lane-key actions and playhead answers.
@@ -226,7 +226,7 @@ impl Typing {
     }
 
     /// Remember a newly placed tap until its lane key comes up.
-    fn hold(&mut self, lane: LaneIndex, start: Tick, pressed_at: Option<TimeShift>) {
+    fn hold(&mut self, lane: LaneIndex, start: Tick, pressed_at: Option<ResolvedTime>) {
         self.held.push(HeldNote {
             lane,
             start,
@@ -265,7 +265,7 @@ impl Typing {
     fn grow(
         &self,
         song: &mut charter_editor::Song,
-        now: charter_core::ResolvedTime,
+        now: ResolvedTime,
         lane: Option<LaneIndex>,
     ) -> Option<String> {
         let active = self
@@ -475,8 +475,9 @@ impl Session {
             Action::Here(tick, action) => {
                 if let Some(was) = self.song().map(charter_editor::Song::cursor) {
                     self.with_song(|song| song.jump_to(tick));
-                    self.update(*action);
+                    let outcome = self.update(*action);
                     self.with_song(|song| song.jump_to(was));
+                    return outcome;
                 }
             }
             Action::PasteHere(tick) => {

@@ -61,8 +61,8 @@ impl Session {
             if note == Note::Tap {
                 let pressed_at = playing
                     .then(|| {
-                        let now = song.timing().time_at(song.cursor()).seconds();
-                        TimeShift::from_seconds(now - input_latency)
+                        TimeShift::from_seconds(input_latency)
+                            .map(|latency| song.timing().time_at(song.cursor()) - latency)
                     })
                     .flatten();
                 typing.hold(lane, at, pressed_at);
@@ -201,6 +201,25 @@ mod tests {
                 .iter()
                 .any(|marker| marker.tick == at)
         );
+    }
+
+    #[test]
+    fn menu_action_returns_its_inner_outcome() {
+        let mut session = Session::new(PLUGINS);
+        session.install(OpenSong::new(Song::new(demo::song(), PLUGINS), None, None));
+        let cursor = session.song().unwrap().cursor();
+        let edit = crate::Edit::TailBpm {
+            bpm: charter_core::Bpm::try_from(137.0).unwrap(),
+            merge: false,
+        };
+        assert!(matches!(
+            session.update(Action::Here(
+                Tick::new(7680),
+                Box::new(Action::Timing(edit))
+            )),
+            Some(Outcome::TimingEdited(None))
+        ));
+        assert_eq!(session.song().unwrap().cursor(), cursor);
     }
 
     #[test]

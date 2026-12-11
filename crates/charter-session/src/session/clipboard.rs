@@ -99,9 +99,9 @@ impl Session {
             .ticks_per_beat
             .note_length(song.snap())
             .map_or(0, |step| i64::from(u32::from(step)));
-        let ticks = i32::try_from(i64::from(snaps).saturating_mul(step)).unwrap_or(i32::MAX);
+        let ticks = i64::from(snaps).saturating_mul(step);
         self.message = song
-            .move_selection(TickOffset::new(i64::from(ticks)), lanes)
+            .move_selection(TickOffset::new(ticks), lanes)
             .err()
             .map(refused);
     }
@@ -447,6 +447,24 @@ mod tests {
         assert_eq!(
             session.message(),
             Some("The clipboard holds no notes: copy some first (Ctrl+C).")
+        );
+    }
+
+    #[test]
+    fn huge_negative_snap_shift_refuses_instead_of_wrapping_forward() {
+        let mut session =
+            crate::test_support::opened(Path::new("four.json"), crate::test_support::four_taps());
+        let before = session.song().unwrap().chart().unwrap().objects.clone();
+        session.update(Action::SelectAll);
+        session.update(Action::ShiftSelection {
+            snaps: i32::MIN,
+            lanes: charter_core::LaneOffset::new(0),
+        });
+        assert_eq!(session.song().unwrap().chart().unwrap().objects, before);
+        assert!(
+            session
+                .message()
+                .is_some_and(|why| why.starts_with("Refused:"))
         );
     }
 }

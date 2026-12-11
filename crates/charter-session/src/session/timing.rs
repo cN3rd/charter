@@ -99,11 +99,16 @@ fn found_message(song: &charter_editor::Song) -> String {
         .bpm_at(first.tick)
         .map_or_else(String::new, |bpm| format!("{bpm} BPM "));
     let seconds = charter_core::ResolvedTime::from(first.seconds).seconds();
-    let sign = if seconds < 0.0 { "-" } else { "" };
+    let total_ms = (seconds.abs() * 1000.0).round();
+    let sign = if seconds < 0.0 && total_ms > 0.0 {
+        "-"
+    } else {
+        ""
+    };
     let from = format!(
         "{sign}{:02.0}:{:06.3}",
-        seconds.abs().div_euclid(60.0),
-        seconds.abs().rem_euclid(60.0)
+        total_ms.div_euclid(60_000.0),
+        total_ms.rem_euclid(60_000.0) / 1000.0
     );
     let sections = match timing.anchors.len() {
         1 => "one section".to_owned(),
@@ -248,6 +253,22 @@ mod tests {
         );
         session.update(Action::ReviewFoundTiming(true));
         assert_eq!(session.song().unwrap().document().document().timing, found);
+    }
+
+    #[test]
+    fn found_message_carries_rounded_milliseconds_into_the_next_minute() {
+        for (seconds, expected) in [(59.9999, "01:00.000"), (-59.9999, "-01:00.000")] {
+            let mut document = demo::song().document().clone();
+            document.timing.anchors = vec![charter_core::Anchor {
+                tick: Tick::new(0),
+                seconds: Origin::try_from(seconds).unwrap(),
+            }];
+            let valid = charter_core::ValidDocument::new(document).unwrap();
+            let song = Song::new(valid, PLUGINS);
+            let message = found_message(&song);
+            assert!(message.contains(expected), "{seconds}: {message}");
+            assert!(!message.contains("60.000"), "{seconds}: {message}");
+        }
     }
 
     #[test]

@@ -138,6 +138,10 @@ impl Session {
                 });
             }
             Pending::Export { path } => {
+                if self.files.export_ticket().is_some() {
+                    self.message = Some("An export is already in progress".to_owned());
+                    return;
+                }
                 let Some(song) = self.song() else { return };
                 let audio = self.audio_file();
                 let seconds = self
