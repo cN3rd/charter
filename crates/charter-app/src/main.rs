@@ -136,6 +136,7 @@ fn main() -> eframe::Result {
                     finder: finder::Finder::new(eframe::storage_dir(APP)),
                     ffmpeg: Ffmpeg::new(eframe::storage_dir(APP)),
                     disk: disk::Real,
+                    export: None,
                 },
             };
             let mut answers = Vec::new();
@@ -253,6 +254,7 @@ fn picture(bytes: Vec<u8>) -> Option<Picture> {
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU32;
+    use std::sync::{Arc, Mutex, mpsc};
 
     use charter_core::{
         Extensions, FileName, Metadata, NewChart, NewSong, ResourcePath, SongResource,
@@ -269,6 +271,73 @@ mod tests {
         "charts": [ { "name": "Easy", "lanes": 4 } ] }"#;
 
     use crate::test_support::{files, host};
+
+    #[derive(Debug, Clone)]
+    struct WorkerDisk {
+        files: Arc<Mutex<Memory>>,
+        started: mpsc::Sender<std::thread::ThreadId>,
+        release: Arc<Mutex<mpsc::Receiver<()>>>,
+        finished: mpsc::Sender<()>,
+    }
+
+    impl Drop for WorkerDisk {
+        fn drop(&mut self) {
+            self.finished.send(()).unwrap_or(());
+        }
+    }
+
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "a poisoned test lock or a dropped test gate should fail the worker test immediately"
+    )]
+    impl Disk for WorkerDisk {
+        fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+            self.files.lock().unwrap().read(path)
+        }
+        fn write(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+            self.started.send(std::thread::current().id()).unwrap();
+            self.release.lock().unwrap().recv().unwrap();
+            self.files.lock().unwrap().write(path, bytes)
+        }
+        fn sync_file(&self, path: &Path) -> std::io::Result<()> {
+            self.files.lock().unwrap().sync_file(path)
+        }
+        fn sync_parent(&self, path: &Path) -> std::io::Result<()> {
+            self.files.lock().unwrap().sync_parent(path)
+        }
+        fn export_worker(&self) -> Option<Box<dyn Disk + Send>> {
+            Some(Box::new(self.clone()))
+        }
+        fn rename(&self, transfer: disk::Transfer<'_>) -> std::io::Result<()> {
+            self.files.lock().unwrap().rename(transfer)
+        }
+        fn remove(&self, path: &Path) -> std::io::Result<()> {
+            self.files.lock().unwrap().remove(path)
+        }
+        fn copy(&self, transfer: disk::Transfer<'_>) -> std::io::Result<()> {
+            self.files.lock().unwrap().copy(transfer)
+        }
+        fn make_folder(&self, path: &Path) -> std::io::Result<()> {
+            self.files.lock().unwrap().make_folder(path)
+        }
+        fn exists(&self, path: &Path) -> bool {
+            self.files.lock().unwrap().exists(path)
+        }
+        fn list(&self, folder: &Path) -> std::io::Result<Vec<PathBuf>> {
+            self.files.lock().unwrap().list(folder)
+        }
+        fn convert_m4a(
+            &self,
+            ffmpeg: Option<&Path>,
+            transfer: disk::Transfer<'_>,
+            conversion: disk::M4aConversion,
+        ) -> std::io::Result<()> {
+            self.files
+                .lock()
+                .unwrap()
+                .convert_m4a(ffmpeg, transfer, conversion)
+        }
+    }
 
     #[test]
     fn a_song_named_on_the_command_line_opens_by_its_absolute_path() {
@@ -1218,12 +1287,28 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_companion_refuses_the_import_instead_of_omitting_it() {
+        let path = "/t/notes.mid";
+        let companion = "/t/info.plist";
+        let mut host = host(Memory {
+            unreadable: vec![PathBuf::from(companion)],
+            ..Memory::with(&[(path, b"MThd"), (companion, b"private")])
+        });
+        host.read_import(Path::new(path), &[FileName::new("info.plist").unwrap()]);
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::Refused { path: refused, why, not_found: false }]
+                if refused == Path::new(companion) && why.contains("access denied"))
+        );
+    }
+
+    #[test]
     fn an_export_is_written_whole_or_its_failure_reported() {
         let mut host = host(Memory {
             unwritable: vec![PathBuf::from("/full/notes.mid.partial")],
             ..Memory::default()
         });
         let export = |path: &str| Request::WriteExport {
+            ticket: test_support::ticket(),
             path: PathBuf::from(path),
             bytes: b"MThd".to_vec(),
             beside: Vec::new(),
@@ -1235,12 +1320,236 @@ mod tests {
             b"MThd"
         );
         assert!(
-            matches!(host.answers.as_slice(), [Answer::ExportWritten { path }] if path == Path::new("/out/notes.mid"))
+            matches!(host.answers.as_slice(), [Answer::ExportWritten { path, .. }] if path == Path::new("/out/notes.mid"))
         );
         host.answers.clear();
         host.handle_requests(vec![export("/full/notes.mid")]);
         assert!(
-            matches!(host.answers.as_slice(), [Answer::ExportFailed { path, why }] if path == Path::new("/full/notes.mid") && why.contains("the disk is full"))
+            matches!(host.answers.as_slice(), [Answer::ExportFailed { path, why, .. }] if path == Path::new("/full/notes.mid") && why.contains("the disk is full"))
+        );
+    }
+
+    #[test]
+    fn a_disconnected_export_worker_reports_failure_instead_of_waiting_forever() {
+        let mut host = host(Memory::default());
+        let (send, receive) = mpsc::channel();
+        drop(send);
+        let ticket = test_support::ticket();
+        host.export = Some((ticket, PathBuf::from("/out/notes.mid"), receive));
+        let mut answers = Vec::new();
+        assert!(!host.update_export(&mut answers));
+        assert!(host.export.is_none());
+        assert!(
+            matches!(answers.as_slice(), [Answer::ExportFailed { ticket: failed, path, why }]
+                if *failed == ticket && path == Path::new("/out/notes.mid") && why.contains("worker stopped"))
+        );
+    }
+
+    #[test]
+    fn an_owned_export_worker_finishes_off_thread_and_rejects_a_busy_export() {
+        let (started, entered) = mpsc::channel();
+        let (release, proceed) = mpsc::channel();
+        let (finished, done) = mpsc::channel();
+        let disk = WorkerDisk {
+            files: Arc::new(Mutex::new(Memory::default())),
+            started,
+            release: Arc::new(Mutex::new(proceed)),
+            finished,
+        };
+        let mut service = Service {
+            recovery: Recovery::new(Some(PathBuf::from("/data"))),
+            player: player::Player::default(),
+            finder: finder::Finder::default(),
+            ffmpeg: Ffmpeg::default(),
+            disk,
+            export: None,
+        };
+        let session = charter_session::Session::default();
+        let first = test_support::ticket();
+        let second = test_support::ticket();
+        let mut answers = Vec::new();
+        let request = |ticket, path: &str| Request::WriteExport {
+            ticket,
+            path: PathBuf::from(path),
+            bytes: b"MThd".to_vec(),
+            beside: Vec::new(),
+            resources: Vec::new(),
+        };
+        service.serve(&session, request(first, "/out/first.mid"), &mut answers);
+        assert_ne!(entered.recv().unwrap(), std::thread::current().id());
+        assert!(answers.is_empty());
+        service.serve(&session, request(second, "/out/second.mid"), &mut answers);
+        assert!(
+            matches!(answers.as_slice(), [Answer::ExportFailed { path, why, .. }]
+                if path == Path::new("/out/second.mid") && why.contains("still running"))
+        );
+        assert!(service.export.is_some());
+        release.send(()).unwrap();
+        done.recv().unwrap();
+        assert!(!service.update_export(&mut answers));
+        assert!(service.export.is_none());
+        assert_eq!(
+            service.disk.read(Path::new("/out/first.mid")).unwrap(),
+            b"MThd"
+        );
+        assert!(!service.disk.exists(Path::new("/out/second.mid")));
+        assert!(
+            matches!(answers.last(), Some(Answer::ExportWritten { path, .. })
+                if path == Path::new("/out/first.mid"))
+        );
+    }
+
+    #[test]
+    fn an_existing_export_stage_is_not_overwritten_or_removed() {
+        let mut host = host(Memory::with(&[
+            ("/out/notes.mid", b"old"),
+            ("/out/notes.mid.partial", b"another export"),
+        ]));
+        host.handle_requests(vec![Request::WriteExport {
+            ticket: test_support::ticket(),
+            path: PathBuf::from("/out/notes.mid"),
+            bytes: b"new".to_vec(),
+            beside: Vec::new(),
+            resources: Vec::new(),
+        }]);
+        assert_eq!(
+            host.disk.get("/out/notes.mid").as_deref(),
+            Some(&b"old"[..])
+        );
+        assert_eq!(
+            host.disk.get("/out/notes.mid.partial").as_deref(),
+            Some(&b"another export"[..])
+        );
+        assert!(matches!(
+            host.answers.as_slice(),
+            [Answer::ExportFailed { .. }]
+        ));
+    }
+
+    #[test]
+    fn undeletable_export_stage_reports_original_preparation_error_and_leftover() {
+        let stage = "/out/notes.mid.partial";
+        let mut host = host(Memory {
+            unremovable: vec![PathBuf::from(stage)],
+            ..Memory::with(&[("/out/notes.mid", b"old track")])
+        });
+        host.handle_requests(vec![Request::WriteExport {
+            ticket: test_support::ticket(),
+            path: PathBuf::from("/out/notes.mid"),
+            bytes: b"new track".to_vec(),
+            beside: Vec::new(),
+            resources: vec![(
+                PathBuf::from("/songs/gone.png"),
+                PathBuf::from("/out/artwork.png"),
+                SongResource::Artwork,
+            )],
+        }]);
+        assert_eq!(
+            host.disk.get("/out/notes.mid").as_deref(),
+            Some(&b"old track"[..])
+        );
+        assert_eq!(host.disk.get(stage).as_deref(), Some(&b"new track"[..]));
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::ExportFailed { path, why, .. }]
+                if path == Path::new("/out/artwork.png")
+                    && why.contains("gone.png is not there")
+                    && why.contains(stage)
+                    && why.contains("remove failed"))
+        );
+    }
+
+    #[test]
+    fn undeletable_nested_export_stage_reports_its_leftover() {
+        let nested = "/out/audio.m4a.partial.partial";
+        let mut host = host(Memory {
+            partial_copy_fail: true,
+            unremovable: vec![PathBuf::from(nested)],
+            ..Memory::with(&[
+                ("/out/notes.mid", b"old track"),
+                ("/songs/audio.ogg", b"audio"),
+            ])
+        });
+        host.handle_requests(vec![Request::WriteExport {
+            ticket: test_support::ticket(),
+            path: PathBuf::from("/out/notes.mid"),
+            bytes: b"new track".to_vec(),
+            beside: Vec::new(),
+            resources: vec![(
+                PathBuf::from("/songs/audio.ogg"),
+                PathBuf::from("/out/audio.m4a"),
+                SongResource::Audio,
+            )],
+        }]);
+        assert_eq!(
+            host.disk.get("/out/notes.mid").as_deref(),
+            Some(&b"old track"[..])
+        );
+        assert!(host.disk.get(nested).is_some());
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::ExportFailed { path, why, .. }]
+                if path == Path::new("/out/audio.m4a")
+                    && why.contains("disk is full")
+                    && why.contains(nested)
+                    && why.contains("remove failed"))
+        );
+    }
+
+    #[test]
+    fn preexisting_nested_export_stage_is_preserved() {
+        let nested = "/out/audio.m4a.partial.partial";
+        let mut host = host(Memory::with(&[
+            ("/out/notes.mid", b"old track"),
+            ("/songs/audio.ogg", b"audio"),
+            (nested, b"other job"),
+        ]));
+        host.handle_requests(vec![Request::WriteExport {
+            ticket: test_support::ticket(),
+            path: PathBuf::from("/out/notes.mid"),
+            bytes: b"new track".to_vec(),
+            beside: Vec::new(),
+            resources: vec![(
+                PathBuf::from("/songs/audio.ogg"),
+                PathBuf::from("/out/audio.m4a"),
+                SongResource::Audio,
+            )],
+        }]);
+        assert_eq!(host.disk.get(nested).as_deref(), Some(&b"other job"[..]));
+        assert_eq!(
+            host.disk.get("/out/notes.mid").as_deref(),
+            Some(&b"old track"[..])
+        );
+        assert!(matches!(
+            host.answers.as_slice(),
+            [Answer::ExportFailed { .. }]
+        ));
+    }
+
+    #[test]
+    fn undeletable_export_stage_reports_publication_error_and_leftover() {
+        let stage = "/out/notes.mid.partial";
+        let mut host = host(Memory {
+            stuck: true,
+            unremovable: vec![PathBuf::from(stage)],
+            ..Memory::with(&[("/out/notes.mid", b"old track")])
+        });
+        host.handle_requests(vec![Request::WriteExport {
+            ticket: test_support::ticket(),
+            path: PathBuf::from("/out/notes.mid"),
+            bytes: b"new track".to_vec(),
+            beside: Vec::new(),
+            resources: Vec::new(),
+        }]);
+        assert_eq!(
+            host.disk.get("/out/notes.mid").as_deref(),
+            Some(&b"old track"[..])
+        );
+        assert_eq!(host.disk.get(stage).as_deref(), Some(&b"new track"[..]));
+        assert!(
+            matches!(host.answers.as_slice(), [Answer::ExportFailed { path, why, .. }]
+                if path == Path::new("/out/notes.mid")
+                    && why.contains("move failed")
+                    && why.contains(stage)
+                    && why.contains("remove failed"))
         );
     }
 
@@ -1305,7 +1614,7 @@ mod tests {
         for answer in std::mem::take(&mut host.answers) {
             host.session.answer(answer);
         }
-        assert!(files(&host, "/second/taptrack.ttr2_track"));
+        assert!(!files(&host, "/second/taptrack.ttr2_track"));
         assert!(
             host.session
                 .failure()
@@ -1319,10 +1628,13 @@ mod tests {
         let mut host = host(Memory::with(&[
             ("/songs/song.mp3", b"new audio"),
             ("/out/sudo.track/audio.m4a", b"old audio"),
+            ("/out/sudo.track/taptrack.ttr2_track", b"old track"),
+            ("/out/sudo.track/info.plist", b"old info"),
         ]));
         let folder = PathBuf::from("/out/sudo.track");
         host.ffmpeg.binary = Some("/tools/ffmpeg".into());
         host.handle_requests(vec![Request::WriteExport {
+            ticket: test_support::ticket(),
             path: folder.join("taptrack.ttr2_track"),
             bytes: b"bplist00".to_vec(),
             beside: vec![(folder.join("info.plist"), b"<plist/>".to_vec())],
@@ -1340,9 +1652,9 @@ mod tests {
             ],
         }]);
         let read = |name: &str| host.disk.read(&folder.join(name)).unwrap();
-        assert_eq!(read("taptrack.ttr2_track"), b"bplist00");
-        assert_eq!(read("info.plist"), b"<plist/>");
-        assert_eq!(read("audio.m4a"), b"aac:new audio");
+        assert_eq!(read("taptrack.ttr2_track"), b"old track");
+        assert_eq!(read("info.plist"), b"old info");
+        assert_eq!(read("audio.m4a"), b"old audio");
         assert!(
             matches!(host.answers.as_slice(), [Answer::ExportFailed { path, .. }] if path == &folder.join("artwork.png"))
         );
@@ -1358,6 +1670,7 @@ mod tests {
         let mut host = host(Memory::with(&[("/songs/cover.jpg", &encoded.into_inner())]));
         let folder = PathBuf::from("/out/track");
         host.handle_requests(vec![Request::WriteExport {
+            ticket: test_support::ticket(),
             path: folder.join("taptrack.ttr2_track"),
             bytes: b"bplist00".to_vec(),
             beside: Vec::new(),
@@ -1384,7 +1697,7 @@ mod tests {
             assert_eq!(canvas.get_pixel(centre, centre).0[3], 255);
         }
         assert!(
-            matches!(host.answers.as_slice(), [Answer::ExportWritten { path }] if path == &folder.join("taptrack.ttr2_track"))
+            matches!(host.answers.as_slice(), [Answer::ExportWritten { path, .. }] if path == &folder.join("taptrack.ttr2_track"))
         );
     }
 
@@ -1392,6 +1705,7 @@ mod tests {
     fn audio_that_cannot_be_encoded_is_reported_and_leaves_no_partial_file() {
         let mut host = host(Memory::with(&[("/songs/song.ogg", b"vorbis")]));
         host.handle_requests(vec![Request::WriteExport {
+            ticket: test_support::ticket(),
             path: PathBuf::from("/out/taptrack.ttr2_track"),
             bytes: b"bplist00".to_vec(),
             beside: Vec::new(),
@@ -1402,10 +1716,10 @@ mod tests {
             )],
         }]);
         assert!(
-            matches!(host.answers.as_slice(), [Answer::ExportFailed { path, why }] if path == Path::new("/out/audio.m4a") && why == "ffmpeg was found neither at the configured path nor on the PATH")
+            matches!(host.answers.as_slice(), [Answer::ExportFailed { path, why, .. }] if path == Path::new("/out/audio.m4a") && why == "ffmpeg was found neither at the configured path nor on the PATH")
         );
         assert!(!host.disk.exists(Path::new("/out/audio.m4a.partial")));
-        assert!(host.disk.exists(Path::new("/out/taptrack.ttr2_track")));
+        assert!(!host.disk.exists(Path::new("/out/taptrack.ttr2_track")));
     }
 
     #[test]
@@ -1413,6 +1727,7 @@ mod tests {
         let mut host = host(Memory::with(&[("/songs/song.ogg", b"vorbis")]));
         host.ffmpeg.binary = Some("/tools/ffmpeg".into());
         host.handle_requests(vec![Request::WriteExport {
+            ticket: test_support::ticket(),
             path: PathBuf::from("/out/taptrack.ttr2_track"),
             bytes: b"bplist00".to_vec(),
             beside: Vec::new(),
@@ -1440,6 +1755,7 @@ mod tests {
         let mut host = host(Memory::with(&[("/songs/song.m4a", &mp3)]));
         host.ffmpeg.binary = Some("/tools/ffmpeg".into());
         host.handle_requests(vec![Request::WriteExport {
+            ticket: test_support::ticket(),
             path: PathBuf::from("/out/taptrack.ttr2_track"),
             bytes: b"bplist00".to_vec(),
             beside: Vec::new(),

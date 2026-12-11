@@ -1,7 +1,7 @@
 //! Plugin format selection, imports and export plans independent of dialogs.
 
 use super::Session;
-use crate::{Discard, FormatId, Request};
+use crate::{Discard, FormatId, Request, Ticket};
 use charter_audio::playback::Loaded;
 use charter_core::FileName;
 use charter_editor::Song;
@@ -157,6 +157,7 @@ impl Session {
                     });
                 match plugin.export_song(index, song.document(), seconds) {
                     Ok(exported) => {
+                        let ticket = self.mint_ticket();
                         let plan = exchange::export_plan(
                             exported,
                             path,
@@ -168,8 +169,10 @@ impl Session {
                             message: plan.message,
                             path: plan.path.clone(),
                         });
+                        self.export_ticket = Some(ticket);
                         self.failure = Some(format!("Exporting {name}…"));
                         self.request(Request::WriteExport {
+                            ticket,
                             path: plan.path,
                             bytes: plan.bytes,
                             beside: plan.beside,
@@ -183,15 +186,50 @@ impl Session {
     }
 
     /// Announce completion only after the matching export is written.
-    pub(crate) fn export_written(&mut self, path: &Path) {
+    pub(crate) fn export_written(&mut self, ticket: Ticket, path: &Path) {
+        if self.export_ticket != Some(ticket) {
+            return;
+        }
         if let Some(written) = self.files.exporting.take_if(|pending| pending.path == path) {
+            self.export_ticket = None;
             self.failure = Some(written.message);
         }
     }
 
     /// Report a failed export and forget the pending success message.
-    pub(crate) fn export_failed(&mut self, path: &Path, why: &str) {
+    pub(crate) fn export_failed(&mut self, ticket: Ticket, path: &Path, why: &str) {
+        if self.export_ticket != Some(ticket) {
+            return;
+        }
+        self.export_ticket = None;
         self.files.exporting = None;
         self.failure = Some(format!("{} was not written: {why}", path.display()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Answer;
+    use std::path::PathBuf;
+
+    #[test]
+    fn stale_export_failure_does_not_consume_a_newer_success() {
+        let mut session = Session::default();
+        session.files.exporting = Some(Exporting {
+            path: PathBuf::from("new.chart"),
+            message: "Exported new chart".to_owned(),
+        });
+        session.export_ticket = Some(Ticket(2));
+        session.answer(Answer::ExportFailed {
+            ticket: Ticket(1),
+            path: PathBuf::from("old.chart"),
+            why: "disk full".to_owned(),
+        });
+        session.answer(Answer::ExportWritten {
+            ticket: Ticket(2),
+            path: PathBuf::from("new.chart"),
+        });
+        assert_eq!(session.failure.as_deref(), Some("Exported new chart"));
     }
 }

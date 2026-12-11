@@ -114,7 +114,7 @@ pub struct Clipboard {
 pub struct Opened {
     /// The song, its file and its recovery bookkeeping.
     pub editing: OpenSong,
-    /// Save requested during the current frame.
+    /// Last save requested since host work was drained.
     pub saving: Option<SaveLocation>,
     /// In-progress lane-key chord and hold placement.
     pub typing: Typing,
@@ -173,6 +173,8 @@ pub struct Session {
     audio_ticket: Option<Ticket>,
     /// Results of this installation alone may affect the session.
     ffmpeg_ticket: Option<Ticket>,
+    /// Only this export's completion may affect the session.
+    export_ticket: Option<Ticket>,
     /// Audio file the host was last asked to load.
     wanted_audio: Option<std::path::PathBuf>,
     /// The message shown to the user after an error or refused edit.
@@ -304,7 +306,6 @@ impl Session {
             } => {
                 self.finish_frame_transport(cursor_before, pointer_down);
                 self.follow_artwork();
-                self.flush_save();
             }
             Action::ReviewFoundTiming(use_it) => self.review_found_timing(use_it),
             Action::AnswerWeights(accept) => self.answer_weights(accept),
@@ -482,8 +483,8 @@ impl Session {
                 self.import_song(&path, bytes, companions);
             }
             Answer::ExportedSong { path } => self.export_song(&path),
-            Answer::ExportWritten { path } => self.export_written(&path),
-            Answer::ExportFailed { path, why } => self.export_failed(&path, &why),
+            Answer::ExportWritten { ticket, path } => self.export_written(ticket, &path),
+            Answer::ExportFailed { ticket, path, why } => self.export_failed(ticket, &path, &why),
             Answer::Autosaved {
                 generation,
                 revision,
@@ -725,6 +726,7 @@ impl Session {
 
     /// Replace the song and invalidate its old view state.
     pub(crate) fn install(&mut self, editing: OpenSong) {
+        self.export_ticket = None;
         self.timing_ticket = None;
         self.audio_ticket = None;
         self.wanted_audio = None;
@@ -760,6 +762,12 @@ impl Session {
     #[must_use]
     pub const fn ffmpeg_ticket(&self) -> Option<Ticket> {
         self.ffmpeg_ticket
+    }
+
+    /// The export the host may still report.
+    #[must_use]
+    pub const fn export_ticket(&self) -> Option<Ticket> {
+        self.export_ticket
     }
 
     /// This session for a window where dropped files never arrive, as under Wayland, which
@@ -819,8 +827,15 @@ impl Session {
         true
     }
 
-    /// Take the pending host work in insertion order.
+    /// Synchronize artwork and flush pending saves, then take host requests in insertion order.
+    ///
+    /// A save requested by [`Action::Save`] or [`Action::SaveAs`] is coalesced until this
+    /// drain. Edits made after the save action but before the drain are included; the last
+    /// save destination wins. Draining again without new work emits no duplicate requests.
+    /// Callers need not send [`Action::EndFrame`] to save a song.
     pub fn take_requests(&mut self) -> Vec<Request> {
+        self.follow_artwork();
+        self.flush_save();
         std::mem::take(&mut self.requests)
     }
 

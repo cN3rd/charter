@@ -25,9 +25,12 @@ the new file was published but its durability is uncertain; it does not mean the
 there. On Windows, the file is flushed, but the safe standard-library interface cannot flush the
 directory, so persistence of the rename across power loss is not guaranteed.
 
-An export to another program's format says it is exporting while its files are written, and
-reports success only once the main file, the files beside it and the copied resources are all
-written. If one fails, charter names the file that was not written instead.
+An export to another program's format runs in the background. Charter prepares the main file,
+companions and resources before replacing any destination. If preparation fails, the previous
+export stays intact. Resources publish before the main file, and success is reported only after
+every file is published. Replacing several files cannot be atomic: a publication failure names
+the failed file and warns that some outputs may already have changed. Check that destination
+before using it, or retry into an empty folder. Only one export runs at a time.
 
 Once a song has been saved and its audio sits inside the song's own folder, charter keeps what
 it works out from that audio — the waveform and the onsets — in a `cache` folder beside it, so

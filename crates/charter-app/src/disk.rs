@@ -78,6 +78,10 @@ pub(crate) trait Disk {
     /// Flushes the published file's parent directory where supported. On Windows the standard
     /// library cannot flush directories; successful saves there guarantee only a synced file.
     fn sync_parent(&self, path: &Path) -> io::Result<()>;
+    /// An independent disk handle that may serve an export on a worker thread.
+    fn export_worker(&self) -> Option<Box<dyn Disk + Send>> {
+        None
+    }
     /// Moves a file from `transfer.from` to `transfer.to`.
     ///
     /// # Errors
@@ -151,6 +155,9 @@ impl Disk for Real {
             // safe OS-backed directory flush when the platform exposes one without new unsafe.
             Ok(())
         }
+    }
+    fn export_worker(&self) -> Option<Box<dyn Disk + Send>> {
+        Some(Box::new(Self))
     }
 
     fn rename(&self, transfer: Transfer<'_>) -> io::Result<()> {
@@ -537,6 +544,10 @@ pub(crate) mod memory {
         }
     }
 
+    #[expect(
+        clippy::missing_trait_methods,
+        reason = "in-memory tests deliberately use the default without a background export worker"
+    )]
     impl Disk for Memory {
         fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
             if self.unreadable.iter().any(|refused| refused == path) {

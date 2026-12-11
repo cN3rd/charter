@@ -34,6 +34,12 @@ decoded audio or a found tempo. Both return a typed `Outcome` for the little the
 reply, such as uploading a spectrum texture. Nothing here depends on egui, so the session is
 tested headless.
 
+`take_requests()` is the save flush point: it synchronizes artwork, serializes the last staged
+save against the latest edits, and drains host work in order. A headless caller can send `Save`
+or `SaveAs` and drain requests without sending a UI frame action. Several save actions before
+one drain coalesce to the last destination; another drain without new work emits no duplicate
+save. `EndFrame` remains for view-input transport and artwork-preview updates, not saving.
+
 `charter-ui` is the view. Each frame, its `Window` borrows the session to draw and turns input
 into actions. It keeps only drawing state: per-song notefield state rebuilt when the session
 changes songs, editable drafts, textures, held keys and which windows are open. Facts it alone
@@ -49,7 +55,7 @@ Timing searches, audio loads and ffmpeg installs keep the session-issued ticket 
 receivers. Their answers pair that ticket with a result specific to the job kind; an untagged
 worker result cannot reach the session. Superseded answers are ignored, and dropping the old
 receiver lets its worker stop at the next checkpoint.
-The recovery host asks for
+Exports also carry tickets and run one at a time on an owned worker. The recovery host asks for
 an immutable `RecoveryPlan`; planning advances deadline bookkeeping without exposing a mutable
 song. Only an answer acknowledging the same song generation and revision marks a recovery write
 complete.

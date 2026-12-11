@@ -138,6 +138,7 @@ pub(crate) fn host(disk: Memory) -> TestHost {
             player: Player::default(),
             finder: Finder::default(),
             ffmpeg: Ffmpeg::default(),
+            export: None,
             disk,
         },
         answers: Vec::new(),

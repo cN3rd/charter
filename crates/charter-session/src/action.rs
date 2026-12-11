@@ -260,8 +260,9 @@ pub enum Action {
     Fail(String),
     /// Hides the message shown to the user.
     DismissFailure,
-    /// Ends a frame of input: seeks if the cursor moved while playing, follows sound changes
-    /// unless the pointer is still `down`, keeps artwork in step and sends a staged save.
+    /// Finishes a batch of view input: seeks if the cursor moved while playing, follows sound
+    /// changes unless the pointer is still `down`, and updates the artwork preview.
+    /// Saves flush when requests are drained; headless callers do not need this action to save.
     EndFrame {
         /// Where the cursor was before this frame's actions.
         cursor_before: Option<Tick>,

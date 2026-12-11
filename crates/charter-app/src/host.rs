@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use charter_core::{FileName, SongResource};
-use charter_session::{Action, Answer, Request, Saved, Session};
+use charter_session::{Action, Answer, Request, Saved, Session, Ticket};
 use charter_ui::Window;
 
 use crate::disk::Disk;
@@ -36,7 +36,12 @@ pub(crate) struct Service<D: Disk> {
     pub(crate) ffmpeg: Ffmpeg,
     /// File operations, replaceable with in-memory storage in tests.
     pub(crate) disk: D,
+    /// One owned export job; saves still run synchronously to preserve their revision ordering.
+    pub(crate) export: Option<(Ticket, PathBuf, std::sync::mpsc::Receiver<ExportResult>)>,
 }
+
+/// Export result with the path and reason if an output failed.
+type ExportResult = Result<(), (PathBuf, String)>;
 
 /// The audio files charter plays.
 const AUDIO: [&str; 7] = ["ogg", "mp3", "wav", "flac", "aac", "m4a", "mp4"];
@@ -60,6 +65,7 @@ impl<D: Disk + 'static> eframe::App for Host<D> {
         if self.service.player.update(&mut answers)
             | self.service.finder.update(&mut answers)
             | self.service.ffmpeg.update(&mut answers)
+            | self.service.update_export(&mut answers)
         {
             ui.ctx().request_repaint();
         }
@@ -273,11 +279,12 @@ impl<D: Disk> Service<D> {
             | Request::Rate(_)) => self.player.serve(&playback, answers),
             Request::Write { path, bytes } => self.write(session, path, &bytes, answers),
             Request::WriteExport {
+                ticket,
                 path,
                 bytes,
                 beside,
                 resources,
-            } => self.write_export(&path, &bytes, &beside, &resources, answers),
+            } => self.start_export(ticket, path, bytes, beside, resources, answers),
             Request::CopyAudio { from, to } => {
                 let transfer = disk::Transfer {
                     from: &from,
@@ -329,58 +336,70 @@ impl<D: Disk> Service<D> {
         }
     }
 
-    /// Write a game's export files, reporting each file that could not be written.
-    fn write_export(
-        &self,
-        path: &Path,
-        bytes: &[u8],
-        beside: &[(PathBuf, Vec<u8>)],
-        resources: &[(PathBuf, PathBuf, SongResource)],
+    /// Move the entire export plan to a worker when the disk has an owned worker handle.
+    fn start_export(
+        &mut self,
+        ticket: Ticket,
+        path: PathBuf,
+        bytes: Vec<u8>,
+        beside: Vec<(PathBuf, Vec<u8>)>,
+        resources: Vec<(PathBuf, PathBuf, SongResource)>,
         answers: &mut Vec<Answer>,
     ) {
-        let disk = &self.disk;
-        if let Some(folder) = path.parent()
-            && let Err(error) = disk.make_folder(folder)
-        {
+        if self.export.is_some() {
             return answers.push(Answer::ExportFailed {
-                path: folder.to_path_buf(),
-                why: chain(&error).to_string(),
+                ticket,
+                path,
+                why: "another export is still running".to_owned(),
             });
         }
-        let ffmpeg = self.ffmpeg.binary.as_deref();
-        let written = std::iter::once((path, bytes))
-            .chain(
-                beside
-                    .iter()
-                    .map(|(place, made)| (place.as_path(), made.as_slice())),
-            )
-            .map(|(place, made)| (place, disk::write_whole(disk, place, made)))
-            .chain(resources.iter().map(|(from, to, resource)| {
-                let transfer = disk::Transfer { from, to };
-                let result = match resource {
-                    SongResource::Audio | SongResource::Artwork => disk::copy_over(disk, transfer),
-                    SongResource::M4aAudio => disk::m4a_over(disk, ffmpeg, transfer),
-                    SongResource::SquareArtwork { side } => {
-                        disk::square_artwork_over(disk, transfer, *side)
-                    }
-                };
-                (to.as_path(), result)
-            }));
-        let mut failed = false;
-        for (place, result) in written {
-            if let Err(error) = result {
-                failed = true;
-                answers.push(Answer::ExportFailed {
-                    path: place.to_path_buf(),
-                    why: chain(&error).to_string(),
-                });
-            }
-        }
-        if !failed {
-            answers.push(Answer::ExportWritten {
-                path: path.to_path_buf(),
+        let ffmpeg = self.ffmpeg.binary.clone();
+        if let Some(disk) = self.disk.export_worker() {
+            let (send, receive) = std::sync::mpsc::channel();
+            let job_path = path.clone();
+            std::thread::spawn(move || {
+                let result = write_export(
+                    &*disk,
+                    ffmpeg.as_deref(),
+                    &path,
+                    &bytes,
+                    &beside,
+                    &resources,
+                );
+                drop(send.send(result));
             });
+            self.export = Some((ticket, job_path, receive));
+        } else {
+            let result = write_export(
+                &self.disk,
+                ffmpeg.as_deref(),
+                &path,
+                &bytes,
+                &beside,
+                &resources,
+            );
+            finish_export(ticket, path, result, answers);
         }
+    }
+
+    /// Deliver worker completion and keep polling while it is active.
+    pub(crate) fn update_export(&mut self, answers: &mut Vec<Answer>) -> bool {
+        let Some((ticket, path, receive)) = &self.export else {
+            return false;
+        };
+        let result = match receive.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return true,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err((
+                path.clone(),
+                "the export worker stopped before publishing its result; some files may have been replaced".to_owned(),
+            )),
+        };
+        let requested = *ticket;
+        let path = path.clone();
+        self.export = None;
+        finish_export(requested, path, result, answers);
+        false
     }
 
     /// Read the song at `path`, or report the read failure.
@@ -559,8 +578,7 @@ impl<D: Disk> Service<D> {
         self.write(session, file, bytes, answers);
     }
 
-    /// Hands the window the song at `path` to import with those of the `companions` beside it
-    /// that can be read, or says why the song could not be.
+    /// Hands the window the song and its available companions, or reports a read failure.
     pub(crate) fn read_import(
         &self,
         path: &Path,
@@ -578,16 +596,23 @@ impl<D: Disk> Service<D> {
             }
         };
         let folder = path.parent().unwrap_or_else(|| Path::new(""));
-        // A companion missing or unreadable is one the format goes without.
-        let found = companions
-            .iter()
-            .filter_map(|name| {
-                Some((
-                    name.clone(),
-                    self.disk.read(&folder.join(name.as_str())).ok()?,
-                ))
-            })
-            .collect();
+        let mut found = std::collections::BTreeMap::new();
+        for name in companions {
+            let companion = folder.join(name.as_str());
+            match self.disk.read(&companion) {
+                Ok(companion_bytes) => {
+                    found.insert(name.clone(), companion_bytes);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return answers.push(Answer::Refused {
+                        path: companion,
+                        why: error.to_string(),
+                        not_found: false,
+                    });
+                }
+            }
+        }
         answers.push(Answer::ImportedSong {
             path: path.to_path_buf(),
             bytes,
@@ -621,6 +646,149 @@ impl<D: Disk> Service<D> {
             Ok(None) => {}
             Err(why) => answers.push(Answer::Failed { why }),
         }
+    }
+}
+
+/// Prepare all files beside their destinations before publishing. The main track publishes last.
+fn write_export(
+    disk: &(impl Disk + ?Sized),
+    ffmpeg: Option<&Path>,
+    path: &Path,
+    bytes: &[u8],
+    beside: &[(PathBuf, Vec<u8>)],
+    resources: &[(PathBuf, PathBuf, SongResource)],
+) -> ExportResult {
+    let destinations: Vec<&Path> = std::iter::once(path)
+        .chain(beside.iter().map(|(to, _)| to.as_path()))
+        .chain(resources.iter().map(|(_, to, _)| to.as_path()))
+        .collect();
+    let stages: Vec<PathBuf> = destinations
+        .iter()
+        .map(|to| disk::partial_path(to))
+        .collect();
+    let nested: Vec<PathBuf> = resources
+        .iter()
+        .map(|(_, to, _)| disk::partial_path(&disk::partial_path(to)))
+        .collect();
+    let mut distinct = std::collections::HashSet::new();
+    if destinations.iter().any(|to| !distinct.insert(*to))
+        || stages.iter().chain(&nested).any(|stage| {
+            !distinct.insert(stage.as_path()) || resources.iter().any(|(from, _, _)| from == stage)
+        })
+    {
+        return Err((
+            path.to_path_buf(),
+            "export paths overlap another output or a staging file".to_owned(),
+        ));
+    }
+    for (destination, stage) in destinations.iter().zip(&stages) {
+        if let Some(folder) = destination.parent()
+            && let Err(error) = disk.make_folder(folder)
+        {
+            return Err((folder.to_path_buf(), chain(&error).to_string()));
+        }
+        if disk.exists(stage) {
+            return Err((
+                stage.clone(),
+                "an unfinished export already holds this staging file".to_owned(),
+            ));
+        }
+    }
+    for stage in &nested {
+        if disk.exists(stage) {
+            return Err((
+                stage.clone(),
+                "an unfinished export already holds this staging file".to_owned(),
+            ));
+        }
+    }
+    let prepare = || -> Result<(), (PathBuf, String)> {
+        let mut stage_iter = stages.iter();
+        let Some(main_stage) = stage_iter.next() else {
+            return Err((path.to_path_buf(), "export has no destination".to_owned()));
+        };
+        disk.write(main_stage, bytes)
+            .map_err(|error| (path.to_path_buf(), chain(&error).to_string()))?;
+        for ((to, data), stage) in beside.iter().zip(stage_iter.by_ref()) {
+            disk.write(stage, data)
+                .map_err(|error| (to.clone(), chain(&error).to_string()))?;
+        }
+        for ((from, to, resource), stage) in resources.iter().zip(stage_iter) {
+            let transfer = disk::Transfer { from, to: stage };
+            let result = match resource {
+                SongResource::Audio | SongResource::Artwork => disk::copy_over(disk, transfer),
+                SongResource::M4aAudio => disk::m4a_over(disk, ffmpeg, transfer),
+                SongResource::SquareArtwork { side } => {
+                    disk::square_artwork_over(disk, transfer, *side)
+                }
+            };
+            result.map_err(|error| (to.clone(), chain(&error).to_string()))?;
+        }
+        Ok(())
+    };
+    if let Err((place, why)) = prepare() {
+        return Err((place, cleanup_export_stages(disk, &stages, &nested, why)));
+    }
+    // ponytail: multi-file renames cannot be atomic. Assets publish before the main track; a
+    // failed rename may leave mixed versions. A journal is needed for rollback.
+    for (destination, stage) in destinations
+        .iter()
+        .zip(&stages)
+        .skip(1)
+        .chain(destinations.iter().zip(&stages).take(1))
+    {
+        if let Err(error) = disk.rename(disk::Transfer {
+            from: stage,
+            to: destination,
+        }) {
+            return Err((
+                (*destination).to_path_buf(),
+                cleanup_export_stages(
+                    disk,
+                    &stages,
+                    &nested,
+                    format!(
+                        "{}; some export files may have been replaced",
+                        chain(&error)
+                    ),
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Remove only stages that were absent at preflight, retaining the original export failure.
+fn cleanup_export_stages(
+    disk: &(impl Disk + ?Sized),
+    stages: &[PathBuf],
+    nested: &[PathBuf],
+    mut why: String,
+) -> String {
+    for pending in nested.iter().chain(stages) {
+        match disk.remove(pending) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                why = format!(
+                    "{why}; cleanup failed for {}: {error}; leftover stage may block retry",
+                    pending.display()
+                );
+            }
+        }
+    }
+    why
+}
+
+/// Report a completed or failed export through the session's ticketed answer.
+fn finish_export(ticket: Ticket, path: PathBuf, result: ExportResult, answers: &mut Vec<Answer>) {
+    match result {
+        Ok(()) => answers.push(Answer::ExportWritten { ticket, path }),
+        Err((failed, why)) => answers.push(Answer::ExportFailed {
+            ticket,
+            path: failed,
+            why,
+        }),
     }
 }
 

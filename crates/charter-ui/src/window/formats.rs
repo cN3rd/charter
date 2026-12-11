@@ -275,14 +275,20 @@ mod tests {
         let written: Vec<_> = taken
             .iter()
             .filter_map(|request| {
-                if let Request::WriteExport { path, bytes, .. } = request {
-                    Some((path, bytes))
+                if let Request::WriteExport {
+                    ticket,
+                    path,
+                    bytes,
+                    ..
+                } = request
+                {
+                    Some((path, bytes, ticket))
                 } else {
                     None
                 }
             })
             .collect();
-        let [(path, bytes)] = written.as_slice() else {
+        let [(path, bytes, ticket)] = written.as_slice() else {
             panic!("an export writes a file: {taken:?}");
         };
         assert_eq!(*path, &PathBuf::from("/out/notes.mid"));
@@ -292,6 +298,7 @@ mod tests {
             Some("Exporting Editor on Fire MIDI\u{2026}")
         );
         harness.state_mut().answer(Answer::ExportWritten {
+            ticket: **ticket,
             path: PathBuf::from("/out/notes.mid"),
         });
         assert_eq!(
@@ -373,12 +380,21 @@ mod tests {
             path: (Path::new("/out/taptrack")).to_path_buf(),
         });
         let requests = app.take_requests();
-        let [Request::WriteExport { path, bytes, .. }] = requests.as_slice() else {
+        let [
+            Request::WriteExport {
+                ticket,
+                path,
+                bytes,
+                ..
+            },
+        ] = requests.as_slice()
+        else {
             panic!("an export writes a file");
         };
         assert_eq!(path, &PathBuf::from("/out/taptrack.ttr2_track"));
         assert!(bytes.starts_with(b"bplist00"));
         app.answer(Answer::ExportFailed {
+            ticket: *ticket,
             path: path.clone(),
             why: ("disk full").to_owned(),
         });
@@ -409,6 +425,7 @@ mod tests {
         pick(&mut harness, "Tap Tap Revenge track", "Export");
         let requests = harness.state_mut().take_requests();
         let Some(Request::WriteExport {
+            ticket,
             path,
             bytes,
             beside,
@@ -458,6 +475,7 @@ mod tests {
             Some("Exporting Tap Tap Revenge track\u{2026}")
         );
         harness.state_mut().answer(Answer::ExportWritten {
+            ticket: *ticket,
             path: folder.join("taptrack.ttr2_track"),
         });
         assert_eq!(

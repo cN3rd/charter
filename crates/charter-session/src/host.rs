@@ -159,6 +159,8 @@ pub enum Request {
     /// and the song's own resources, each from its file to its place. The host confirms every
     /// write through [`Answer::ExportWritten`] or says what failed through [`Answer::ExportFailed`].
     WriteExport {
+        /// Identity to echo in the export answer.
+        ticket: Ticket,
         /// Destination of the main file.
         path: PathBuf,
         /// The exported file.
@@ -307,11 +309,15 @@ pub enum Answer {
     },
     /// All of the exported song's files were written.
     ExportWritten {
+        /// Identity of the export being acknowledged.
+        ticket: Ticket,
         /// Destination of the main exported file.
         path: PathBuf,
     },
     /// The song could not be exported to `path`, because `why`.
     ExportFailed {
+        /// Identity of the export being acknowledged.
+        ticket: Ticket,
         /// Destination that would not take it.
         path: PathBuf,
         /// What stopped it, in the user's words.

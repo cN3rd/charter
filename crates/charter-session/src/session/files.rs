@@ -21,12 +21,11 @@ impl Session {
             self.files.leaving = Leaving::Going;
         }
     }
-    /// Send a save staged during the frame to the host.
+    /// Send a staged save to the host at the next drain.
     pub(super) fn flush_save(&mut self) {
         let Some(saving) = self.opened_mut().and_then(|open| open.saving.take()) else {
             return;
         };
-        self.follow_artwork();
         let Some(song) = self.song() else { return };
         let bytes = match song.document().to_json() {
             Ok(bytes) => bytes,
@@ -656,11 +655,14 @@ mod tests {
         assert!(
             matches!(session.take_requests().last(), Some(Request::WriteExport { path, bytes, .. }) if path == Path::new("/out/choice.fmt") && bytes == &[1])
         );
+        let ticket = session.export_ticket().unwrap();
         session.answer(Answer::ExportWritten {
+            ticket,
             path: PathBuf::from("/out/unrelated.fmt"),
         });
         assert_eq!(session.failure(), Some("Exporting format 1\u{2026}"));
         session.answer(Answer::ExportWritten {
+            ticket,
             path: PathBuf::from("/out/choice.fmt"),
         });
         assert_eq!(
@@ -726,13 +728,57 @@ mod tests {
         let mut session = Session::new(crate::test_support::PLUGINS);
         session.answer(Answer::OpenedDemo);
         session.update(crate::Action::SaveAs);
-        session.flush_save();
+        session.update(crate::Action::RenameLayer(
+            charter_editor::LayerIndex::new(0),
+            "After Save".into(),
+        ));
         let requests = session.take_requests();
         let [Request::SaveAs { name, bytes }] = requests.as_slice() else {
             panic!("a song without a path asks where to save");
         };
         assert_eq!(name, "Demo.json");
-        assert!(!bytes.is_empty());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(bytes).unwrap()["charts"][0]["layers"][0]["name"],
+            "After Save"
+        );
+        assert!(session.take_requests().is_empty());
+    }
+
+    #[test]
+    fn draining_coalesces_saves_and_preserves_earlier_host_work() {
+        let mut session = crate::test_support::opened(
+            Path::new("/songs/four.json"),
+            crate::test_support::four_taps(),
+        );
+        session.update(crate::Action::Open);
+        session.update(crate::Action::SaveAs);
+        session.update(crate::Action::Save);
+        let requests = session.take_requests();
+        assert!(matches!(
+            requests.as_slice(),
+            [Request::Open, Request::Write { path, .. }]
+                if path == Path::new("/songs/four.json")
+        ));
+        assert!(session.take_requests().is_empty());
+    }
+
+    #[test]
+    fn draining_a_save_changes_decision_waits_for_a_successful_save() {
+        let mut session = crate::test_support::opened(
+            Path::new("/songs/four.json"),
+            crate::test_support::four_taps(),
+        );
+        session.song_mut().unwrap().mark_unsaved();
+        session.update(crate::Action::CloseRequested);
+        session.update(crate::Action::AnswerSaveChanges(SaveDecision::Save));
+        assert!(matches!(
+            session.take_requests().as_slice(),
+            [Request::Write { .. }]
+        ));
+        assert_eq!(session.files.leaving, Leaving::Staying);
+        session.answer(Answer::Saved(Saved::Cancelled));
+        assert_eq!(session.files.leaving, Leaving::Staying);
+        assert!(session.take_requests().is_empty());
     }
 
     #[test]

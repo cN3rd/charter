@@ -68,7 +68,7 @@ make an empty folder such as `Anthem.track`, enter it in the save dialog and cho
   container, and MP3, are remuxed without re-encoding by [ffmpeg](https://ffmpeg.org)
   (`-vn -c:a copy -f mp4`). Anything else is encoded as AAC at 320 kbps (`-c:a aac -b:a 320k`).
   Charter probes the source codec rather than trusting the filename. Without ffmpeg when
-  conversion is needed, the rest still exports and a message says the audio was not written;
+  conversion is needed, export preparation fails without replacing the destination files;
 - `artwork.png` at 80x80 and `artwork@2x.png` at 160x160, from PNG or JPEG artwork, scaled to
   fit and centred on a transparent square without cropping. Both files are PNG.
 
@@ -76,6 +76,12 @@ The filename you choose is ignored for a track: picking `Anthem.ttr2_track` stil
 `taptrack.ttr2_track` beside it, and does not create an `Anthem.track` folder. Existing files
 under those fixed names can be replaced, so export into an empty folder rather than into the
 working song's own.
+
+Export preparation runs in the background, and only one export runs at a time. Charter prepares
+every output before publishing any of them, so a missing resource or failed conversion leaves
+an existing export intact. Publication puts the resources first and the main track last. If a
+publication fails, some files may already have changed; the error says so. A folder of files
+cannot be replaced atomically.
 
 Importing an exported track folder restores the game's notes, timing, metadata and themes,
 subject to the losses below. A MIDI export leaves out the artist, genre, artwork and themes, and
