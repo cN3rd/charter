@@ -566,6 +566,57 @@ mod tests {
     use crate::window::test_support::*;
 
     #[test]
+    fn renaming_a_layer_during_playback_keeps_the_song_panel_width() {
+        let mut harness = playable();
+        space(&mut harness);
+        assert!(harness.state().is_playing());
+        let width = |shown: &Harness<'_, Editor>| {
+            egui::containers::panel::PanelState::load(&shown.ctx, egui::Id::new("song"))
+                .unwrap()
+                .outer_rect
+                .width()
+        };
+        let before = width(&harness);
+        harness.get_by_label("Layer Layer 0").click_secondary();
+        harness.run();
+        harness.get_by_label("Rename").click();
+        harness.run();
+        harness
+            .get_by_role_and_label(Role::TextInput, "Rename Layer 0")
+            .focus();
+        harness.step();
+        harness
+            .get_by_role_and_label(Role::TextInput, "Rename Layer 0")
+            .type_text(" a longer layer name while the song keeps playing");
+        for frame in 1..=12 {
+            harness
+                .state_mut()
+                .answer(Answer::Playhead(f64::from(frame) * 0.1));
+            harness.step();
+        }
+        let after = width(&harness);
+        assert!(
+            (after - before).abs() < 1.0,
+            "panel grew from {before} to {after}"
+        );
+        assert!(
+            harness
+                .get_by_role_and_label(Role::TextInput, "Rename Layer 0")
+                .value()
+                .unwrap()
+                .contains("longer layer name")
+        );
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert!(
+            harness.state().song().unwrap().layers()[0]
+                .name
+                .contains("longer layer name")
+        );
+        assert!((width(&harness) - before).abs() < 1.0);
+    }
+
+    #[test]
     fn a_pending_file_question_precedes_reset_without_losing_the_reset() {
         let mut harness = edited_four_taps();
         harness.state_mut().apply(Action::AskResetTiming);

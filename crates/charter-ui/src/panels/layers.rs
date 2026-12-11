@@ -1,6 +1,6 @@
 use super::{
-    Action, Align, ChartIndex, LayerColour, LayerIndex, LayerNotes, LayerView, Layout, RichText,
-    Song, SongDrafts, Ui, egui, icon, style,
+    Action, ChartIndex, LayerColour, LayerIndex, LayerNotes, LayerView, RichText, Song, SongDrafts,
+    Ui, egui, icon, style,
 };
 
 /// Rows of the open chart's layer stack and the confirmation for deleting notes.
@@ -160,74 +160,84 @@ pub(super) fn layers(ui: &mut Ui, song: &Song, drafts: &mut SongDrafts, actions:
                                 format!("Colour of {}", row.name),
                             )
                         });
-                        if let Some((editing, name)) = drafts.layer_name.as_mut()
-                            && *editing == index
-                        {
-                            let width = ui.available_width().max(95.0);
-                            let edit = ui
-                                .add_enabled(
-                                    editable,
-                                    egui::TextEdit::singleline(name).desired_width(width),
-                                )
-                                .on_disabled_hover_text(why);
-                            edit.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::WidgetType::TextEdit,
-                                    true,
-                                    format!("Rename {}", row.name),
-                                )
-                            });
-                            if std::mem::take(&mut drafts.refocus_layer_name) {
-                                edit.request_focus();
-                            }
-                            if !editable || ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-                                drafts.layer_name = None;
-                            } else if ui.input(|input| input.key_pressed(egui::Key::Enter))
-                                || (edit.lost_focus() && !edit.has_focus())
-                            {
-                                actions.push(Action::RenameLayer(index, name.clone()));
-                            }
-                        } else {
-                            let text =
-                                RichText::new(&row.name).color(if row.view == LayerView::Hidden {
-                                    style::WEAK_TEXT
-                                } else if row.view == LayerView::Ghosted {
-                                    style::TEXT.gamma_multiply(0.55)
+                        egui::Sides::new().shrink_left().truncate().show(
+                            ui,
+                            |ui| {
+                                if let Some((editing, name)) = drafts.layer_name.as_mut()
+                                    && *editing == index
+                                {
+                                    let width = ui.available_width();
+                                    let edit = ui
+                                        .add_enabled(
+                                            editable,
+                                            egui::TextEdit::singleline(name).desired_width(width),
+                                        )
+                                        .on_disabled_hover_text(why);
+                                    edit.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::WidgetType::TextEdit,
+                                            true,
+                                            format!("Rename {}", row.name),
+                                        )
+                                    });
+                                    if std::mem::take(&mut drafts.refocus_layer_name) {
+                                        edit.request_focus();
+                                    }
+                                    if !editable
+                                        || ui.input(|input| input.key_pressed(egui::Key::Escape))
+                                    {
+                                        drafts.layer_name = None;
+                                    } else if ui.input(|input| input.key_pressed(egui::Key::Enter))
+                                        || (edit.lost_focus() && !edit.has_focus())
+                                    {
+                                        actions.push(Action::RenameLayer(index, name.clone()));
+                                    }
                                 } else {
-                                    style::TEXT
-                                });
-                            let text = if row.view == LayerView::Ghosted {
-                                text.italics()
-                            } else {
-                                text
-                            };
-                            let label = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
-                            label.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::WidgetType::Button,
-                                    true,
-                                    format!("Layer {}", row.name),
-                                )
-                            });
-                            if editable && label.double_clicked() {
-                                drafts.layer_name = Some((index, row.name.clone()));
-                            }
-                            if label.clicked() && !label.double_clicked() {
-                                handled = true;
-                                if click_modifier(ui, &label, |modifiers| modifiers.command) {
-                                    actions.push(Action::SelectLayer(index));
-                                } else {
-                                    actions.push(Action::SetActiveLayer(index));
+                                    let text = RichText::new(&row.name).color(
+                                        if row.view == LayerView::Hidden {
+                                            style::WEAK_TEXT
+                                        } else if row.view == LayerView::Ghosted {
+                                            style::TEXT.gamma_multiply(0.55)
+                                        } else {
+                                            style::TEXT
+                                        },
+                                    );
+                                    let text = if row.view == LayerView::Ghosted {
+                                        text.italics()
+                                    } else {
+                                        text
+                                    };
+                                    let label =
+                                        ui.add(egui::Label::new(text).sense(egui::Sense::click()));
+                                    label.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::WidgetType::Button,
+                                            true,
+                                            format!("Layer {}", row.name),
+                                        )
+                                    });
+                                    if editable && label.double_clicked() {
+                                        drafts.layer_name = Some((index, row.name.clone()));
+                                    }
+                                    if label.clicked() && !label.double_clicked() {
+                                        handled = true;
+                                        if click_modifier(ui, &label, |modifiers| modifiers.command)
+                                        {
+                                            actions.push(Action::SelectLayer(index));
+                                        } else {
+                                            actions.push(Action::SetActiveLayer(index));
+                                        }
+                                    }
+                                    label.context_menu(|menu_ui| {
+                                        layer_menu(menu_ui, song, index, drafts, actions);
+                                    });
                                 }
-                            }
-                            label.context_menu(|menu_ui| {
-                                layer_menu(menu_ui, song, index, drafts, actions);
-                            });
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.add_space(9.0);
-                            ui.weak(row.notes.to_string());
-                        });
+                            },
+                            |ui| {
+                                ui.add_space(9.0);
+                                ui.weak(row.notes.to_string());
+                            },
+                        );
                     })
                 })
             })
