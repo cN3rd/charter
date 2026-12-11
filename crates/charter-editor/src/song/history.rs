@@ -8,6 +8,7 @@
     )
 )]
 use super::*;
+use crate::edit::EditView;
 
 /// An edit state of a song, including its opened state.
 ///
@@ -56,9 +57,8 @@ impl HistoryStep {
 }
 
 /// The charts whose layers `edit` changes.
-fn layered(edit: &Edit) -> Vec<usize> {
-    edit.0
-        .iter()
+fn layered(edit: EditView<'_>) -> Vec<usize> {
+    edit.ops()
         .filter_map(|op| {
             if let Op::Layers { chart, .. } = op {
                 Some(*chart)
@@ -69,16 +69,16 @@ fn layered(edit: &Edit) -> Vec<usize> {
         .collect()
 }
 
-/// An edit and where it was made, which undo and redo return to.
-#[derive(Clone, Debug)]
-pub(super) struct Change {
-    /// Chart open when the edit was made.
+/// Stored edit whose IDs retain the current document's packed context.
+#[derive(Debug)]
+struct StoredChange {
+    /// Chart active when this edit was made.
     chart: usize,
-    /// Tick to restore with this edit during undo or redo.
+    /// Cursor to restore.
     cursor: Tick,
-    /// The song's state after this edit, which no other edit's takes.
+    /// Unique edit state for save tracking.
     mark: HistoryMark,
-    /// Operations recorded as one undo step.
+    /// Compact immutable edit payloads.
     edit: Edit,
 }
 
@@ -86,7 +86,7 @@ pub(super) struct Change {
 #[derive(Debug)]
 pub(super) struct History {
     /// Every edit, oldest first. The first `done` are in effect; the rest were undone.
-    changes: Vec<Change>,
+    changes: Vec<StoredChange>,
     /// Number of history entries currently applied.
     done: HistoryStep,
     /// How many edits were in effect when the song was opened or last saved, unless no undo or
@@ -127,7 +127,7 @@ impl History {
             return;
         }
         self.marks = HistoryMark(self.marks.0.saturating_add(1));
-        self.changes.push(Change {
+        self.changes.push(StoredChange {
             chart,
             cursor,
             mark: self.marks,
@@ -136,10 +136,10 @@ impl History {
         self.done = HistoryStep::new(self.changes.len());
     }
 
-    /// Newest applied edit, cloned so validation can fail without moving history.
-    pub(super) fn undo_candidate(&self) -> Option<(HistoryStep, Change)> {
+    /// Newest applied edit, borrowed so validation can fail without moving history.
+    fn undo_candidate(&self) -> Option<(HistoryStep, &StoredChange)> {
         let last = self.done.previous()?;
-        Some((last, self.changes.get(last.get())?.clone()))
+        Some((last, self.changes.get(last.get())?))
     }
 
     /// Marks an undo candidate as no longer applied.
@@ -147,9 +147,9 @@ impl History {
         self.done = done;
     }
 
-    /// Oldest undone edit, cloned so validation can fail without moving history.
-    pub(super) fn redo_candidate(&self) -> Option<Change> {
-        self.changes.get(self.done.get()).cloned()
+    /// Oldest undone edit, borrowed so validation can fail without moving history.
+    fn redo_candidate(&self) -> Option<&StoredChange> {
+        self.changes.get(self.done.get())
     }
 
     /// Marks a redo candidate as applied.
@@ -161,19 +161,17 @@ impl History {
     pub(super) fn can_merge_timing(&self, chart: usize, own: bool) -> bool {
         self.done.get() == self.changes.len()
             && self.saved != Some(self.done)
-            && self.changes.last().is_some_and(|last| {
-                last.chart == chart
-                    && matches!(last.edit.0.as_slice(), [Op::Timing { own: was, .. }] if *was == own)
-            })
+            && self
+                .changes
+                .last()
+                .is_some_and(|last| last.chart == chart && matches!(last.edit.0.as_slice(), [Op::Timing { own: was, .. }] if *was == own))
     }
 
     /// Replaces the newest timing edit's destination with `edit`'s destination.
     pub(super) fn merge_last_timing(&mut self, edit: &mut Edit) {
-        if let Some(Change {
-            edit: Edit(ops), ..
-        }) = self.changes.last_mut()
-            && let [Op::Timing { new: kept, .. }] = ops.as_mut_slice()
-            && let [Op::Timing { new: incoming, .. }] = edit.0.as_mut_slice()
+        if let Some(last) = self.changes.last_mut()
+            && let ([Op::Timing { new: kept, .. }], [Op::Timing { new: incoming, .. }]) =
+                (last.edit.0.as_mut_slice(), edit.0.as_mut_slice())
         {
             std::mem::swap(kept, incoming);
         }
@@ -224,15 +222,17 @@ impl History {
         let Some(first) = first else {
             return;
         };
-        let mut ops = first.edit.0;
-        ops.extend(drained.flat_map(|change| change.edit.0));
+        let mut edit = first.edit;
+        for change in drained {
+            edit.0.extend(change.edit.0);
+        }
         self.changes.insert(
             step,
-            Change {
+            StoredChange {
                 chart: first.chart,
                 cursor: first.cursor,
                 mark,
-                edit: Edit(ops),
+                edit,
             },
         );
         self.done = HistoryStep::new(done.saturating_sub(merged.saturating_sub(1)));
@@ -269,29 +269,52 @@ impl History {
     }
 }
 
+/// Build prospective data; callers check it against this owner's existing context.
+fn edited(
+    storage: &storage::Storage,
+    chart: usize,
+    edit: EditView<'_>,
+) -> Result<charter_document::Document, Refusal> {
+    // ponytail: read-only previews clone a candidate; a borrowed overlay is the upgrade
+    // path if preview allocation becomes a measured bottleneck.
+    let mut document = storage.document().clone();
+    if !edit.apply(&mut document, chart) {
+        return Err(Refusal::NoChart);
+    }
+    Ok(document)
+}
+
+/// Commit a borrowed candidate without taking or cloning its history entry.
+fn apply(
+    storage: &mut storage::Storage,
+    plugin: &dyn RulesetPlugin,
+    chart: usize,
+    edit: EditView<'_>,
+) -> Result<(), Refusal> {
+    storage.apply(chart, edit, |view| {
+        plugin.check(view).map_err(Refusal::Game)
+    })
+}
+
 impl Song {
     /// Records an edit, following replaced notes and pruning removed selections.
     pub(super) fn record(&mut self, edit: Edit) {
-        self.remap_selection(&edit);
+        selection::remap_selection(&mut self.selection, edit.view());
         self.history.record(self.chart, self.cursor, edit);
         self.prune_selection();
     }
 
-    /// The document with `edit` made to chart `chart`, if the format and the game allow it.
-    pub(crate) fn edited(&self, chart: usize, edit: &Edit) -> Result<ValidDocument, Refusal> {
-        let Rules::Checked(plugin) = self.rules else {
-            return Err(Refusal::ReadOnly);
-        };
-        // ponytail: every edit still validates and plugin-checks the whole document, about 3 ms
-        // at 10,000 notes in a release build; check only the edited chart once live recording or
-        // bulk edits need it faster.
-        let mut document = self.document.document().clone();
-        if !edit.apply(&mut document, chart) {
-            return Err(Refusal::NoChart);
-        }
-        let edited = ValidDocument::new(document)?;
-        plugin.check(edited.view()).map_err(Refusal::Game)?;
-        Ok(edited)
+    /// Validate and commit an edit.
+    pub(crate) fn apply_edit(&mut self, chart: usize, edit: &Edit) -> Result<(), Refusal> {
+        let plugin = self.plugin().ok_or(Refusal::ReadOnly)?;
+        apply(&mut self.document, plugin, chart, edit.view())
+    }
+
+    /// Check a preview without committing it.
+    pub(crate) fn check_edit(&self, chart: usize, edit: &Edit) -> Result<(), Refusal> {
+        let plugin = self.plugin().ok_or(Refusal::ReadOnly)?;
+        let data = edited(&self.document, chart, edit.view())?;
+        ValidDocument::check(&data, |view| plugin.check(view).map_err(Refusal::Game))
     }
 
     /// Makes `edit` to chart `chart` and records it as one step of history.
@@ -304,8 +327,9 @@ impl Song {
     ///
     /// Refuses when the song is read-only, when `chart` is not there, or when the edited song
     /// fails the format or its plugin.
-    pub(super) fn commit_to(&mut self, chart: usize, edit: Edit) -> Result<(), Refusal> {
-        self.document = self.edited(chart, &edit)?;
+    pub(super) fn commit_to(&mut self, chart: usize, mut edit: Edit) -> Result<(), Refusal> {
+        self.apply_edit(chart, &edit)?;
+        self.document.record_layers(&mut edit);
         self.record(edit);
         Ok(())
     }
@@ -329,10 +353,11 @@ impl Song {
     /// Refuses as [`Song::commit_to`] does, leaving the old selection in place.
     pub(super) fn commit_selecting(
         &mut self,
-        edit: Edit,
+        mut edit: Edit,
         selection: BTreeSet<NoteAt>,
     ) -> Result<(), Refusal> {
-        self.document = self.edited(self.chart, &edit)?;
+        self.apply_edit(self.chart, &edit)?;
+        self.document.record_layers(&mut edit);
         self.selection = selection;
         self.record(edit);
         Ok(())
@@ -349,11 +374,13 @@ impl Song {
         let Some((last, change)) = self.history.undo_candidate() else {
             return Ok(());
         };
-        let layered = layered(&change.edit);
-        let active = self.active_names(&layered);
         let inverse = change.edit.inverse();
-        self.document = self.edited(change.chart, &inverse)?;
-        self.remap_selection(&inverse);
+        let layered = layered(inverse);
+        let active = self.active_ids(&layered);
+        let plugin = self.plugin().ok_or(Refusal::ReadOnly)?;
+        apply(&mut self.document, plugin, change.chart, inverse)?;
+        self.document.restore_layers(inverse);
+        selection::remap_selection(&mut self.selection, inverse);
         let (chart, cursor) = (change.chart, change.cursor);
         self.history.finish_undo(last);
         self.return_to(chart, cursor);
@@ -373,10 +400,13 @@ impl Song {
         let Some(change) = self.history.redo_candidate() else {
             return Ok(());
         };
-        let layered = layered(&change.edit);
-        let active = self.active_names(&layered);
-        self.document = self.edited(change.chart, &change.edit)?;
-        self.remap_selection(&change.edit);
+        let edit = change.edit.view();
+        let layered = layered(edit);
+        let active = self.active_ids(&layered);
+        let plugin = self.plugin().ok_or(Refusal::ReadOnly)?;
+        apply(&mut self.document, plugin, change.chart, edit)?;
+        self.document.restore_layers(edit);
+        selection::remap_selection(&mut self.selection, edit);
         let (chart, cursor) = (change.chart, change.cursor);
         self.history.finish_redo();
         self.return_to(chart, cursor);
@@ -394,34 +424,27 @@ impl Song {
         }
     }
 
-    /// The name of the active layer of each of `charts` that has one.
-    fn active_names(&self, charts: &[usize]) -> Vec<(usize, LayerName)> {
+    /// Stable active identities of charts changed by a layer operation.
+    fn active_ids(&self, charts: &[usize]) -> Vec<(usize, LayerId)> {
         charts
             .iter()
             .filter_map(|&chart| {
-                let row = self.chart_state.get(chart)?.active_layer.get();
-                let layer = self
-                    .document
-                    .document()
-                    .charts
-                    .get(chart)?
-                    .layers
-                    .get(row)?;
-                Some((chart, layer.name.clone()))
+                let state = self.chart_state.get(chart)?;
+                let id = state
+                    .active_layer
+                    .or_else(|| self.document.layer_id(chart, 0))?;
+                Some((chart, id))
             })
             .collect()
     }
 
-    /// Makes each chart's active row the layer `active` names for it again, wherever an undo or
-    /// redo moved it, unless it took that layer away.
-    fn follow_active(&mut self, active: Vec<(usize, LayerName)>) {
-        for (chart, name) in active {
-            let charts = &self.document.document().charts;
-            let row = charts
-                .get(chart)
-                .and_then(|layered| layered.layers.iter().position(|layer| layer.name == name));
-            if let (Some(row), Some(state)) = (row, self.chart_state.get_mut(chart)) {
-                state.active_layer = LayerIndex::new(row);
+    /// Keep active selection on a surviving identity after undo or redo.
+    fn follow_active(&mut self, active: Vec<(usize, LayerId)>) {
+        for (chart, id) in active {
+            if self.document.layer_index(chart, id).is_some()
+                && let Some(state) = self.chart_state.get_mut(chart)
+            {
+                state.active_layer = Some(id);
             }
         }
     }
@@ -501,6 +524,373 @@ mod tests {
     use crate::song::tests::*;
     use proptest::prelude::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn undo_and_redo_candidates_borrow_retained_note_payloads() {
+        let mut note = object(0, 0, "tap");
+        note["ext"] = json!({"test.payload": "opaque payload longer than inline storage"});
+        let mut song = Song::new(document(json!([note])), EDITABLE);
+        let old = song.chart().unwrap().objects.clone();
+        let mut new = old.clone();
+        new[0].kind = Kind::Hold;
+        new[0].shape = Shape::Sustain {
+            duration: Ticks::new(240).unwrap(),
+        };
+        song.commit(Edit(vec![Op::Objects { chart: 0, old, new }]))
+            .unwrap();
+        let payload = |edit: &Edit| {
+            let Op::Objects { old: before, .. } = &edit.0[0] else {
+                panic!("the structural edit retains the chart's objects");
+            };
+            before[0]
+                .ext
+                .values()
+                .next()
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .as_ptr()
+        };
+        let retained = payload(&song.history.changes[0].edit);
+        let (_, undo) = song.history.undo_candidate().unwrap();
+        assert_eq!(payload(&undo.edit), retained);
+        song.undo().unwrap();
+        let redo = song.history.redo_candidate().unwrap();
+        assert_eq!(payload(&redo.edit), retained);
+        song.redo().unwrap();
+        assert_eq!(
+            objects(&song)[0]["shape"],
+            json!({"sustain": {"duration": 240}})
+        );
+    }
+
+    #[test]
+    fn refused_borrowed_undo_and_redo_leave_document_and_history_unchanged() {
+        for undoing in [true, false] {
+            let mut song = if undoing {
+                Song::new(document(json!([object(0, 3, "tap")])), EDITABLE)
+            } else {
+                Song::new(document(json!([])), EDITABLE)
+            };
+            song.toggle(at(0), lane(3), Kind::Tap).unwrap();
+            if !undoing {
+                song.undo().unwrap();
+            }
+            song.rules = Rules::Checked(&NoLastLane);
+            song.mark_saved();
+            let before = song.document().to_json().unwrap();
+            let mark = song.history_mark();
+            let step = song.history_step();
+            let cursor = song.cursor();
+            let selection: Vec<_> = song.selection().collect();
+            let result = if undoing { song.undo() } else { song.redo() };
+            assert!(matches!(result, Err(Refusal::Game(_))));
+            assert_eq!(song.document().to_json().unwrap(), before);
+            assert_eq!(song.history_mark(), mark);
+            assert_eq!(song.history_step(), step);
+            assert_eq!(song.cursor(), cursor);
+            assert_eq!(song.selection().collect::<Vec<_>>(), selection);
+            assert!(!song.is_modified());
+        }
+    }
+
+    /// Whole-note snapshots retained by history, excluding field-only deltas.
+    fn retained_note_payloads(song: &Song) -> usize {
+        song.history
+            .changes
+            .iter()
+            .flat_map(|change| &change.edit.0)
+            .map(|op| match op {
+                Op::Objects { old, new, .. } => old.len().saturating_add(new.len()),
+                Op::Insert { .. } | Op::Remove { .. } => 1,
+                Op::InsertMany { changes, .. } | Op::RemoveMany { changes, .. } => changes.len(),
+                Op::Metadata { .. }
+                | Op::Markers { .. }
+                | Op::Settings { .. }
+                | Op::ObjectLayers { .. }
+                | Op::Reshape { .. }
+                | Op::RelabelObjects { .. }
+                | Op::Layers { .. }
+                | Op::Timing { .. } => 0,
+            })
+            .sum()
+    }
+
+    #[test]
+    fn resizing_retains_no_unchanged_note_payloads() {
+        let objects: Vec<_> = (0..32)
+            .map(|index| {
+                let mut note = object(index * 240, 0, "tap");
+                note["ext"] = json!({"test.payload": {"kept": [1, 2, "unchanged"]}});
+                note
+            })
+            .collect();
+        let mut song = Song::new(document(json!(objects)), EDITABLE);
+        song.select_all();
+        let original = song.document().to_json().unwrap();
+        song.resize_notes(Step::Later).unwrap();
+        assert_eq!(
+            retained_note_payloads(&song),
+            0,
+            "resizing must retain changed fields, not whole notes"
+        );
+        let resized = song.document().to_json().unwrap();
+        song.undo().unwrap();
+        assert_eq!(song.document().to_json().unwrap(), original);
+        song.redo().unwrap();
+        assert_eq!(song.document().to_json().unwrap(), resized);
+    }
+
+    #[test]
+    fn stretching_retains_no_unchanged_note_payloads() {
+        let mut note = object(0, 0, "tap");
+        note["ext"] = json!({"test.payload": {"kept": [1, 2, "unchanged"]}});
+        let mut song = Song::new(document(json!([note])), EDITABLE);
+        let original = song.document().to_json().unwrap();
+        song.stretch(lane(0), at(0), at(240)).unwrap();
+        assert_eq!(
+            retained_note_payloads(&song),
+            0,
+            "stretching must retain fields, not unrelated note payloads"
+        );
+        song.undo().unwrap();
+        assert_eq!(song.document().to_json().unwrap(), original);
+    }
+
+    #[test]
+    fn moving_selection_between_layers_retains_only_assignments() {
+        let mut note = object(0, 0, "tap");
+        note["ext"] = json!({"test.payload": {"kept": [1, 2, "opaque"]}});
+        let mut song = Song::new(document(json!([note])), EDITABLE);
+        song.add_layer().unwrap();
+        song.select_all();
+        let original = song.document().to_json().unwrap();
+        song.move_selection_to_layer(layer_index(0)).unwrap();
+        assert_eq!(
+            retained_note_payloads(&song),
+            0,
+            "moving layers must not snapshot unchanged notes"
+        );
+        song.undo().unwrap();
+        assert_eq!(song.document().to_json().unwrap(), original);
+        assert_eq!(song.selection().count(), 1);
+    }
+
+    #[test]
+    fn deleting_or_merging_layers_retains_only_removed_note_payloads() {
+        for mode in [LayerNotes::Delete, LayerNotes::MergeDown] {
+            let mut raw =
+                document(json!([object(0, 0, "tap"), object(240, 1, "tap")])).into_document();
+            raw.charts[0].layers.push(Layer {
+                name: LayerName::new("Other").unwrap(),
+                colour: LayerColour::Red,
+                view: LayerView::Shown,
+                locked: false,
+            });
+            raw.charts[0].objects[0].layer = None;
+            raw.charts[0].objects[1].layer = Some(LayerName::new("Other").unwrap());
+            raw.charts[0].objects[0].ext.insert(
+                "test.payload".parse().unwrap(),
+                json!({"kept": [1, 2, "removed"]}),
+            );
+            let mut song = Song::new(ValidDocument::new(raw).unwrap(), EDITABLE);
+            let original = song.document().to_json().unwrap();
+            song.delete_layer(layer_index(0), mode).unwrap();
+            let expected = usize::from(mode == LayerNotes::Delete);
+            assert_eq!(
+                retained_note_payloads(&song),
+                expected,
+                "only removed notes need payload snapshots"
+            );
+            song.undo().unwrap();
+            assert_eq!(song.document().to_json().unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn copying_layers_retains_only_inserted_payloads_and_undoes_on_the_target_chart() {
+        let mut raw = document(json!([object(0, 0, "tap")])).into_document();
+        let mut existing = raw.charts[0].objects[0].clone();
+        existing.tick = Tick::new(960);
+        existing.layer = None;
+        existing.ext.insert(
+            "test.payload".parse().unwrap(),
+            json!({"kept": [1, "target"]}),
+        );
+        raw.charts[1].objects.push(existing);
+        let mut song = Song::new(ValidDocument::new(raw).unwrap(), EDITABLE);
+        let original = song.document().to_json().unwrap();
+        assert_eq!(
+            song.copy_layer_to_chart(layer_index(0), chart_index(1))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            retained_note_payloads(&song),
+            1,
+            "only inserted notes belong in copy history"
+        );
+        let copied = song.document().to_json().unwrap();
+        song.undo().unwrap();
+        assert_eq!(song.document().to_json().unwrap(), original);
+        song.redo().unwrap();
+        assert_eq!(song.document().to_json().unwrap(), copied);
+    }
+
+    #[test]
+    fn committed_edits_do_not_copy_unchanged_document_payloads() {
+        let mut raw = document(json!([object(0, 0, "tap")])).into_document();
+        raw.metadata.ext.insert(
+            "test.payload".parse().unwrap(),
+            json!("an unchanged metadata payload"),
+        );
+        let mut song = Song::new(ValidDocument::new(raw).unwrap(), EDITABLE);
+        let pointer = song
+            .document()
+            .document()
+            .metadata
+            .ext
+            .values()
+            .next()
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .as_ptr();
+        song.resize_notes(Step::Later).unwrap();
+        assert_eq!(
+            song.document()
+                .document()
+                .metadata
+                .ext
+                .values()
+                .next()
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .as_ptr(),
+            pointer
+        );
+        song.undo().unwrap();
+        assert_eq!(
+            song.document()
+                .document()
+                .metadata
+                .ext
+                .values()
+                .next()
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .as_ptr(),
+            pointer
+        );
+        song.redo().unwrap();
+        assert_eq!(
+            song.document()
+                .document()
+                .metadata
+                .ext
+                .values()
+                .next()
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .as_ptr(),
+            pointer
+        );
+    }
+
+    #[derive(Debug)]
+    struct PanicOnHold;
+
+    #[expect(
+        clippy::missing_trait_methods,
+        reason = "the panic regression needs only a ruleset and checker"
+    )]
+    impl RulesetPlugin for PanicOnHold {
+        fn id(&self) -> &'static str {
+            "test"
+        }
+
+        #[expect(
+            clippy::panic_in_result_fn,
+            reason = "inject an actual checker unwind to exercise rollback"
+        )]
+        fn check(
+            &self,
+            document: charter_document::DocumentView<'_>,
+        ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+            assert!(
+                !document
+                    .document()
+                    .charts
+                    .iter()
+                    .flat_map(|chart| &chart.objects)
+                    .any(|note| note.kind == Kind::Hold),
+                "injected checker panic"
+            );
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_panicking_checker_restores_document_history_and_selection() {
+        let mut song = Song::new(document(json!([object(0, 0, "tap")])), &[&PanicOnHold]);
+        song.select_all();
+        let before = song.document().to_json().unwrap();
+        let mark = song.history_mark();
+        let selected: Vec<_> = song.selection().collect();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            song.resize_notes(Step::Later)
+        }));
+        result.unwrap_err();
+        assert_eq!(song.document().to_json().unwrap(), before);
+        assert_eq!(song.history_mark(), mark);
+        assert_eq!(song.selection().collect::<Vec<_>>(), selected);
+        assert!(!song.can_undo());
+    }
+
+    #[test]
+    fn layer_renames_retain_no_unchanged_note_payloads() {
+        let objects: Vec<_> = (0..32)
+            .map(|index| {
+                let mut note = object(index * 240, 0, "test.kind");
+                note["ext"] = json!({"test.payload": {"kept": [1, 2, "unchanged"]}});
+                note
+            })
+            .collect();
+        let mut song = Song::new(document(json!(objects)), EDITABLE);
+        song.rename_layer(layer_index(0), "Renamed").unwrap();
+        assert_eq!(
+            retained_note_payloads(&song),
+            0,
+            "layer renames must retain fields, not note payloads"
+        );
+    }
+
+    #[test]
+    fn layer_metadata_edits_do_not_snapshot_implicit_notes() {
+        let mut raw = document(json!([object(0, 0, "tap"), object(240, 1, "tap")])).into_document();
+        raw.charts[0].objects[0].layer = None;
+        let mut song = Song::new(ValidDocument::new(raw).unwrap(), EDITABLE);
+        let original = song.document().to_json().unwrap();
+        song.recolour_layer(layer_index(0), LayerColour::Red)
+            .unwrap();
+        assert!(
+            !song
+                .history
+                .changes
+                .last()
+                .unwrap()
+                .edit
+                .0
+                .iter()
+                .any(|op| matches!(op, Op::Objects { .. })),
+            "metadata edits should retain only changed layer assignments"
+        );
+        song.undo().unwrap();
+        assert_eq!(song.document().to_json().unwrap(), original);
+    }
 
     #[derive(Clone, Debug)]
     enum Action {

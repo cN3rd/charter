@@ -8,6 +8,7 @@
     )
 )]
 use super::*;
+use crate::edit::ObjectShapeChange;
 
 /// Which layer added notes belong to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,16 +63,23 @@ impl Song {
         if !self.is_editable(old) {
             return Err(self.in_the_way(old));
         }
-        let mut new = old.clone();
-        (new.kind, new.shape) = match from.ticks_until(to) {
+        let duration = from.ticks_until(to);
+        let (new_kind, new_shape) = match duration {
             Some(duration) => (Kind::Hold, Shape::Sustain { duration }),
             None => (Kind::Tap, Shape::Instant),
         };
-        if new == *old {
+        if new_kind == old.kind && new_shape == old.shape {
             return Ok(());
         }
-        let old = old.clone();
-        let edit = Edit(vec![Op::Replace { index, old, new }]);
+        let note = note_at(old).ok_or(Refusal::OffTheChart)?;
+        let edit = Edit(vec![Op::Reshape {
+            changes: vec![ObjectShapeChange {
+                index,
+                note,
+                old_shape: old.shape.clone(),
+                duration,
+            }],
+        }]);
         self.commit(edit)?;
         Ok(())
     }
@@ -121,19 +129,20 @@ impl Song {
         let Some(chart) = self.chart() else {
             return Ok(());
         };
-        // Removing from the back keeps the index of every note still to remove.
-        let removals = chart.objects.iter().enumerate().rev();
-        let ops: Vec<_> = removals
+        let changes: Vec<_> = chart
+            .objects
+            .iter()
+            .enumerate()
             .filter(|(_, object)| self.is_selected(object))
-            .map(|(index, object)| Op::Remove {
-                index,
-                object: object.clone(),
-            })
+            .map(|(index, object)| (index, object.clone()))
             .collect();
-        if ops.is_empty() {
+        if changes.is_empty() {
             return Ok(());
         }
-        let edit = Edit(ops);
+        let edit = Edit(vec![Op::RemoveMany {
+            chart: self.chart,
+            changes,
+        }]);
         self.commit(edit)?;
         Ok(())
     }
@@ -157,7 +166,7 @@ impl Song {
                 self.is_selected(object)
             }
         };
-        let mut ops = Vec::new();
+        let mut changes = Vec::new();
         for (index, old) in chart.objects.iter().enumerate() {
             if !matches!(old.kind, Kind::Tap | Kind::Hold) || !chosen(old) {
                 continue;
@@ -169,22 +178,26 @@ impl Song {
                 Step::Later => end.next_on(length),
                 Step::Earlier => end.previous_on(length),
             };
-            let mut new = old.clone();
-            (new.kind, new.shape) =
-                match moved.and_then(|moved_end| old.tick.ticks_until(moved_end)) {
-                    Some(duration) => (Kind::Hold, Shape::Sustain { duration }),
-                    None => (Kind::Tap, Shape::Instant),
-                };
-            if new != *old {
-                let old = old.clone();
-                ops.push(Op::Replace { index, old, new });
+            let duration = moved.and_then(|moved_end| old.tick.ticks_until(moved_end));
+            let (new_kind, new_shape) = match duration {
+                Some(duration) => (Kind::Hold, Shape::Sustain { duration }),
+                None => (Kind::Tap, Shape::Instant),
+            };
+            if (new_kind != old.kind || new_shape != old.shape)
+                && let Some(note) = note_at(old)
+            {
+                changes.push(ObjectShapeChange {
+                    index,
+                    note,
+                    old_shape: old.shape.clone(),
+                    duration,
+                });
             }
         }
-        if ops.is_empty() {
+        if changes.is_empty() {
             return Ok(());
         }
-        let edit = Edit(ops);
-        self.commit(edit)?;
+        self.commit(Edit(vec![Op::Reshape { changes }]))?;
         Ok(())
     }
 
@@ -270,6 +283,18 @@ impl Song {
     /// # Errors
     ///
     /// Refuses on a read-only song, and as [`Song::move_selection`] does.
+    ///
+    /// # Panics
+    ///
+    /// Never: both passes traverse the same immutable selection.
+    #[expect(
+        clippy::expect_used,
+        reason = "both traversals visit the same immutable selection"
+    )]
+    #[expect(
+        clippy::needless_collect,
+        reason = "changed notes end the chart borrow before the selection is replaced"
+    )]
     pub fn change_selection(&mut self, change: charter_plugin::ChangeIndex) -> Result<(), Refusal> {
         let plugin = self.plugin().ok_or(Refusal::ReadOnly)?;
         let change = plugin
@@ -281,11 +306,24 @@ impl Song {
             .chart()
             .and_then(|chart| chart.lanes)
             .ok_or(Refusal::NoChart)?;
-        self.replace_selection(|object| {
-            let mut changed = change(object, lanes).unwrap_or_else(|| object.clone());
-            changed.layer.clone_from(&object.layer);
-            Ok(changed)
-        })
+        let Some(chart) = self.chart() else {
+            return Ok(());
+        };
+        let changed: Vec<_> = chart
+            .objects
+            .iter()
+            .rev()
+            .filter(|object| self.is_selected(object))
+            .map(|object| match change(object, lanes) {
+                Some(mut changed) => {
+                    changed.layer.clone_from(&object.layer);
+                    changed
+                }
+                None => object.clone(),
+            })
+            .collect();
+        let mut mapped = changed.into_iter().rev();
+        self.replace_selection(|_| Ok(mapped.next().expect("the selection traversal is unchanged")))
     }
 
     /// The selected notes, earliest first, as a clipboard holds them: their ticks counted from
@@ -390,32 +428,43 @@ impl Song {
             }
         }
         objects.sort_by_key(|object| object.tick);
-        let mut all: Vec<&Object> = chart.objects.iter().collect();
-        let mut ops = Vec::new();
+        let mut accepted = Vec::new();
+        let mut changes = Vec::new();
         let mut selection = BTreeSet::new();
         for object in &objects {
             if !object.position.fits_in(width) {
                 continue;
             }
-            if let Some(blocker) = blocking(&all, object) {
+            if let Some(blocker) =
+                blocking(&chart.objects, object).or_else(|| blocking(&accepted, object))
+            {
                 if !self.same_layer(blocker, object) {
                     return Err(self.in_the_way(blocker));
                 }
                 continue;
             }
-            let index = all.partition_point(|other| other.tick <= object.tick);
+            let index = chart
+                .objects
+                .partition_point(|other| other.tick <= object.tick)
+                .saturating_add(accepted.len());
             selection.extend(note_at(object));
-            all.insert(index, object);
-            ops.push(Op::Insert {
-                index,
-                object: object.clone(),
-            });
+            accepted.push(object);
+            changes.push((index, object.clone()));
         }
-        let added = ops.len();
+        let added = changes.len();
         if added == 0 {
             return Ok(0);
         }
-        let edit = Edit(ops);
+        let op = if changes.len() == 1 {
+            let (index, object) = changes.remove(0);
+            Op::Insert { index, object }
+        } else {
+            Op::InsertMany {
+                chart: self.chart,
+                changes,
+            }
+        };
+        let edit = Edit(vec![op]);
         self.commit_selecting(edit, selection)?;
         Ok(added)
     }
@@ -424,7 +473,7 @@ impl Song {
     /// A changed note the same as one changed before it merges into it.
     fn replace_selection(
         &mut self,
-        change: impl Fn(&Object) -> Result<Object, Refusal>,
+        mut change: impl FnMut(&Object) -> Result<Object, Refusal>,
     ) -> Result<(), Refusal> {
         let Some(chart) = self.chart() else {
             return Ok(());
@@ -432,15 +481,11 @@ impl Song {
         if self.selection.is_empty() {
             return Ok(());
         }
-        // Removing from the back keeps the index of every note still to remove.
-        let mut ops = Vec::new();
+        let mut removals = Vec::new();
         let mut changed = Vec::new();
-        for (index, object) in chart.objects.iter().enumerate().rev() {
+        for (index, object) in chart.objects.iter().enumerate() {
             if self.is_selected(object) {
-                ops.push(Op::Remove {
-                    index,
-                    object: object.clone(),
-                });
+                removals.push((index, object.clone()));
                 changed.push(change(object)?);
             }
         }
@@ -448,42 +493,55 @@ impl Song {
         let same = chart
             .objects
             .iter()
-            .rev()
             .filter(|object| self.is_selected(object))
             .eq(changed.iter());
         if same {
             return Ok(());
         }
-        let mut objects: Vec<&Object> = chart
+        let objects: Vec<&Object> = chart
             .objects
             .iter()
             .filter(|object| !self.is_selected(object))
             .collect();
-        changed.reverse();
+        changed.sort_by_key(|object| object.tick);
+        let mut accepted: Vec<&Object> = Vec::new();
+        let mut insertions = Vec::new();
         let mut selection = BTreeSet::new();
         for object in &changed {
-            if ops
+            if accepted
                 .iter()
-                .any(|op| matches!(op, Op::Insert { object: placed, .. } if placed == object))
+                .rev()
+                .take_while(|other| other.tick == object.tick)
+                .any(|other| *other == object)
             {
                 continue;
             }
-            if let Some(blocker) = blocking(&objects, object) {
+            if let Some(blocker) =
+                blocking(&objects, object).or_else(|| blocking(&accepted, object))
+            {
                 return Err(if self.same_layer(blocker, object) {
                     Refusal::Occupied
                 } else {
                     self.in_the_way(blocker)
                 });
             }
-            let index = objects.partition_point(|other| other.tick <= object.tick);
+            let index = objects
+                .partition_point(|other| other.tick <= object.tick)
+                .saturating_add(accepted.len());
             selection.extend(note_at(object));
-            objects.insert(index, object);
-            ops.push(Op::Insert {
-                index,
-                object: object.clone(),
-            });
+            accepted.push(object);
+            insertions.push((index, object.clone()));
         }
-        let edit = Edit(ops);
+        let edit = Edit(vec![
+            Op::RemoveMany {
+                chart: self.chart,
+                changes: removals,
+            },
+            Op::InsertMany {
+                chart: self.chart,
+                changes: insertions,
+            },
+        ]);
         self.commit_selecting(edit, selection)?;
         Ok(())
     }
@@ -634,12 +692,48 @@ mod tests {
         chart
             .objects
             .iter()
-            .map(|o| serde_json::to_value(o).unwrap())
+            .map(|object| serde_json::to_value(object).unwrap())
             .collect()
     }
 
     fn lane(index: u16) -> LaneIndex {
         LaneIndex::new(index)
+    }
+
+    #[test]
+    fn clipboard_keys_outlive_the_source_and_survive_destination_undo_redo() {
+        let clip = {
+            let mut source = Song::new(
+                document(json!([{
+                    "tick": 0, "position": {"lane": {"index": 0}},
+                    "kind": "test.first", "shape": "instant", "layer": "Layer 0",
+                    "ext": {"test.tag": {"kept": "source"}}
+                }])),
+                EDITABLE,
+            );
+            source.select_all();
+            source.copied()
+        };
+        let mut destination = Song::new(
+            document(json!([{
+                "tick": 960, "position": {"lane": {"index": 1}},
+                "kind": "test.other", "shape": "instant"
+            }])),
+            EDITABLE,
+        );
+        assert_eq!(destination.paste(&clip, at(240)).unwrap(), 1);
+        let mut expected = clip[0].clone();
+        expected.tick = at(240);
+        let snapshot = destination.document().document().clone();
+        assert_eq!(destination.chart().unwrap().objects[0], expected);
+        destination.undo().unwrap();
+        assert_eq!(destination.chart().unwrap().objects.len(), 1);
+        destination.redo().unwrap();
+        assert_eq!(destination.document().document().clone(), snapshot);
+        destination.undo().unwrap();
+        destination.toggle(at(480), lane(0), Kind::Tap).unwrap();
+        assert_eq!(destination.paste(&clip, at(240)).unwrap(), 1);
+        assert_eq!(destination.chart().unwrap().objects[0], expected);
     }
 
     #[test]
@@ -799,6 +893,64 @@ mod tests {
         assert_eq!(song.selection().next().as_ref(), Some(&tap));
         song.redo().unwrap();
         assert_eq!(song.selection().next().as_ref(), Some(&hold));
+    }
+
+    #[test]
+    fn resizing_a_path_restores_its_points_and_preserves_other_payloads() {
+        let original = json!({
+            "tick": 0, "position": {"lane": {"index": 0}}, "kind": "tap",
+            "shape": {"path": {"points": [{
+                "tick": 240, "position": {"lane": {"index": 1}}, "ease": "linear",
+                "ext": {"test.curve": {"kept": [1, "point"]}}
+            }]}},
+            "children": [{
+                "tick": 120, "position": {"lane": {"index": 0}},
+                "kind": "tap", "shape": "instant",
+                "ext": {"test.child": {"kept": "child"}}
+            }],
+            "ext": {"test.payload": {"kept": [1, 2, "note"]}}
+        });
+        let mut song = Song::new(document(json!([original])), EDITABLE);
+        song.select_all();
+        let before = song.document().to_json().unwrap();
+        song.resize_notes(Step::Later).unwrap();
+        let resized = objects(&song);
+        assert_eq!(resized[0]["kind"], json!("hold"));
+        assert_eq!(resized[0]["shape"], json!({"sustain": {"duration": 480}}));
+        assert_eq!(resized[0]["children"], original["children"]);
+        assert_eq!(resized[0]["ext"], original["ext"]);
+        song.undo().unwrap();
+        assert_eq!(song.document().to_json().unwrap(), before);
+        song.redo().unwrap();
+        assert_eq!(objects(&song), resized);
+    }
+
+    #[test]
+    fn merged_resize_and_stretch_keep_selection_through_undo_and_redo() {
+        let mut song = Song::new(document(json!([object(0, 0, "tap")])), EDITABLE);
+        song.select_all();
+        let start = song.history_step();
+        song.resize_notes(Step::Later).unwrap();
+        song.stretch(lane(0), at(0), at(480)).unwrap();
+        song.merge_since(start);
+        song.undo().unwrap();
+        assert_eq!(objects(&song), [object(0, 0, "tap")]);
+        assert_eq!(song.selection().next().unwrap().kind, Kind::Tap);
+        song.redo().unwrap();
+        assert_eq!(objects(&song), [hold(0, 0, 480)]);
+        assert_eq!(song.selection().next().unwrap().kind, Kind::Hold);
+    }
+
+    #[test]
+    fn resizing_a_just_placed_note_stays_in_its_original_undo_step() {
+        let mut song = Song::new(document(json!([])), EDITABLE);
+        song.toggle(at(0), lane(0), Kind::Tap).unwrap();
+        song.resize_notes(Step::Later).unwrap();
+        assert_eq!(song.history_step(), 1);
+        song.undo().unwrap();
+        assert!(objects(&song).is_empty());
+        song.redo().unwrap();
+        assert_eq!(objects(&song), [hold(0, 0, 240)]);
     }
 
     #[test]

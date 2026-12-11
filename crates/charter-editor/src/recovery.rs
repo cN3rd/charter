@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use charter_document::{Document, Error};
+use charter_document::Error;
 use charter_plugin::RulesetPlugin;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,7 +16,7 @@ pub const UNREADABLE_AUTOSAVE: &str = "recovery-unreadable.json";
 /// The autosave's serialised song and the files it needs to restore it.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Autosave {
+struct Autosave<S = Value, A = Vec<u8>> {
     /// The song's file, left out when its name is not text, so a restored song never saves to a
     /// file named differently.
     path: Option<String>,
@@ -25,11 +25,11 @@ struct Autosave {
     #[serde(default)]
     audio: Option<String>,
     /// The chart document kept with the autosave.
-    song: Value,
+    song: S,
     /// The song's artwork, when it is not beside the song yet. Autosaves from before it was kept
     /// have none.
     #[serde(default)]
-    artwork: Option<Vec<u8>>,
+    artwork: Option<A>,
 }
 
 /// What an autosave keeps.
@@ -54,15 +54,15 @@ pub struct Kept {
 pub fn write(
     path: Option<&Path>,
     audio: Option<&Path>,
-    document: &Document,
+    document: &charter_document::ValidDocument,
     artwork: Option<&[u8]>,
 ) -> Result<Vec<u8>, Error> {
     let text = |value: Option<&Path>| value.and_then(Path::to_str).map(str::to_owned);
     let autosave = Autosave {
         path: text(path),
         audio: text(audio),
-        song: serde_json::to_value(document)?,
-        artwork: artwork.map(<[u8]>::to_vec),
+        song: document.document(),
+        artwork,
     };
     Ok(serde_json::to_vec(&autosave)?)
 }
@@ -97,7 +97,7 @@ mod tests {
         let bytes = write(
             Some(Path::new("songs/demo.json")),
             Some(Path::new("/music/demo.ogg")),
-            song.document(),
+            &song,
             None,
         )
         .unwrap();
@@ -110,7 +110,7 @@ mod tests {
 
     #[test]
     fn an_autosave_from_before_audio_was_kept_still_reads() {
-        let song = serde_json::to_value(demo::song().document()).unwrap();
+        let song = serde_json::to_value(demo::song().document().clone()).unwrap();
         let older = serde_json::json!({ "path": null, "song": song });
         let kept = read(&serde_json::to_vec(&older).unwrap(), &[]).unwrap();
         assert_eq!(kept.audio, None);
@@ -118,7 +118,7 @@ mod tests {
 
     #[test]
     fn an_autosave_keeps_the_artwork_not_yet_beside_the_song() {
-        let bytes = write(None, None, demo::song().document(), Some(b"png")).unwrap();
+        let bytes = write(None, None, &demo::song(), Some(b"png")).unwrap();
         assert_eq!(
             read(&bytes, &[]).unwrap().artwork.as_deref(),
             Some(&b"png"[..])
@@ -127,7 +127,7 @@ mod tests {
 
     #[test]
     fn an_autosave_of_a_song_without_a_file_belongs_to_none() {
-        let bytes = write(None, None, demo::song().document(), None).unwrap();
+        let bytes = write(None, None, &demo::song(), None).unwrap();
         assert_eq!(read(&bytes, &[]).unwrap().path, None);
     }
 
@@ -136,14 +136,14 @@ mod tests {
     fn a_file_name_that_is_not_text_is_left_out_rather_than_changed() {
         use std::os::unix::ffi::OsStrExt;
         let odd = Path::new(std::ffi::OsStr::from_bytes(b"songs/\xff.json"));
-        let bytes = write(Some(odd), None, demo::song().document(), None).unwrap();
+        let bytes = write(Some(odd), None, &demo::song(), None).unwrap();
         assert_eq!(read(&bytes, &[]).unwrap().path, None);
     }
 
     #[test]
     fn an_autosave_with_fields_it_does_not_know_is_refused() {
         let song = demo::song();
-        let bytes = write(None, None, song.document(), None).unwrap();
+        let bytes = write(None, None, &song, None).unwrap();
         let mut value: Value = serde_json::from_slice(&bytes).unwrap();
         value["later"] = serde_json::json!(true);
         read(&serde_json::to_vec(&value).unwrap(), &[]).unwrap_err();

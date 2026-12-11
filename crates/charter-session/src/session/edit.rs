@@ -113,7 +113,7 @@ impl Session {
             return;
         };
         let index = song.active_layer();
-        if let Some(row) = song.layers().get(index.get()) {
+        if let Some(row) = song.layer(index) {
             let view = if row.view == LayerView::Hidden {
                 LayerView::Shown
             } else {

@@ -75,10 +75,13 @@ pub(super) fn menu_items(
         ("Delete", "Delete", chosen),
         Action::DeleteSelection,
     );
-    if song.layers().len() > 1 {
+    if song.layer_count() > 1 {
         ui.add_enabled_ui(chosen, |ui| {
             ui.menu_button("Move to layer", |ui| {
-                for (index, row) in song.layers().iter().enumerate() {
+                for index in 0..song.layer_count() {
+                    let Some(row) = song.layer(LayerIndex::new(index)) else {
+                        continue;
+                    };
                     let already_there = song.chart().is_some_and(|chart| {
                         chart
                             .objects
@@ -86,7 +89,7 @@ pub(super) fn menu_items(
                             .filter(|object| song.is_selected(object))
                             .all(|object| chart.layer_index(object) == Some(index))
                     });
-                    if !already_there && ui.button(&row.name).clicked() {
+                    if !already_there && ui.button(row.name.as_str()).clicked() {
                         actions.push(Action::MoveSelectionToLayer(LayerIndex::new(index)));
                         ui.close();
                     }

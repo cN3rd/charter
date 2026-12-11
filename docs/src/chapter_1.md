@@ -42,13 +42,40 @@ validated timing queries, while charts, objects, metadata, markers and events ar
 plain references. `ValidDocument::check` validates prospective data before a commit; rejection
 leaves current data unchanged.
 
+Committed edits move the `Document` out of `ValidDocument` into the editor's rollback guard, which
+applies borrowed history operations, checks the format and plugin, and restores a `ValidDocument`.
+Refusal or a checker panic restores the original document before observers can access it. Undo and
+redo interpret the same stored operations in opposite directions; neither clones a history
+candidate. Read-only previews still copy prospective data.
+
 A `Key` stores a spelling of up to 15 bytes inline and a longer one shared behind a reference
 count, so copying one into an undo step or onto the clipboard never allocates.
 
 Extension properties use sorted contiguous entries rather than one tree allocation per small
 map. Their JSON representation remains an ordered map; nested JSON values remain owned.
-Saving serializes the document tree directly. Current-format loading deserializes typed data after version and I-JSON checks;
+Saving serializes the document tree directly. Autosave borrows the same tree and pending artwork
+bytes, without an intermediate JSON tree. Current-format loading deserializes typed data after version and I-JSON checks;
 only legacy migration builds a generic JSON tree.
+
+Layers have stable editor-owned identities distinct from displayed row indices. Renaming or
+reordering preserves identity; undo restores deleted identities and newly created layers never
+reuse them. Active-layer and solo state follow those identities. The portable chart format still
+uses layer names, so live notes need no second synchronized representation.
+
+Layer renames keep a reversible label operation in history instead of before/after copies of
+every note. Materializing an implicit assignment records only its index and old/new layer field,
+so undo restores the original optional label exactly. Layer-only metadata edits use those same
+field deltas and leave note payloads untouched. Structural edits that remove or otherwise change
+notes still retain the data their inverse needs.
+
+Selected-layer assignment and merging also retain label deltas. Deleting a layer retains only
+removed notes. Sparse deletion, copying, paste and selected-note transformations use indexed
+bulk insertions and removals, moving surviving notes in one pass rather than repeatedly shifting
+the vector. Single-note entry keeps its existing undo coalescing. Resize and stretch history
+retain old shapes and destination durations, preserving discarded paths without copying unrelated
+properties or children.
+Whole-chart timing transformations still retain exact original note data: rounding prevents
+undo from safely recomputing the old ticks.
 
 The editor follows Model–View–Update. `charter-session` is the model: its `Session` owns the
 plugins, settings, the open song and pending save, file-flow continuations, playback, analysis,

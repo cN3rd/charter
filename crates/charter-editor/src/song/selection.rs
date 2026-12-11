@@ -106,26 +106,37 @@ impl Song {
         .is_some_and(|(_, object)| self.is_editable(object))
     }
 
-    /// Keeps a selected note selected when a replacement changes its kind.
-    pub(super) fn remap_selection(&mut self, edit: &Edit) {
-        for op in &edit.0 {
-            if let Op::Replace { old, new, .. } = op
-                && let Some(old) = notes::note_at(old)
-                && self.selection.remove(&old)
-                && let Some(new) = notes::note_at(new)
-            {
-                self.selection.insert(new);
-            }
-        }
-    }
-
     /// Drops the selected notes an edit took away.
     pub(super) fn prune_selection(&mut self) {
-        let selection = std::mem::take(&mut self.selection);
-        self.selection = selection
-            .into_iter()
-            .filter(|note| self.has(note))
-            .collect();
+        let mut selection = std::mem::take(&mut self.selection);
+        selection.retain(|note| self.has(note));
+        self.selection = selection;
+    }
+}
+
+/// Keeps a selected note selected when a replacement changes its kind in either direction.
+pub(super) fn remap_selection(selection: &mut BTreeSet<NoteAt>, edit: crate::edit::EditView<'_>) {
+    for op in edit.ops() {
+        if let Op::Reshape { changes } = op {
+            for change in changes {
+                let (new_kind, _) = change.replacement();
+                let (old, new) = edit.old_new(&change.note.kind, &new_kind);
+                if old == new {
+                    continue;
+                }
+                let before = NoteAt {
+                    kind: old.clone(),
+                    ..change.note.clone()
+                };
+                let after = NoteAt {
+                    kind: new.clone(),
+                    ..before.clone()
+                };
+                if selection.remove(&before) {
+                    selection.insert(after);
+                }
+            }
+        }
     }
 }
 

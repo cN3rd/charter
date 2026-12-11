@@ -9,6 +9,39 @@ use super::notes::{note_at as object_note_at, taken as note_taken};
     )
 )]
 use super::*;
+use crate::edit::ObjectLayerChange;
+
+/// Materialize legacy rows without copying note payloads.
+fn layer_rows(chart: &Chart) -> Result<Vec<Layer>, Refusal> {
+    let mut layers = chart.layers.clone();
+    if layers.is_empty() {
+        layers.push(Layer {
+            name: LayerName::new("Notes").map_err(Refusal::LayerName)?,
+            colour: LayerColour::Blue,
+            view: LayerView::Shown,
+            locked: false,
+        });
+    }
+    Ok(layers)
+}
+
+/// Materialize legacy rows and retain only the exact implicit-assignment changes.
+fn layer_plan(chart: &Chart) -> Result<(Vec<Layer>, Vec<ObjectLayerChange>), Refusal> {
+    let layers = layer_rows(chart)?;
+    let first = layers.first().ok_or(Refusal::NoSuchLayer)?.name.clone();
+    let changes = chart
+        .objects
+        .iter()
+        .enumerate()
+        .filter(|(_, object)| object.layer.is_none())
+        .map(|(index, _)| ObjectLayerChange {
+            index,
+            old: None,
+            new: Some(first.clone()),
+        })
+        .collect();
+    Ok((layers, changes))
+}
 
 /// Lock state requested for a layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,19 +66,17 @@ impl From<bool> for LayerLock {
 }
 
 /// Adds a default layer to legacy charts that were saved before layers existed.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed layer name is valid and adding missing default layers preserves validity"
+)]
 pub(super) fn with_layers(document: ValidDocument) -> ValidDocument {
-    let unlayered = document
-        .document()
-        .charts
-        .iter()
-        .any(|chart| chart.layers.is_empty());
-    let Ok(name) = LayerName::new("Layer 0".to_owned()) else {
-        return document;
-    };
+    let unlayered = document.charts.iter().any(|chart| chart.layers.is_empty());
     if !unlayered {
         return document;
     }
-    let mut migrated = document.document().clone();
+    let name = LayerName::new("Layer 0").expect("the default layer name is valid");
+    let mut migrated = document.into_document();
     for chart in migrated
         .charts
         .iter_mut()
@@ -61,10 +92,37 @@ pub(super) fn with_layers(document: ValidDocument) -> ValidDocument {
             object.layer = Some(name.clone());
         }
     }
-    ValidDocument::new(migrated).unwrap_or(document)
+    ValidDocument::new(migrated).expect("adding missing default layers preserves document validity")
 }
 
 impl Song {
+    /// Layer metadata without counting notes; an unlayered chart has one implicit row.
+    ///
+    /// # Panics
+    ///
+    /// Never: the implicit layer's constant name is valid.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "the implicit layer's constant name is valid"
+    )]
+    pub fn layer(&self, index: LayerIndex) -> Option<std::borrow::Cow<'_, Layer>> {
+        let chart = self.document.document().charts.get(self.chart)?;
+        if chart.layers.is_empty() && index.get() == 0 {
+            Some(std::borrow::Cow::Owned(Layer {
+                name: LayerName::new("Notes").expect("the implicit layer name is valid"),
+                colour: LayerColour::Blue,
+                view: LayerView::Shown,
+                locked: false,
+            }))
+        } else {
+            chart
+                .layers
+                .get(index.get())
+                .map(std::borrow::Cow::Borrowed)
+        }
+    }
+
     /// Rows of the open chart.
     #[must_use]
     pub fn layers(&self) -> Vec<LayerRow> {
@@ -104,7 +162,8 @@ impl Song {
     }
 
     /// Number of rows in the open chart, including the implicit legacy row.
-    fn layer_count(&self) -> usize {
+    #[must_use]
+    pub fn layer_count(&self) -> usize {
         self.document
             .document()
             .charts
@@ -117,15 +176,18 @@ impl Song {
     pub fn active_layer(&self) -> LayerIndex {
         self.chart_state
             .get(self.chart)
-            .map_or(LayerIndex::ZERO, |state| state.active_layer)
+            .and_then(|state| state.active_layer)
+            .and_then(|id| self.document.layer_index(self.chart, id))
+            .map_or(LayerIndex::ZERO, LayerIndex::new)
             .clamped(self.layer_count())
     }
 
     /// Choose the row where subsequently placed notes go; out-of-range indices clamp.
     pub fn set_active_layer(&mut self, index: LayerIndex) {
         let len = self.layer_count();
+        let id = self.document.layer_id(self.chart, index.clamped(len).get());
         if let Some(state) = self.chart_state.get_mut(self.chart) {
-            state.active_layer = index.clamped(len);
+            state.active_layer = id;
         }
     }
 
@@ -152,7 +214,7 @@ impl Song {
     /// Refuses when the song is read-only or its plugin rejects the edit.
     pub fn add_layer(&mut self) -> Result<(), Refusal> {
         let active = self.active_layer();
-        self.edit_layers(|layers, _| {
+        self.edit_layer_metadata(|layers| {
             let mut n = 1_u32;
             let name = loop {
                 let name = format!("Layer {n}");
@@ -185,29 +247,49 @@ impl Song {
         let index = index.get();
         let name = LayerName::new(name).map_err(Refusal::LayerName)?;
         if self
-            .layers()
-            .get(index)
-            .is_some_and(|row| row.name == name.as_str())
+            .layer(LayerIndex::new(index))
+            .is_some_and(|row| row.name == name)
         {
             return Ok(());
         }
-        self.edit_layers(|layers, objects| {
-            if layers
-                .iter()
-                .enumerate()
-                .any(|(i, layer)| i != index && layer.name == name)
-            {
-                return Err(Refusal::DuplicateLayerName(name.clone()));
-            }
-            let layer = layers.get_mut(index).ok_or(Refusal::NoSuchLayer)?;
-            let old = std::mem::replace(&mut layer.name, name.clone());
-            for object in objects {
-                if object.layer.as_ref() == Some(&old) {
-                    object.layer = Some(name.clone());
-                }
-            }
-            Ok(())
-        })
+        if self.plugin().is_none() {
+            return Err(Refusal::ReadOnly);
+        }
+        let chart = self
+            .document
+            .document()
+            .charts
+            .get(self.chart)
+            .ok_or(Refusal::NoChart)?;
+        let (mut layers, changes) = layer_plan(chart)?;
+        if layers
+            .iter()
+            .enumerate()
+            .any(|(i, layer)| i != index && layer.name == name)
+        {
+            return Err(Refusal::DuplicateLayerName(name));
+        }
+        let layer = layers.get_mut(index).ok_or(Refusal::NoSuchLayer)?;
+        let old = std::mem::replace(&mut layer.name, name.clone());
+        let mut ops = Vec::new();
+        if !changes.is_empty() {
+            ops.push(Op::ObjectLayers {
+                chart: self.chart,
+                changes,
+            });
+        }
+        ops.push(Op::Layers {
+            chart: self.chart,
+            old: chart.layers.clone(),
+            new: layers,
+            identities: None,
+        });
+        ops.push(Op::RelabelObjects {
+            chart: self.chart,
+            old,
+            new: name,
+        });
+        self.commit(Edit(ops))
     }
 
     /// Set a row's palette colour.
@@ -221,13 +303,12 @@ impl Song {
     ) -> Result<(), Refusal> {
         let index = index.get();
         if self
-            .layers()
-            .get(index)
+            .layer(LayerIndex::new(index))
             .is_some_and(|row| row.colour == colour)
         {
             return Ok(());
         }
-        self.edit_layers(|layers, _| {
+        self.edit_layer_metadata(|layers| {
             layers.get_mut(index).ok_or(Refusal::NoSuchLayer)?.colour = colour;
             Ok(())
         })
@@ -239,13 +320,16 @@ impl Song {
     /// Refuses a missing row, read-only song or plugin rejection.
     pub fn set_layer_view(&mut self, index: LayerIndex, view: LayerView) -> Result<(), Refusal> {
         let index = index.get();
-        if self.layers().get(index).is_some_and(|row| row.view == view) {
+        if self
+            .layer(LayerIndex::new(index))
+            .is_some_and(|row| row.view == view)
+        {
             if let Some(state) = self.chart_state.get_mut(self.chart) {
                 state.solo = None;
             }
             return Ok(());
         }
-        self.edit_layers(|layers, _| {
+        self.edit_layer_metadata(|layers| {
             layers.get_mut(index).ok_or(Refusal::NoSuchLayer)?.view = view;
             Ok(())
         })?;
@@ -268,13 +352,12 @@ impl Song {
         let index = index.get();
         let locked = lock.is_locked();
         if self
-            .layers()
-            .get(index)
+            .layer(LayerIndex::new(index))
             .is_some_and(|row| row.locked == locked)
         {
             return Ok(());
         }
-        self.edit_layers(|layers, _| {
+        self.edit_layer_metadata(|layers| {
             layers.get_mut(index).ok_or(Refusal::NoSuchLayer)?.locked = locked;
             Ok(())
         })
@@ -290,7 +373,7 @@ impl Song {
             return Ok(());
         }
         let active = self.active_layer().get();
-        self.edit_layers(|layers, _| {
+        self.edit_layer_metadata(|layers| {
             if from >= layers.len() || to >= layers.len() {
                 return Err(Refusal::NoSuchLayer);
             }
@@ -329,37 +412,75 @@ impl Song {
         let index = index.get();
         // Read before the row goes, which would clamp the last row onto the one above it.
         let active = self.active_layer().get();
-        self.edit_layers(|layers, objects| {
-            if layers.len() <= 1 {
-                return Err(Refusal::LastLayer);
+        if self.plugin().is_none() {
+            return Err(Refusal::ReadOnly);
+        }
+        let chart = self
+            .document
+            .document()
+            .charts
+            .get(self.chart)
+            .ok_or(Refusal::NoChart)?;
+        let mut layers = layer_rows(chart)?;
+        if layers.len() <= 1 {
+            return Err(Refusal::LastLayer);
+        }
+        let name = layers.get(index).ok_or(Refusal::NoSuchLayer)?.name.clone();
+        let first = layers.first().ok_or(Refusal::NoSuchLayer)?.name.clone();
+        let into = match notes {
+            LayerNotes::Delete => None,
+            LayerNotes::MergeDown => Some(
+                layers
+                    .get(index.saturating_add(1))
+                    .ok_or(Refusal::LastLayer)?
+                    .name
+                    .clone(),
+            ),
+        };
+        let mut assignments = Vec::new();
+        let mut removals = Vec::new();
+        for (at, object) in chart.objects.iter().enumerate() {
+            let source = object.layer.as_ref().unwrap_or(&first) == &name;
+            if source && into.is_none() {
+                removals.push((at, object.clone()));
+                continue;
             }
-            let Some(layer) = layers.get(index) else {
-                return Err(Refusal::NoSuchLayer);
+            let new = if source {
+                into.clone()
+            } else if object.layer.is_none() {
+                Some(first.clone())
+            } else {
+                continue;
             };
-            let name = layer.name.clone();
-            let into = match notes {
-                LayerNotes::Delete => None,
-                LayerNotes::MergeDown => Some(
-                    layers
-                        .get(index.saturating_add(1))
-                        .ok_or(Refusal::LastLayer)?
-                        .name
-                        .clone(),
-                ),
-            };
-            match into {
-                Some(into) => {
-                    for object in objects {
-                        if object.layer.as_ref() == Some(&name) {
-                            object.layer = Some(into.clone());
-                        }
-                    }
-                }
-                None => objects.retain(|object| object.layer.as_ref() != Some(&name)),
+            if object.layer != new {
+                assignments.push(ObjectLayerChange {
+                    index: at,
+                    old: object.layer.clone(),
+                    new,
+                });
             }
-            layers.remove(index);
-            Ok(())
-        })?;
+        }
+        let mut ops = Vec::new();
+        if !assignments.is_empty() {
+            ops.push(Op::ObjectLayers {
+                chart: self.chart,
+                changes: assignments,
+            });
+        }
+        if !removals.is_empty() {
+            ops.push(Op::RemoveMany {
+                chart: self.chart,
+                changes: removals,
+            });
+        }
+        layers.remove(index);
+        ops.push(Op::Layers {
+            chart: self.chart,
+            old: chart.layers.clone(),
+            new: layers,
+            identities: None,
+        });
+        self.commit(Edit(ops))?;
         self.set_active_layer(LayerIndex::new(if active > index {
             active.saturating_sub(1)
         } else {
@@ -382,9 +503,15 @@ impl Song {
             .chart_state
             .get(self.chart)
             .and_then(|state| state.solo.clone());
-        let views: Vec<_> = self.layers().iter().map(|row| row.view).collect();
-        let restoring = previous.as_ref().filter(|solo| solo.layer.get() == index);
-        self.edit_layers(|layers, _| {
+        let views: Vec<_> = (0..self.layer_count())
+            .filter_map(|row| self.layer(LayerIndex::new(row)).map(|layer| layer.view))
+            .collect();
+        let identity = self
+            .document
+            .layer_id(self.chart, index)
+            .ok_or(Refusal::NoSuchLayer)?;
+        let restoring = previous.as_ref().filter(|solo| solo.layer == identity);
+        self.edit_layer_metadata(|layers| {
             if index >= layers.len() {
                 return Err(Refusal::NoSuchLayer);
             }
@@ -408,7 +535,7 @@ impl Song {
                 None
             } else {
                 Some(SoloLayer {
-                    layer: LayerIndex::new(index),
+                    layer: identity,
                     views,
                 })
             };
@@ -439,15 +566,53 @@ impl Song {
         {
             return Ok(());
         }
-        let selection = self.selection.clone();
-        self.edit_layers(|_, objects| {
-            for object in objects {
-                if object_note_at(object).is_some_and(|note| selection.contains(&note)) {
-                    object.layer.clone_from(&name);
-                }
+        if self.plugin().is_none() {
+            return Err(Refusal::ReadOnly);
+        }
+        let chart = self
+            .document
+            .document()
+            .charts
+            .get(self.chart)
+            .ok_or(Refusal::NoChart)?;
+        let layers = layer_rows(chart)?;
+        let first = &layers.first().ok_or(Refusal::NoSuchLayer)?.name;
+        let mut changes = Vec::new();
+        for (at, object) in chart.objects.iter().enumerate() {
+            let new = if self.is_selected(object) {
+                name.clone()
+            } else if object.layer.is_none() {
+                Some(first.clone())
+            } else {
+                continue;
+            };
+            if new != object.layer {
+                changes.push(ObjectLayerChange {
+                    index: at,
+                    old: object.layer.clone(),
+                    new,
+                });
             }
-            Ok(())
-        })
+        }
+        let mut ops = Vec::new();
+        if layers != chart.layers {
+            ops.push(Op::Layers {
+                chart: self.chart,
+                old: chart.layers.clone(),
+                new: layers,
+                identities: None,
+            });
+        }
+        if !changes.is_empty() {
+            ops.push(Op::ObjectLayers {
+                chart: self.chart,
+                changes,
+            });
+        }
+        if ops.is_empty() {
+            return Ok(());
+        }
+        self.commit(Edit(ops))
     }
 
     /// Select notes in an editable row; protected rows select nothing.
@@ -493,76 +658,63 @@ impl Song {
             .charts
             .get(self.chart)
             .ok_or(Refusal::NoChart)?;
-        let row = self
-            .layers()
-            .get(index)
-            .cloned()
-            .ok_or(Refusal::NoSuchLayer)?;
-        let layer = Layer {
-            name: LayerName::new(&row.name).map_err(Refusal::LayerName)?,
-            colour: row.colour,
-            view: row.view,
-            locked: row.locked,
-        };
-        let copied: Vec<_> = source
+        let layer = self
+            .layer(LayerIndex::new(index))
+            .ok_or(Refusal::NoSuchLayer)?
+            .into_owned();
+        let copied = source
             .objects
             .iter()
-            .filter(|object| source.layer_index(object).unwrap_or(0) == index)
-            .cloned()
-            .collect();
+            .filter(|object| source.layer_index(object).unwrap_or(0) == index);
         let target = self
             .document
             .document()
             .charts
             .get(chart)
             .ok_or(Refusal::NoChart)?;
-        let mut layers = target.layers.clone();
-        let mut objects = target.objects.clone();
-        if layers.is_empty() {
-            let notes = LayerName::new("Notes").map_err(Refusal::LayerName)?;
-            layers.push(Layer {
-                name: notes,
-                colour: LayerColour::Blue,
-                view: LayerView::Shown,
-                locked: false,
-            });
-        }
-        if let Some(first) = layers.first() {
-            for object in &mut objects {
-                if object.layer.is_none() {
-                    object.layer = Some(first.name.clone());
-                }
-            }
-        }
+        let (mut layers, changes) = layer_plan(target)?;
         if !layers.iter().any(|existing| existing.name == layer.name) {
             layers.push(layer.clone());
         }
+        let mut accepted = Vec::new();
+        let mut insertions = Vec::new();
         let mut skipped = 0_usize;
-        for mut object in copied {
-            object.layer = Some(layer.name.clone());
-            if note_taken(&objects, &object) {
+        for object in copied {
+            if note_taken(&target.objects, object) || note_taken(&accepted, object) {
                 skipped = skipped.saturating_add(1);
                 continue;
             }
-            let at = objects.partition_point(|other| other.tick <= object.tick);
-            objects.insert(at, object);
+            let at = target
+                .objects
+                .partition_point(|other| other.tick <= object.tick)
+                .saturating_add(accepted.len());
+            accepted.push(object);
+            let mut object = object.clone();
+            object.layer = Some(layer.name.clone());
+            insertions.push((at, object));
         }
-        if layers == target.layers && objects == target.objects {
+        if layers == target.layers && changes.is_empty() && insertions.is_empty() {
             return Ok(skipped);
         }
-        let edit = Edit(vec![
-            Op::Layers {
+        let mut ops = Vec::new();
+        if !changes.is_empty() {
+            ops.push(Op::ObjectLayers { chart, changes });
+        }
+        if layers != target.layers {
+            ops.push(Op::Layers {
                 chart,
                 old: target.layers.clone(),
                 new: layers,
-            },
-            Op::Objects {
+                identities: None,
+            });
+        }
+        if !insertions.is_empty() {
+            ops.push(Op::InsertMany {
                 chart,
-                old: target.objects.clone(),
-                new: objects,
-            },
-        ]);
-        self.commit_to(chart, edit)?;
+                changes: insertions,
+            });
+        }
+        self.commit_to(chart, Edit(ops))?;
         Ok(skipped)
     }
 
@@ -621,9 +773,9 @@ impl Song {
     }
 
     /// Apply a layer change and any necessary note remapping as one validated edit.
-    fn edit_layers(
+    fn edit_layer_metadata(
         &mut self,
-        change: impl FnOnce(&mut Vec<Layer>, &mut Vec<Object>) -> Result<(), Refusal>,
+        change: impl FnOnce(&mut Vec<Layer>) -> Result<(), Refusal>,
     ) -> Result<(), Refusal> {
         if self.plugin().is_none() {
             return Err(Refusal::ReadOnly);
@@ -634,53 +786,85 @@ impl Song {
             .charts
             .get(self.chart)
             .ok_or(Refusal::NoChart)?;
-        let mut layers = chart.layers.clone();
-        let mut objects = chart.objects.clone();
-        if layers.is_empty() {
-            let notes = LayerName::new("Notes").map_err(Refusal::LayerName)?;
-            layers.push(Layer {
-                name: notes.clone(),
-                colour: LayerColour::Blue,
-                view: LayerView::Shown,
-                locked: false,
-            });
-            for object in &mut objects {
-                object.layer = Some(notes.clone());
-            }
-        } else {
-            for object in &mut objects {
-                if object.layer.is_none() {
-                    object.layer = layers.first().map(|layer| layer.name.clone());
-                }
-            }
-        }
-        change(&mut layers, &mut objects)?;
+        let (mut layers, changes) = layer_plan(chart)?;
+        change(&mut layers)?;
         let mut ops = Vec::new();
+        if !changes.is_empty() {
+            ops.push(Op::ObjectLayers {
+                chart: self.chart,
+                changes,
+            });
+        }
         if layers != chart.layers {
             ops.push(Op::Layers {
                 chart: self.chart,
                 old: chart.layers.clone(),
                 new: layers,
-            });
-        }
-        if objects != chart.objects {
-            ops.push(Op::Objects {
-                chart: self.chart,
-                old: chart.objects.clone(),
-                new: objects,
+                identities: None,
             });
         }
         if ops.is_empty() {
             return Ok(());
         }
-        let edit = Edit(ops);
-        self.commit(edit)?;
-        Ok(())
+        self.commit(Edit(ops))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn renaming_restores_implicit_labels_and_opaque_payloads_exactly() {
+        let mut raw = document(json!([
+            object(0, 0, "test.kind"),
+            object(240, 1, "tap"),
+            object(480, 2, "tap")
+        ]))
+        .into_document();
+        raw.charts[0].layers.push(Layer {
+            name: LayerName::new("Other").unwrap(),
+            colour: LayerColour::Red,
+            view: LayerView::Shown,
+            locked: false,
+        });
+        raw.charts[0].objects[0].layer = None;
+        raw.charts[0].objects[0].ext.insert(
+            "test.payload".parse().unwrap(),
+            json!({"kept": [1, 2, {"nested": true}]}),
+        );
+        raw.charts[0].objects[2].layer = Some(LayerName::new("Other").unwrap());
+        let mut song = Song::new(ValidDocument::new(raw).unwrap(), EDITABLE);
+        song.select_all();
+        let original = song.document().to_json().unwrap();
+        let original_active = song.document.layer_id(0, 0).unwrap();
+        song.rename_layer(layer_index(0), "Renamed").unwrap();
+        let renamed = song.document().to_json().unwrap();
+        assert_eq!(song.document.layer_id(0, 0), Some(original_active));
+        assert_eq!(
+            song.chart().unwrap().objects[0]
+                .layer
+                .as_ref()
+                .unwrap()
+                .as_str(),
+            "Renamed"
+        );
+        assert_eq!(
+            song.chart().unwrap().objects[2]
+                .layer
+                .as_ref()
+                .unwrap()
+                .as_str(),
+            "Other"
+        );
+        song.undo().unwrap();
+        assert_eq!(song.document().to_json().unwrap(), original);
+        song.redo().unwrap();
+        assert_eq!(song.document().to_json().unwrap(), renamed);
+        song.undo().unwrap();
+        song.rename_layer(layer_index(1), "Different").unwrap();
+        song.undo().unwrap();
+        assert_eq!(song.document().to_json().unwrap(), original);
+    }
+
     use super::*;
     use crate::song::tests::*;
     use charter_document::{LaneOffset, TickOffset};
@@ -689,7 +873,8 @@ mod tests {
     #[test]
     fn opening_legacy_charts_migrates_each_without_editing_history() {
         let mut source =
-            serde_json::to_value(document(json!([object(0, 0, "tap")])).document()).unwrap();
+            serde_json::to_value(document(json!([object(0, 0, "tap")])).document().clone())
+                .unwrap();
         for chart in source["charts"].as_array_mut().unwrap() {
             chart.as_object_mut().unwrap().remove("layers");
             if let Some(notes) = chart.get_mut("objects").and_then(Value::as_array_mut) {
@@ -727,7 +912,8 @@ mod tests {
     #[test]
     fn constructing_a_song_migrates_legacy_charts_without_affecting_existing_layers() {
         let mut value =
-            serde_json::to_value(document(json!([object(0, 0, "tap")])).document()).unwrap();
+            serde_json::to_value(document(json!([object(0, 0, "tap")])).document().clone())
+                .unwrap();
         value["charts"][0].as_object_mut().unwrap().remove("layers");
         value["charts"][0]["objects"][0]
             .as_object_mut()
@@ -876,7 +1062,8 @@ mod tests {
     #[test]
     fn copying_into_a_layered_chart_explicitly_names_its_existing_implicit_notes() {
         let mut value =
-            serde_json::to_value(document(json!([object(240, 1, "tap")])).document()).unwrap();
+            serde_json::to_value(document(json!([object(240, 1, "tap")])).document().clone())
+                .unwrap();
         value["charts"][1]["layers"] = json!([{"name":"Other","colour":"green"}]);
         value["charts"][1]["objects"] = json!([object(0, 0, "tap")]);
         value["charts"][1]["objects"][0]
@@ -1234,7 +1421,8 @@ mod tests {
     #[test]
     fn an_unnamed_note_on_a_real_first_layer_is_not_mistaken_for_another_layer() {
         let mut value =
-            serde_json::to_value(document(json!([object(0, 0, "tap")])).document()).unwrap();
+            serde_json::to_value(document(json!([object(0, 0, "tap")])).document().clone())
+                .unwrap();
         value["charts"][0]["layers"] =
             json!([{"name":"Kick","colour":"red"}, {"name":"Snare","colour":"blue"}]);
         value["charts"][0]["objects"][0]

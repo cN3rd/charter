@@ -23,20 +23,22 @@ mod history;
 mod layers;
 mod markers;
 mod notes;
-mod selection;
+pub(crate) mod selection;
 mod settings;
+mod storage;
 mod tempo;
 
 #[expect(
     clippy::pub_use,
     clippy::useless_attribute,
-    reason = "history marks and timed spans stay in charter-editor's flat public API"
+    reason = "history marks stay in charter-editor's flat public API"
 )]
 pub use self::history::HistoryMark;
+
 #[expect(
     clippy::pub_use,
     clippy::useless_attribute,
-    reason = "timed spans stay re-exported in charter-editor's flat public API"
+    reason = "retain the editor's existing timed-span export while core owns the type"
 )]
 pub use charter_document::TimedSpan;
 
@@ -201,7 +203,7 @@ const DEFAULT_SNAP: NoteValue = NoteValue::new(16).unwrap();
 #[derive(Debug)]
 pub struct Song {
     /// Validated chart data as opened or last edited.
-    document: ValidDocument,
+    document: storage::Storage,
     /// Plugin that authorises edits, or the reason this song is read-only.
     rules: Rules,
     /// Index of the chart currently open.
@@ -254,8 +256,8 @@ impl ChartIndex {
 /// Editor state kept per chart beside the document.
 #[derive(Clone, Debug, Default)]
 struct ChartState {
-    /// Active row of the chart, clamped whenever the chart's layers change.
-    active_layer: LayerIndex,
+    /// Stable active layer identity; none selects the first available row.
+    active_layer: Option<LayerId>,
     /// Views to restore after soloing, kept outside undo and the document.
     solo: Option<SoloLayer>,
 }
@@ -276,6 +278,10 @@ struct ChartState {
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LayerIndex(usize);
+
+/// Stable identity private to one song's live storage and history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LayerId(usize);
 
 impl LayerIndex {
     /// The first layer row.
@@ -302,8 +308,8 @@ impl LayerIndex {
 /// Views remembered while one layer is soloed.
 #[derive(Clone, Debug)]
 struct SoloLayer {
-    /// The row that is currently soloed.
-    layer: LayerIndex,
+    /// Stable identity of the currently soloed layer.
+    layer: LayerId,
     /// Views to restore when the same row is unsoloed.
     views: Vec<LayerView>,
 }
@@ -370,7 +376,7 @@ impl Song {
         let charts = document.document().charts.len();
         let mut song = Self {
             rules: Rules::of(&document, plugins),
-            document,
+            document: storage::Storage::new(document),
             chart: 0,
             cursor: Tick::new(0),
             snap: DEFAULT_SNAP,
@@ -400,7 +406,7 @@ impl Song {
     /// The validated data held by this song.
     #[must_use]
     pub const fn document(&self) -> &ValidDocument {
-        &self.document
+        self.document.validated()
     }
 
     /// Index of the chart currently open, even when the song has no charts.
@@ -437,7 +443,6 @@ impl Song {
 pub(crate) mod tests {
     use std::error::Error;
 
-    use charter_document::DocumentView;
     use serde_json::{Value, json};
 
     use super::*;
@@ -471,7 +476,10 @@ pub(crate) mod tests {
             "test"
         }
 
-        fn check(&self, _: DocumentView<'_>) -> Result<(), Box<dyn Error + Send + Sync>> {
+        fn check(
+            &self,
+            _: charter_document::DocumentView<'_>,
+        ) -> Result<(), Box<dyn Error + Send + Sync>> {
             Ok(())
         }
     }
@@ -489,7 +497,10 @@ pub(crate) mod tests {
             "test"
         }
 
-        fn check(&self, document: DocumentView<'_>) -> Result<(), Box<dyn Error + Send + Sync>> {
+        fn check(
+            &self,
+            document: charter_document::DocumentView<'_>,
+        ) -> Result<(), Box<dyn Error + Send + Sync>> {
             let last = Some(LaneSpan::new(LaneIndex::new(3), LaneCount::ONE));
             let on_last = |chart: &Chart| {
                 chart
@@ -517,7 +528,10 @@ pub(crate) mod tests {
             "test"
         }
 
-        fn check(&self, document: DocumentView<'_>) -> Result<(), Box<dyn Error + Send + Sync>> {
+        fn check(
+            &self,
+            document: charter_document::DocumentView<'_>,
+        ) -> Result<(), Box<dyn Error + Send + Sync>> {
             let held = |chart: &Chart| {
                 chart
                     .objects
@@ -544,8 +558,16 @@ pub(crate) mod tests {
             "test"
         }
 
-        fn check(&self, document: DocumentView<'_>) -> Result<(), Box<dyn Error + Send + Sync>> {
-            if document.charts.iter().any(|chart| chart.layers.len() > 1) {
+        fn check(
+            &self,
+            document: charter_document::DocumentView<'_>,
+        ) -> Result<(), Box<dyn Error + Send + Sync>> {
+            if document
+                .document()
+                .charts
+                .iter()
+                .any(|chart| chart.layers.len() > 1)
+            {
                 Err("too many layers".into())
             } else {
                 Ok(())
@@ -566,7 +588,10 @@ pub(crate) mod tests {
             "sm"
         }
 
-        fn check(&self, _: DocumentView<'_>) -> Result<(), Box<dyn Error + Send + Sync>> {
+        fn check(
+            &self,
+            _: charter_document::DocumentView<'_>,
+        ) -> Result<(), Box<dyn Error + Send + Sync>> {
             Ok(())
         }
     }
@@ -591,9 +616,8 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn stacked_kinds() -> Song {
-        let mut document = document(json!([object(0, 0, "test.shake"), object(0, 0, "tap")]))
-            .document()
-            .clone();
+        let mut document =
+            document(json!([object(0, 0, "test.shake"), object(0, 0, "tap")])).into_document();
         let shake_layer = LayerName::new("Layer 1").unwrap();
         document.charts[0].layers.push(Layer {
             name: shake_layer.clone(),
@@ -664,6 +688,7 @@ pub(crate) mod tests {
         events.extend(
             song.document()
                 .document()
+                .clone()
                 .timing
                 .events
                 .iter()

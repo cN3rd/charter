@@ -328,7 +328,7 @@ impl Song {
             old: Box::new(old.clone()),
             new: Box::new(timing.clone()),
         }]);
-        self.edited(self.chart_index().get(), &edit).map(|_| ())
+        self.check_edit(self.chart_index().get(), &edit)
     }
 }
 
