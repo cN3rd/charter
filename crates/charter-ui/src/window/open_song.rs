@@ -60,11 +60,10 @@ mod tests {
             app.session.opened().unwrap().saving,
             Some(Saving::Elsewhere)
         );
-        let first_model = app.session.recovery().unwrap().0;
-        let next_revision = first_model.song.revision() + 1;
+        let first_plan = app.session.recovery_plan(0.0).unwrap();
         assert_eq!(
-            first_model.edits.check(0.0, next_revision, Some(60.0)),
-            charter_editor::DeadlineAction::Wait(60.0)
+            first_plan.autosave,
+            charter_editor::DeadlineAction::Wait(30.0)
         );
         for name in ["first.png", "second.png"] {
             app.answer(Answer::UsedArtwork {
@@ -98,16 +97,9 @@ mod tests {
         assert!(app.session.opened().unwrap().typing.holding.is_empty());
         assert_eq!(second.pasting, None);
         assert_eq!(app.session.opened().unwrap().saving, None);
-        let second_model = app.session.recovery().unwrap().0;
-        let revision = second_model.song.revision();
-        assert_eq!(
-            second_model.edits.check(1.0, revision + 1, Some(60.0)),
-            charter_editor::DeadlineAction::Wait(60.0)
-        );
-        assert!(second_model.artwork.parked.is_empty());
-        assert_eq!(
-            second_model.snapshots.check(1.0, revision, Some(60.0)),
-            charter_editor::DeadlineAction::Idle
-        );
+        let second_plan = app.session.recovery_plan(1.0).unwrap();
+        assert_eq!(second_plan.autosave, charter_editor::DeadlineAction::Idle);
+        assert!(second_plan.open.artwork.parked.is_empty());
+        assert_eq!(second_plan.snapshot, charter_editor::DeadlineAction::Idle);
     }
 }

@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use charter_editor::{DeadlineAction, OpenSong, editing::file_name};
-use charter_session::{Answer, Session, Settings};
+use charter_session::{Answer, RecoveryPlan, Session, Settings};
 
 use crate::disk::{self, Disk};
 use crate::{is_copy_of, report::chain, stamp};
@@ -17,6 +17,18 @@ pub(crate) struct Recovery {
     data_folder: Option<PathBuf>,
     /// Whether this run or an earlier one kept unsaved changes.
     kept: bool,
+}
+
+/// Host write results; only successful writes advance the session's deadlines.
+struct KeepResult {
+    /// Earliest time to request another frame, if any.
+    wait: Option<f64>,
+    /// Explanation of a failed write or removal, if any.
+    failure: Option<String>,
+    /// Whether the recovery file passed the platform's supported sync policy.
+    autosaved: bool,
+    /// Whether the dated snapshot passed the platform's supported sync policy.
+    snapshotted: bool,
 }
 
 impl Recovery {
@@ -40,65 +52,68 @@ impl Recovery {
         disk: &impl Disk,
         answers: &mut Vec<Answer>,
     ) -> Option<f64> {
-        let (wait, failure) = session.recovery().map_or((None, None), |(open, settings)| {
-            self.keep_open(open, settings, now, stamp_at, disk)
-        });
+        let plan = session.recovery_plan(now)?;
+        let generation = plan.generation;
+        let revision = plan.revision;
+        let result = self.keep_planned(&plan, stamp_at, disk);
+        if result.autosaved {
+            session.answer(Answer::Autosaved {
+                generation,
+                revision,
+            });
+        }
+        if result.snapshotted {
+            session.answer(Answer::Snapshotted {
+                generation,
+                revision,
+            });
+        }
+        let (wait, failure) = (result.wait, result.failure);
         if let Some(why) = failure {
             answers.push(Answer::Failed { why });
         }
         wait
     }
 
-    /// Keep a changed song and its snapshots, returning the earliest repaint wait or a failure.
-    fn keep_open(
+    /// Keep a changed song and its snapshots from an immutable session plan.
+    fn keep_planned(
         &mut self,
-        open: &mut OpenSong,
-        settings: &Settings,
-        now: f64,
+        plan: &RecoveryPlan<'_>,
         stamp_at: u64,
         disk: &impl Disk,
-    ) -> (Option<f64>, Option<String>) {
+    ) -> KeepResult {
         let mut wait = None;
         let mut failure = None;
-        if !open.song.is_modified()
-            && open
-                .artwork
-                .current
-                .as_ref()
-                .and_then(charter_editor::artwork::Artwork::unsaved)
-                .is_none()
-        {
-            open.edits.forget();
-            self.drop(disk);
-        } else {
-            let revision = open.song.revision();
-            match open.edits.check(now, revision, settings.autosave_after()) {
+        let mut autosaved = false;
+        let mut snapshotted = false;
+        if plan.dirty {
+            match plan.autosave {
                 DeadlineAction::Idle => {}
                 DeadlineAction::Wait(seconds) => wait = Some(seconds),
                 DeadlineAction::Write => {
-                    let result = open
+                    let result = plan
+                        .open
                         .autosave()
                         .map_err(|error| error.to_string())
                         .and_then(|bytes| self.write_autosave(disk, &bytes));
                     match result {
-                        Ok(()) => open.edits.wrote(revision),
+                        Ok(()) => autosaved = true,
                         Err(why) => failure = Some(format!("Autosave failed: {why}")),
                     }
                 }
             }
+        } else {
+            self.drop(disk);
         }
-        let revision = open.song.revision();
-        match open
-            .snapshots
-            .check(now, revision, settings.snapshot_after())
-        {
+        match plan.snapshot {
             DeadlineAction::Idle => {}
             DeadlineAction::Wait(seconds) => {
                 wait = Some(wait.map_or(seconds, |earlier: f64| earlier.min(seconds)));
             }
             DeadlineAction::Write => {
-                if let Some((name, folders)) = self.snapshot_folders(open, settings) {
-                    let result = open
+                if let Some((name, folders)) = self.snapshot_folders(plan.open, plan.settings) {
+                    let result = plan
+                        .open
                         .song
                         .document()
                         .to_json()
@@ -109,18 +124,23 @@ impl Recovery {
                                 &name,
                                 &bytes,
                                 &folders,
-                                settings.snapshots_kept.into(),
+                                plan.settings.snapshots_kept.into(),
                                 stamp_at,
                             )
                         });
                     match result {
-                        Ok(()) => open.snapshots.wrote(revision),
+                        Ok(()) => snapshotted = true,
                         Err(why) => failure = Some(format!("Snapshot failed: {why}")),
                     }
                 }
             }
         }
-        (wait, failure)
+        KeepResult {
+            wait,
+            failure,
+            autosaved,
+            snapshotted,
+        }
     }
 
     /// Write the current recovery file, if the platform supplied its path.
@@ -263,6 +283,56 @@ mod tests {
     use charter_core::RulesetPlugin;
     use std::num::NonZeroU32;
     use std::path::Path;
+
+    impl Recovery {
+        /// Drive production write decisions with an in-memory song and clock.
+        fn keep_open(
+            &mut self,
+            open: &mut OpenSong,
+            settings: &Settings,
+            now: f64,
+            stamp_at: u64,
+            disk: &impl Disk,
+        ) -> (Option<f64>, Option<String>) {
+            let revision = open.song.revision();
+            let dirty = open.song.is_modified()
+                || open
+                    .artwork
+                    .current
+                    .as_ref()
+                    .and_then(charter_editor::artwork::Artwork::unsaved)
+                    .is_some();
+            let autosave = if dirty {
+                open.edits.check(now, revision, settings.autosave_after())
+            } else {
+                open.edits.forget();
+                DeadlineAction::Idle
+            };
+            let snapshot = open
+                .snapshots
+                .check(now, revision, settings.snapshot_after());
+            let result = self.keep_planned(
+                &RecoveryPlan {
+                    open,
+                    settings,
+                    dirty,
+                    autosave,
+                    snapshot,
+                    revision,
+                    generation: 0,
+                },
+                stamp_at,
+                disk,
+            );
+            if result.autosaved {
+                open.edits.wrote(revision);
+            }
+            if result.snapshotted {
+                open.snapshots.wrote(revision);
+            }
+            (result.wait, result.failure)
+        }
+    }
 
     const PLUGINS: &[&dyn RulesetPlugin] = &[&charter_stepmania::Plugin];
 

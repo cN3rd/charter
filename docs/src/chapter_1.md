@@ -28,8 +28,8 @@ file and artwork history and bytes bookkeeping.
 The editor follows Model–View–Update. `charter-session` is the model: its `Session` owns the
 plugins, settings, the open song and pending save, file-flow continuations, playback, analysis,
 timing search, artwork and clipboard contents, the message shown to the user, and the requests
-waiting for the host. It changes in exactly two ways. `Session::update(Action)` applies what the
-user did, and `Session::answer(Answer)` applies what the host finished, such as an opened file,
+waiting for the host. `Session::update(Action)` applies what the user did, and
+`Session::answer(Answer)` applies what the host finished, such as an opened file,
 decoded audio or a found tempo. Both return a typed `Outcome` for the little the view must do in
 reply, such as uploading a spectrum texture. Nothing here depends on egui, so the session is
 tested headless.
@@ -49,6 +49,10 @@ Timing searches, audio loads and ffmpeg installs keep the session-issued ticket 
 receivers. Their answers pair that ticket with a result specific to the job kind; an untagged
 worker result cannot reach the session. Superseded answers are ignored, and dropping the old
 receiver lets its worker stop at the next checkpoint.
+The recovery host asks for
+an immutable `RecoveryPlan`; planning advances deadline bookkeeping without exposing a mutable
+song. Only an answer acknowledging the same song generation and revision marks a recovery write
+complete.
 
 Audio decoding and per-file waveform and onset results are handled by `charter-audio` through
 `symphonia-wrap`. Playback rate changes the

@@ -338,7 +338,7 @@ pub(crate) mod test_support {
         pub(crate) fn audio_copy_for(&self, path: &Path) -> Option<(PathBuf, PathBuf)> {
             self.session.opened()?.editing.audio_copy_for(path)
         }
-        pub(crate) fn recoverable(&mut self) -> Option<&mut charter_editor::OpenSong> {
+        pub(crate) fn recoverable(&self) -> Option<&charter_editor::OpenSong> {
             self.session.recovery().map(|(open, _)| open)
         }
         pub(crate) fn with_ffmpeg_help(mut self, ffmpeg_help: FfmpegHelp) -> Self {

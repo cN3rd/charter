@@ -227,6 +227,20 @@ pub enum Answer {
         /// The recovered song and its file identity.
         kept: Box<charter_editor::recovery::Kept>,
     },
+    /// The host wrote and synced this revision's recovery file to the platform's supported extent.
+    Autosaved {
+        /// Identity of the open song when it was planned.
+        generation: u64,
+        /// Revision written.
+        revision: u64,
+    },
+    /// The host wrote and synced this revision's dated snapshot to the platform's supported extent.
+    Snapshotted {
+        /// Identity of the open song when it was planned.
+        generation: u64,
+        /// Revision written.
+        revision: u64,
+    },
     /// A host operation failed; display its explanation without changing the song.
     Failed {
         /// Explanation to show.

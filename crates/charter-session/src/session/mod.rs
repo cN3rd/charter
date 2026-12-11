@@ -11,9 +11,9 @@ use crate::{
 use charter_audio::playback::{Analysis, AudioStatus, Loaded, OfFile};
 use charter_core::RulesetPlugin;
 use charter_core::{LaneIndex, Tick};
-use charter_editor::OpenSong;
 use charter_editor::file_flow::SaveLocation;
 use charter_editor::timing_search::{SearchResult, TimingSearch};
+use charter_editor::{DeadlineAction, OpenSong};
 
 /// View-only work produced by a model update or host answer.
 #[derive(Debug, Default)]
@@ -120,6 +120,25 @@ pub struct Opened {
     pub typing: Typing,
     /// Destination of a paste waiting for the platform clipboard.
     pub paste_at: Option<Tick>,
+}
+
+/// Immutable recovery work for one frame; only a host answer can acknowledge its write.
+#[derive(Debug)]
+pub struct RecoveryPlan<'a> {
+    /// The song whose bytes may need keeping.
+    pub open: &'a OpenSong,
+    /// User-selected recovery intervals and destinations.
+    pub settings: &'a Settings,
+    /// Whether a recovery file should be written or awaited.
+    pub autosave: DeadlineAction,
+    /// Whether a dated snapshot should be written or awaited.
+    pub snapshot: DeadlineAction,
+    /// Current song revision to acknowledge only if still current.
+    pub revision: u64,
+    /// Song identity to reject completions for an earlier open song.
+    pub generation: u64,
+    /// Whether either the song or its artwork has unsaved changes.
+    pub dirty: bool,
 }
 
 /// Editing state carried across lane-key actions and playhead answers.
@@ -414,6 +433,10 @@ impl Session {
     }
 
     /// Apply a host answer, returning only view work it caused.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per host answer keeps the protocol exhaustive in one place"
+    )]
     pub fn answer(&mut self, answer: Answer) -> Outcome {
         match answer {
             Answer::Timing { ticket, result } => {
@@ -461,6 +484,14 @@ impl Session {
             Answer::ExportedSong { path } => self.export_song(&path),
             Answer::ExportWritten { path } => self.export_written(&path),
             Answer::ExportFailed { path, why } => self.export_failed(&path, &why),
+            Answer::Autosaved {
+                generation,
+                revision,
+            } => self.recovery_written(generation, revision, false),
+            Answer::Snapshotted {
+                generation,
+                revision,
+            } => self.recovery_written(generation, revision, true),
             Answer::PlaybackFailed { file, why } => {
                 self.failure = Some(format!("{} cannot play: {why}", file.display()));
                 self.playback.audio = Some(AudioStatus {
@@ -630,12 +661,66 @@ impl Session {
         Some((&mut self.open.as_mut()?.editing.song, &self.clipboard))
     }
 
-    /// The song and save intervals needed for recovery.
-    pub fn recovery(&mut self) -> Option<(&mut OpenSong, &Settings)> {
+    /// The song and save intervals needed for recovery, without mutable access to the song.
+    #[must_use]
+    pub fn recovery(&self) -> Option<(&OpenSong, &Settings)> {
         if self.files.leaving != Leaving::Staying || self.files.restoring.is_some() {
             return None;
         }
-        Some((&mut self.open.as_mut()?.editing, &self.settings))
+        Some((&self.open.as_ref()?.editing, &self.settings))
+    }
+
+    /// Plan the next recovery write without giving the host mutable access to the song.
+    pub fn recovery_plan(&mut self, now: f64) -> Option<RecoveryPlan<'_>> {
+        if self.files.leaving != Leaving::Staying || self.files.restoring.is_some() {
+            return None;
+        }
+        let open = &mut self.open.as_mut()?.editing;
+        let revision = open.song.revision();
+        let dirty = open.song.is_modified()
+            || open
+                .artwork
+                .current
+                .as_ref()
+                .and_then(charter_editor::artwork::Artwork::unsaved)
+                .is_some();
+        let autosave = if dirty {
+            open.edits
+                .check(now, revision, self.settings.autosave_after())
+        } else {
+            open.edits.forget();
+            DeadlineAction::Idle
+        };
+        let snapshot = open
+            .snapshots
+            .check(now, revision, self.settings.snapshot_after());
+        Some(RecoveryPlan {
+            open,
+            settings: &self.settings,
+            autosave,
+            snapshot,
+            revision,
+            generation: self.generation,
+            dirty,
+        })
+    }
+
+    /// Acknowledge only a write that still belongs to this song and revision.
+    const fn recovery_written(&mut self, generation: u64, revision: u64, snapshot: bool) {
+        if self.generation != generation {
+            return;
+        }
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        if open.editing.song.revision() != revision {
+            return;
+        }
+        if snapshot {
+            open.editing.snapshots.wrote(revision);
+        } else {
+            open.editing.edits.wrote(revision);
+        }
     }
 
     /// Replace the song and invalidate its old view state.
@@ -1112,5 +1197,20 @@ mod tests {
         session.answer(Answer::OpenedDemo);
         assert!(session.song().is_none());
         assert!(session.failure().is_some());
+    }
+
+    #[test]
+    fn recovery_plan_only_offers_new_dirty_revisions_after_the_delay() {
+        let mut session = Session::default();
+        session.install(OpenSong::new(Song::new(demo::song(), &[]), None, None));
+        session.song_mut().unwrap().mark_unsaved();
+        assert!(session.recovery_plan(10.0).is_some());
+        let plan = session.recovery_plan(10.0).unwrap();
+        assert!(plan.dirty);
+        assert_eq!(plan.autosave, DeadlineAction::Wait(30.0));
+        assert_eq!(
+            session.recovery_plan(40.0).unwrap().autosave,
+            DeadlineAction::Write
+        );
     }
 }

@@ -62,7 +62,7 @@ pub use playback::{EmbeddedArtwork, Playback, Sounds};
     clippy::useless_attribute,
     reason = "the live session is the public owner of host requests and settings"
 )]
-pub use session::{Clipboard, Clipped, Opened, Outcome, Session};
+pub use session::{Clipboard, Clipped, Opened, Outcome, RecoveryPlan, Session};
 #[expect(
     clippy::pub_use,
     clippy::useless_attribute,
