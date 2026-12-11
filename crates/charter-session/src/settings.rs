@@ -446,11 +446,17 @@ impl Settings {
             let on = Value::Bool(sound != "off");
             kept.insert("note_ticks".to_owned(), on);
         }
-        let mut taken = serde_json::Map::new();
+        let mut taken = serde_json::Map::with_capacity(kept.len());
         for (key, value) in kept {
-            let mut trial = taken.clone();
-            trial.insert(key.clone(), value.clone());
-            if serde_json::from_value::<Self>(Value::Object(trial)).is_ok() {
+            if key == "latency_ms" && taken.contains_key("input_latency_ms") {
+                continue;
+            }
+            let mut single = serde_json::Map::with_capacity(1);
+            single.insert(key.clone(), value.clone());
+            if serde_json::from_value::<Self>(Value::Object(single)).is_ok() {
+                if key == "input_latency_ms" {
+                    taken.remove("latency_ms");
+                }
                 taken.insert(key, value);
             }
         }
