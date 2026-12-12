@@ -34,25 +34,6 @@ const fn i64_to_f64(value: i64) -> f64 {
     value as f64
 }
 
-/// Writes `millionths` as the shortest decimal text for it: no exponent, no trailing zeros.
-fn write_millionths(f: &mut fmt::Formatter<'_>, millionths: i64) -> fmt::Result {
-    let sign = if millionths < 0 { "-" } else { "" };
-    let magnitude = millionths.unsigned_abs();
-    let (whole, mut fraction) = (
-        magnitude.div_euclid(1_000_000),
-        magnitude.rem_euclid(1_000_000),
-    );
-    if fraction == 0 {
-        return write!(f, "{sign}{whole}");
-    }
-    let mut places = 6_usize;
-    while fraction.is_multiple_of(10) {
-        fraction = fraction.div_euclid(10);
-        places = places.saturating_sub(1);
-    }
-    write!(f, "{sign}{whole}.{fraction:0places$}")
-}
-
 /// A number of at most six decimal places and fifteen significant digits, held as whole
 /// millionths so it is exact, and written as an ordinary JSON number.
 #[derive(
@@ -130,7 +111,21 @@ impl TryFrom<f64> for Decimal {
 
 impl fmt::Display for Decimal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write_millionths(f, self.0)
+        let sign = if self.0 < 0 { "-" } else { "" };
+        let magnitude = self.0.unsigned_abs();
+        let (whole, mut fraction) = (
+            magnitude.div_euclid(1_000_000),
+            magnitude.rem_euclid(1_000_000),
+        );
+        if fraction == 0 {
+            return write!(f, "{sign}{whole}");
+        }
+        let mut places = 6_usize;
+        while fraction.is_multiple_of(10) {
+            fraction = fraction.div_euclid(10);
+            places = places.saturating_sub(1);
+        }
+        write!(f, "{sign}{whole}.{fraction:0places$}")
     }
 }
 
@@ -209,6 +204,26 @@ mod tests {
             (-999_999_999.999_999, "-999999999.999999"),
         ] {
             assert_eq!(decimal(value).unwrap().to_string(), text);
+        }
+    }
+
+    #[test]
+    fn decimal_formatting_propagates_writer_errors() {
+        struct RefuseWrites;
+
+        #[expect(
+            clippy::missing_trait_methods,
+            reason = "the default write_char and write_fmt delegate to write_str"
+        )]
+        impl fmt::Write for RefuseWrites {
+            fn write_str(&mut self, _: &str) -> fmt::Result {
+                Err(fmt::Error)
+            }
+        }
+
+        for value in [120.0, -0.014] {
+            let value = decimal(value).unwrap();
+            assert!(fmt::write(&mut RefuseWrites, format_args!("{value}")).is_err());
         }
     }
 
