@@ -18,36 +18,6 @@ pub enum DecimalError {
 /// through a double.
 const MAX_MILLIONTHS: i64 = 999_999_999_999_999;
 
-/// The whole millionths nearest `value`, halves away from zero, if there are at most fifteen
-/// significant digits of them.
-const fn nearest_millionths(value: f64) -> Result<i64, DecimalError> {
-    if !value.is_finite() {
-        return Err(DecimalError::NotFinite);
-    }
-    let scaled = (value * 1e6).round();
-    if scaled.abs() > i64_to_f64(MAX_MILLIONTHS) {
-        return Err(DecimalError::OutOfRange);
-    }
-    Ok(bounded_whole_to_i64(scaled))
-}
-
-/// The whole millionths `value` holds, if it has at most six places and fifteen significant
-/// digits.
-const fn to_millionths(value: f64) -> Result<i64, DecimalError> {
-    match nearest_millionths(value) {
-        Ok(millionths) =>
-        {
-            #[expect(clippy::float_cmp, reason = "exactness is the point")]
-            if from_millionths(millionths) == value {
-                Ok(millionths)
-            } else {
-                Err(DecimalError::TooPrecise)
-            }
-        }
-        Err(error) => Err(error),
-    }
-}
-
 /// The double nearest to `millionths` millionths.
 const fn from_millionths(millionths: i64) -> f64 {
     let whole = i64_to_f64(millionths);
@@ -62,16 +32,6 @@ const fn from_millionths(millionths: i64) -> f64 {
 /// A millionths count as a double; callers keep it below the exact integer limit.
 const fn i64_to_f64(value: i64) -> f64 {
     value as f64
-}
-
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    reason = "caller bounds a whole number to millionths"
-)]
-/// Whole scaled decimal already checked against the millionths bound.
-const fn bounded_whole_to_i64(value: f64) -> i64 {
-    value as i64
 }
 
 /// Writes `millionths` as the shortest decimal text for it: no exponent, no trailing zeros.
@@ -128,8 +88,10 @@ impl Decimal {
     /// Returns [`DecimalError`] if `value` is not finite, out of range, or has more than six
     /// decimal places.
     pub const fn exact(value: f64) -> Result<Self, DecimalError> {
-        match to_millionths(value) {
-            Ok(millionths) => Ok(Self(millionths)),
+        #[expect(clippy::float_cmp, reason = "exactness is the point")]
+        match Self::rounded(value) {
+            Ok(decimal) if from_millionths(decimal.0) == value => Ok(decimal),
+            Ok(_) => Err(DecimalError::TooPrecise),
             Err(error) => Err(error),
         }
     }
@@ -141,10 +103,20 @@ impl Decimal {
     ///
     /// Returns [`DecimalError`] if `value` is not finite or rounds outside the fifteen-digit range.
     pub const fn rounded(value: f64) -> Result<Self, DecimalError> {
-        match nearest_millionths(value) {
-            Ok(millionths) => Ok(Self(millionths)),
-            Err(error) => Err(error),
+        if !value.is_finite() {
+            return Err(DecimalError::NotFinite);
         }
+        let scaled = (value * 1e6).round();
+        if scaled.abs() > i64_to_f64(MAX_MILLIONTHS) {
+            return Err(DecimalError::OutOfRange);
+        }
+        #[expect(
+            clippy::as_conversions,
+            clippy::cast_possible_truncation,
+            reason = "scaled is a whole number within the millionths bound"
+        )]
+        let millionths = scaled as i64;
+        Ok(Self(millionths))
     }
 }
 
@@ -193,10 +165,18 @@ mod tests {
     #[test]
     fn a_seventh_place_or_a_sixteenth_digit_is_refused() {
         assert_eq!(decimal(0.123_456_7), Err(DecimalError::TooPrecise));
-        assert_eq!(decimal(1e9), Err(DecimalError::OutOfRange));
-        assert_eq!(decimal(-1e9), Err(DecimalError::OutOfRange));
-        assert_eq!(decimal(f64::NAN), Err(DecimalError::NotFinite));
-        assert_eq!(decimal(f64::INFINITY), Err(DecimalError::NotFinite));
+        for (value, error) in [
+            (1e9, DecimalError::OutOfRange),
+            (-1e9, DecimalError::OutOfRange),
+            (f64::MAX, DecimalError::OutOfRange),
+            (f64::MIN, DecimalError::OutOfRange),
+            (f64::NAN, DecimalError::NotFinite),
+            (f64::INFINITY, DecimalError::NotFinite),
+            (f64::NEG_INFINITY, DecimalError::NotFinite),
+        ] {
+            assert_eq!(decimal(value), Err(error));
+            assert_eq!(Decimal::rounded(value), Err(error));
+        }
     }
 
     #[test]
@@ -210,7 +190,9 @@ mod tests {
     fn every_count_of_millionths_reads_back_as_itself() {
         let spread = (-MAX_MILLIONTHS..=MAX_MILLIONTHS).step_by(9_999_999_991);
         for millionths in spread.chain(-100_000..=100_000) {
-            assert_eq!(to_millionths(from_millionths(millionths)), Ok(millionths));
+            let original = Decimal::from_millionths(millionths).unwrap();
+            let decoded = Decimal::exact(f64::from(original)).unwrap();
+            assert_eq!(decoded.millionths(), millionths);
         }
     }
 
@@ -254,6 +236,24 @@ mod tests {
     }
 
     #[test]
+    fn rounding_breaks_ties_away_from_zero() {
+        for (value, millionths) in [
+            (0.000_000_4, 0),
+            (-0.000_000_4, 0),
+            (0.000_000_5, 1),
+            (-0.000_000_5, -1),
+            (0.000_001_5, 2),
+            (-0.000_001_5, -2),
+        ] {
+            assert_eq!(
+                Decimal::rounded(value).unwrap().millionths(),
+                millionths,
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
     fn negative_zero_serializes_as_zero_and_nonfinite_numbers_are_refused() {
         let zero = decimal(-0.0).unwrap();
         assert_eq!(zero.to_string(), "0");
@@ -294,8 +294,8 @@ mod proofs {
     #[kani::proof]
     fn no_double_reads_as_a_count_out_of_range() {
         let value: f64 = kani::any();
-        if let Ok(millionths) = to_millionths(value) {
-            assert!((-MAX_MILLIONTHS..=MAX_MILLIONTHS).contains(&millionths));
+        if let Ok(decimal) = Decimal::exact(value) {
+            assert!((-MAX_MILLIONTHS..=MAX_MILLIONTHS).contains(&decimal.millionths()));
         }
     }
 
