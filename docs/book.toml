@@ -14,3 +14,6 @@ edit-url-template = "https://github.com/cN3rd/charter/edit/main/docs/{path}"
 # if the book ever needs the metadata rendered rather than hidden.
 [preprocessor.okf-frontmatter]
 command = "just _okf-frontmatter"
+
+[output.html.redirect]
+"chapter_1.html" = "architecture.html"

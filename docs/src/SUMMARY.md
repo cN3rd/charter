@@ -12,7 +12,7 @@
   - [Files and recovery](./guide/files.md)
   - [Settings](./guide/settings.md)
   - [Keyboard shortcuts](./guide/shortcuts.md)
-- [Project overview](./chapter_1.md)
+- [Project overview](./architecture.md)
 - [Research](./research/index.md)
   - [Editors](./research/editors/index.md)
     - [ArrowVortex](./research/editors/arrowvortex.md)
