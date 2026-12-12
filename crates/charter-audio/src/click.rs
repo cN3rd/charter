@@ -241,19 +241,17 @@ impl Volumes {
 #[must_use]
 pub fn render(tone: Tone, rate: u32) -> Vec<[f32; 2]> {
     match tone {
-        Tone::Tick { sound, cents } => pitched(&tick(sound, rate), cents),
+        Tone::Tick { sound, cents } => {
+            let frames = tick(sound, rate);
+            if cents == 0 {
+                frames
+            } else {
+                resample_by(&frames, 2_f64.powf(f64::from(cents) / 1200.0))
+            }
+        }
         Tone::Beat(kit) | Tone::Sub(kit) => sample(kit.wavs().1, rate),
         Tone::Accent(kit) => sample(kit.wavs().0, rate),
     }
-}
-
-/// `frames` played `cents` hundredths of a semitone higher, or lower when negative, and so
-/// shorter or longer: how a struck sound sounds tuned up or down.
-fn pitched(frames: &[[f32; 2]], cents: i16) -> Vec<[f32; 2]> {
-    if cents == 0 {
-        return frames.to_vec();
-    }
-    resample_by(frames, 2_f64.powf(f64::from(cents) / 1200.0))
 }
 
 /// `sound` at its own pitch as frames at `rate`.
