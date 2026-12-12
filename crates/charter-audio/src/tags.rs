@@ -59,24 +59,17 @@ pub fn tags(bytes: Vec<u8>, extension: Option<&str>) -> Tags {
             .iter()
             .flat_map(|track| &track.metadata.tags),
     );
-    let visuals: Vec<&Visual> = revision
-        .media
-        .visuals
-        .iter()
-        .chain(
-            revision
-                .per_track
-                .iter()
-                .flat_map(|track| &track.metadata.visuals),
-        )
-        .collect();
-    let front = |visual: &&&Visual| visual.usage == Some(StandardVisualKey::FrontCover);
+    let mut visuals = revision.media.visuals.iter().chain(
+        revision
+            .per_track
+            .iter()
+            .flat_map(|track| &track.metadata.visuals),
+    );
     found.artwork = visuals
-        .iter()
-        .find(front)
-        .into_iter()
-        .chain(&visuals)
-        .find_map(|visual| Artwork::of(visual));
+        .clone()
+        .find(|visual| visual.usage == Some(StandardVisualKey::FrontCover))
+        .and_then(Artwork::of)
+        .or_else(|| visuals.find_map(Artwork::of));
     for tag in every {
         let text = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
         match &tag.std {
@@ -251,6 +244,21 @@ mod tests {
         assert_eq!(only.artwork.map(|image| image.extension), Some("png"));
         let unknown = tags_of(pictured(&[], &[picture(3, "image/x-weird", b"?")]));
         assert_eq!(unknown.artwork, None);
+    }
+
+    #[test]
+    fn an_unsupported_front_cover_falls_back_to_the_first_supported_picture() {
+        let back = picture(4, "image/png", b"back");
+        let unsupported = picture(3, "image/x-weird", b"?");
+        let later_front = picture(3, "image/jpeg", b"later front");
+        for pictures in [
+            [back.clone(), unsupported.clone(), later_front.clone()],
+            [unsupported, back, later_front],
+        ] {
+            let artwork = tags_of(pictured(&[], &pictures)).artwork.unwrap();
+            assert_eq!(artwork.bytes, b"back");
+            assert_eq!(artwork.extension, "png");
+        }
     }
 
     fn tags_of(bytes: Vec<u8>) -> Tags {
