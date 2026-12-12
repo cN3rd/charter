@@ -7,6 +7,7 @@ use serde_json::Value;
 use crate::Decimal;
 use crate::ident::{Ease, Key, Kind, LayerName, MarkerKind, Namespace};
 use crate::path::ResourcePath;
+use crate::properties::Extensions;
 use crate::unit::{
     AudioTime, Bpm, LaneCount, LaneIndex, LaneOffset, LaneSpan, Origin, Seconds, Tick, TickOffset,
     Ticks, TicksPerBeat, TimeSignature,
@@ -41,9 +42,6 @@ impl<'de> Deserialize<'de> for CurrentFormat {
         }
     }
 }
-
-/// Plugin data keyed by `<namespace>.<name>`, opaque to the core.
-pub type Extensions = crate::properties::Extensions<Key>;
 
 /// A named point in the song, such as the start of a section.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

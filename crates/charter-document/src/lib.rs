@@ -27,10 +27,10 @@ mod validate;
 
 pub use charter_primitives::{Decimal, DecimalError};
 pub use document::{
-    Anchor, Chart, Child, CurrentFormat, Document, EmptyPoints, EmptySampleId, Extensions,
-    FORMAT_VERSION, Layer, LayerColour, LayerView, Marker, MarkerKey, Metadata, Object, PathPoint,
-    Plugin, Points, Position, Preview, Ruleset, SampleId, Settings, Shape, ShapeSpan, Timing,
-    TimingEvent, TimingKind,
+    Anchor, Chart, Child, CurrentFormat, Document, EmptyPoints, EmptySampleId, FORMAT_VERSION,
+    Layer, LayerColour, LayerView, Marker, MarkerKey, Metadata, Object, PathPoint, Plugin, Points,
+    Position, Preview, Ruleset, SampleId, Settings, Shape, ShapeSpan, Timing, TimingEvent,
+    TimingKind,
 };
 pub use error::{Error, Location, MigrationFailure, Rule, Stream, Violation};
 pub use grid::{GridPosition, Measure, Measures};
@@ -40,6 +40,7 @@ pub use ident::{
 };
 pub use json::{DocumentView, MAX_DOCUMENT_BYTES, TimingView, ValidDocument};
 pub use path::{FileName, PathError, ResourcePath};
+pub use properties::Extensions;
 pub use sections::{Section, SectionError, Sectioned, sectioned};
 pub use timing::TimedSpan;
 pub use unit::{

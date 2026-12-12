@@ -6,7 +6,8 @@
 
 use std::num::NonZeroU16;
 
-use crate::document::{Anchor, Extensions, Timing, TimingEvent, TimingKind};
+use crate::document::{Anchor, Timing, TimingEvent, TimingKind};
+use crate::properties::Extensions;
 use crate::unit::{
     BeatLength, Bpm, Origin, ResolvedTime, Tick, TickOffset, TicksPerBeat, TimeSignature,
 };

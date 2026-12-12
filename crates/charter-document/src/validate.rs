@@ -5,10 +5,11 @@ use std::collections::{BTreeSet, HashSet};
 use std::mem::discriminant;
 
 use crate::document::{
-    Chart, Document, Extensions, Marker, Object, PathPoint, Position, Shape, Timing, TimingKind,
+    Chart, Document, Marker, Object, PathPoint, Position, Shape, Timing, TimingKind,
 };
 use crate::error::{Location, Rule, Stream, Violation};
 use crate::ident::{Key, Kind, Namespace};
+use crate::properties::Extensions;
 use crate::unit::{LaneSpan, Tick, TicksPerBeat};
 
 /// First cross-field violation in `doc`, or success when every format rule holds.

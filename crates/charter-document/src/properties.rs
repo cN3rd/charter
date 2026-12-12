@@ -7,27 +7,26 @@ use std::slice;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
-/// Plugin properties with unique keys in sorted order.
+use crate::ident::Key;
+
+/// Plugin data keyed by `<namespace>.<name>`, opaque to the core, in sorted key order.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(
-    from = "BTreeMap<K, Value>",
-    bound(deserialize = "K: Deserialize<'de> + Ord")
-)]
-pub struct Extensions<K>(
+#[serde(from = "BTreeMap<Key, Value>")]
+pub struct Extensions(
     /// Sorted entries; keys are never exposed mutably.
-    Vec<(K, Value)>,
+    Vec<(Key, Value)>,
 );
 
 /// Borrowed property pairs in their canonical order.
-type Entries<'a, K> =
-    std::iter::Map<slice::Iter<'a, (K, Value)>, fn(&'a (K, Value)) -> (&'a K, &'a Value)>;
+type Entries<'a> =
+    std::iter::Map<slice::Iter<'a, (Key, Value)>, fn(&'a (Key, Value)) -> (&'a Key, &'a Value)>;
 
 /// Borrow a pair without exposing mutable keys.
-const fn borrowed<K>((key, value): &(K, Value)) -> (&K, &Value) {
+const fn borrowed((key, value): &(Key, Value)) -> (&Key, &Value) {
     (key, value)
 }
 
-impl<K> Extensions<K> {
+impl Extensions {
     /// An empty property set, without a heap allocation.
     #[must_use]
     pub const fn new() -> Self {
@@ -47,12 +46,12 @@ impl<K> Extensions<K> {
     }
 
     /// Property pairs in key order.
-    pub fn iter(&self) -> Entries<'_, K> {
+    pub fn iter(&self) -> Entries<'_> {
         self.into_iter()
     }
 
     /// Keys in canonical order.
-    pub fn keys(&self) -> impl DoubleEndedIterator<Item = &K> + ExactSizeIterator {
+    pub fn keys(&self) -> impl DoubleEndedIterator<Item = &Key> + ExactSizeIterator {
         self.0.iter().map(|(key, _)| key)
     }
 
@@ -60,13 +59,11 @@ impl<K> Extensions<K> {
     pub fn values(&self) -> impl DoubleEndedIterator<Item = &Value> + ExactSizeIterator {
         self.0.iter().map(|(_, value)| value)
     }
-}
 
-impl<K: Ord> Extensions<K> {
     /// Add a property, returning the prior value when the key already exists.
     ///
     /// Insertion moves later entries; construct large batches with [`FromIterator`].
-    pub fn insert(&mut self, key: K, value: Value) -> Option<Value> {
+    pub fn insert(&mut self, key: Key, value: Value) -> Option<Value> {
         // ponytail: read-heavy properties use a sorted vector; reconsider a tree for
         // frequently mutated large property sets.
         match self.0.binary_search_by(|(stored, _)| stored.cmp(&key)) {
@@ -84,7 +81,7 @@ impl<K: Ord> Extensions<K> {
     /// Look up a property by its key.
     pub fn get<Q: Ord + ?Sized>(&self, key: &Q) -> Option<&Value>
     where
-        K: Borrow<Q>,
+        Key: Borrow<Q>,
     {
         self.0
             .binary_search_by(|(stored, _)| stored.borrow().cmp(key))
@@ -94,26 +91,26 @@ impl<K: Ord> Extensions<K> {
     }
 }
 
-impl<K> Default for Extensions<K> {
+impl Default for Extensions {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<K: Ord> FromIterator<(K, Value)> for Extensions<K> {
-    fn from_iter<T: IntoIterator<Item = (K, Value)>>(iter: T) -> Self {
+impl FromIterator<(Key, Value)> for Extensions {
+    fn from_iter<T: IntoIterator<Item = (Key, Value)>>(iter: T) -> Self {
         iter.into_iter().collect::<BTreeMap<_, _>>().into()
     }
 }
 
-impl<K> From<BTreeMap<K, Value>> for Extensions<K> {
-    fn from(map: BTreeMap<K, Value>) -> Self {
+impl From<BTreeMap<Key, Value>> for Extensions {
+    fn from(map: BTreeMap<Key, Value>) -> Self {
         Self(map.into_iter().collect())
     }
 }
 
-impl<K> IntoIterator for Extensions<K> {
-    type Item = (K, Value);
+impl IntoIterator for Extensions {
+    type Item = (Key, Value);
     type IntoIter = std::vec::IntoIter<Self::Item>;
 
     fn into_iter(self) -> Self::IntoIter {
@@ -121,16 +118,16 @@ impl<K> IntoIterator for Extensions<K> {
     }
 }
 
-impl<'a, K> IntoIterator for &'a Extensions<K> {
-    type Item = (&'a K, &'a Value);
-    type IntoIter = Entries<'a, K>;
+impl<'a> IntoIterator for &'a Extensions {
+    type Item = (&'a Key, &'a Value);
+    type IntoIter = Entries<'a>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.iter().map(borrowed::<K>)
+        self.0.iter().map(borrowed)
     }
 }
 
-impl<K: Serialize> Serialize for Extensions<K> {
+impl Serialize for Extensions {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_map(self)
     }
@@ -142,39 +139,49 @@ mod tests {
 
     use super::*;
 
+    fn key(text: &str) -> Key {
+        text.parse().unwrap()
+    }
+
+    fn spellings(properties: &Extensions) -> Vec<&str> {
+        properties.keys().map(Key::as_str).collect()
+    }
+
     #[test]
     fn bulk_properties_sort_keys_and_keep_the_last_duplicate_value() {
-        let properties: Extensions<_> = [("z", json!(0)), ("a", json!(1)), ("z", json!(2))]
-            .into_iter()
-            .collect();
-        assert_eq!(properties.keys().copied().collect::<Vec<_>>(), ["a", "z"]);
-        assert_eq!(properties.get("z"), Some(&json!(2)));
-        assert_eq!(properties.get("missing"), None);
+        let properties: Extensions = [
+            (key("p.z"), json!(0)),
+            (key("p.a"), json!(1)),
+            (key("p.z"), json!(2)),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(spellings(&properties), ["p.a", "p.z"]);
+        assert_eq!(properties.get("p.z"), Some(&json!(2)));
+        assert_eq!(properties.get(&key("p.z")), Some(&json!(2)));
+        assert_eq!(properties.get("p.missing"), None);
         assert_eq!(
             properties.into_iter().collect::<Vec<_>>(),
-            [("a", json!(1)), ("z", json!(2))]
+            [(key("p.a"), json!(1)), (key("p.z"), json!(2))]
         );
     }
 
     #[test]
     fn inserting_properties_preserves_order_and_replaces_only_the_matching_value() {
-        let mut properties: Extensions<_> =
-            BTreeMap::from([("m", json!({"kept": [1, "opaque"]}))]).into();
-        assert_eq!(properties.insert("a", json!(1)), None);
-        assert_eq!(properties.insert("z", json!(2)), None);
-        assert_eq!(properties.insert("a", json!(3)), Some(json!(1)));
-        assert_eq!(
-            properties.keys().copied().collect::<Vec<_>>(),
-            ["a", "m", "z"]
-        );
-        assert_eq!(properties.get("m"), Some(&json!({"kept": [1, "opaque"]})));
-        assert_eq!(properties.get("a"), Some(&json!(3)));
+        let mut properties: Extensions =
+            BTreeMap::from([(key("p.m"), json!({"kept": [1, "opaque"]}))]).into();
+        assert_eq!(properties.insert(key("p.a"), json!(1)), None);
+        assert_eq!(properties.insert(key("p.z"), json!(2)), None);
+        assert_eq!(properties.insert(key("p.a"), json!(3)), Some(json!(1)));
+        assert_eq!(spellings(&properties), ["p.a", "p.m", "p.z"]);
+        assert_eq!(properties.get("p.m"), Some(&json!({"kept": [1, "opaque"]})));
+        assert_eq!(properties.get("p.a"), Some(&json!(3)));
     }
 
     #[test]
     fn properties_keep_the_map_json_representation_and_opaque_values() {
-        let text = r#"{"a":1,"z":{"kept":[true,null,"opaque"]}}"#;
-        let properties: Extensions<String> = serde_json::from_str(text).unwrap();
+        let text = r#"{"p.a":1,"p.z":{"kept":[true,null,"opaque"]}}"#;
+        let properties: Extensions = serde_json::from_str(text).unwrap();
         assert_eq!(serde_json::to_string(&properties).unwrap(), text);
         let cloned = properties.clone();
         assert_eq!(
