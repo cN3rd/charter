@@ -137,7 +137,7 @@ impl TimingModel {
 
     /// Seconds a timed tick takes between the anchors `previous` and `next`, exactly: their
     /// time apart less the pauses between, over the ticks between that warps leave timed.
-    pub(crate) fn segment_rate(&self, previous: &Anchor, next: &Anchor) -> Option<f64> {
+    fn segment_rate(&self, previous: &Anchor, next: &Anchor) -> Option<f64> {
         let apart = f64::from(next.seconds) - f64::from(previous.seconds);
         let events = self.event_span_after(previous.tick, next.tick)?;
         Self::rate_for(previous.tick, next.tick, apart, events)
