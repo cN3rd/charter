@@ -1,12 +1,7 @@
 //! What an audio file says about itself: the title and artist its tags carry, and the cover
 //! artwork it holds.
 
-use std::io::Cursor;
-
-use symphonia::core::formats::FormatOptions;
-use symphonia::core::formats::probe::Hint;
-use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
-use symphonia::core::meta::{MetadataOptions, StandardTag, StandardVisualKey, Visual};
+use symphonia::core::meta::{StandardTag, StandardVisualKey, Visual};
 use symphonia_wrap as symphonia;
 
 /// The song facts an audio file's tags carry, where it carries them.
@@ -50,21 +45,7 @@ impl Artwork {
 /// that is not audio, or has no tags, has none.
 #[must_use]
 pub fn tags(bytes: Vec<u8>, extension: Option<&str>) -> Tags {
-    let source = MediaSourceStream::new(
-        Box::new(Cursor::new(bytes)),
-        MediaSourceStreamOptions::default(),
-    );
-    let mut hint = Hint::new();
-    if let Some(extension) = extension {
-        hint.with_extension(extension);
-    }
-    let probed = symphonia::default::get_probe().probe(
-        &hint,
-        source,
-        FormatOptions::default(),
-        MetadataOptions::default(),
-    );
-    let Ok(mut format) = probed else {
+    let Ok(mut format) = crate::track::probe(bytes, extension) else {
         return Tags::default();
     };
     let mut found = Tags::default();
@@ -238,6 +219,16 @@ mod tests {
         let tags = tags(bytes, Some("flac"));
         assert_eq!(tags.title.as_deref(), Some("Starlight"));
         assert_eq!(tags.artist.as_deref(), Some("The Lanes"));
+    }
+
+    #[test]
+    fn tags_are_read_without_a_correct_format_hint() {
+        for extension in [None, Some("mp3")] {
+            let bytes = tagged(&["TITLE=Starlight", "ARTIST=The Lanes"]);
+            let tags = tags(bytes, extension);
+            assert_eq!(tags.title.as_deref(), Some("Starlight"));
+            assert_eq!(tags.artist.as_deref(), Some("The Lanes"));
+        }
     }
 
     #[test]

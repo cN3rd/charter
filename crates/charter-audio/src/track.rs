@@ -8,7 +8,7 @@ use crate::{Mono, cast};
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::codecs::audio::well_known::{CODEC_ID_AAC, CODEC_ID_MP3};
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, TrackType};
+use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 use symphonia_wrap as symphonia;
@@ -24,10 +24,11 @@ pub enum AudioCodec {
     Other,
 }
 
-/// Probes the audio in `bytes` without decoding it, using `extension` only as a format hint.
-/// Returns none when no audio track can be recognised.
-#[must_use]
-pub fn audio_codec(bytes: Vec<u8>, extension: Option<&str>) -> Option<AudioCodec> {
+/// Recognises a container for decoding, codec inspection or metadata, with the same format hint.
+pub(super) fn probe(
+    bytes: Vec<u8>,
+    extension: Option<&str>,
+) -> Result<Box<dyn FormatReader>, symphonia::core::errors::Error> {
     let source = MediaSourceStream::new(
         Box::new(Cursor::new(bytes)),
         MediaSourceStreamOptions::default(),
@@ -36,14 +37,19 @@ pub fn audio_codec(bytes: Vec<u8>, extension: Option<&str>) -> Option<AudioCodec
     if let Some(extension) = extension {
         hint.with_extension(extension);
     }
-    let format = symphonia::default::get_probe()
-        .probe(
-            &hint,
-            source,
-            FormatOptions::default(),
-            MetadataOptions::default(),
-        )
-        .ok()?;
+    symphonia::default::get_probe().probe(
+        &hint,
+        source,
+        FormatOptions::default(),
+        MetadataOptions::default(),
+    )
+}
+
+/// Probes the audio in `bytes` without decoding it, using `extension` only as a format hint.
+/// Returns none when no audio track can be recognised.
+#[must_use]
+pub fn audio_codec(bytes: Vec<u8>, extension: Option<&str>) -> Option<AudioCodec> {
+    let format = probe(bytes, extension).ok()?;
     let codec = format
         .default_track(TrackType::Audio)?
         .codec_params
@@ -128,22 +134,7 @@ impl Track {
     pub fn decode(bytes: Vec<u8>, extension: Option<&str>) -> Result<Self, DecodeError> {
         let unreadable =
             |error: symphonia::core::errors::Error| DecodeError::Unreadable(error.to_string());
-        let source = MediaSourceStream::new(
-            Box::new(Cursor::new(bytes)),
-            MediaSourceStreamOptions::default(),
-        );
-        let mut hint = Hint::new();
-        if let Some(extension) = extension {
-            hint.with_extension(extension);
-        }
-        let mut format = symphonia::default::get_probe()
-            .probe(
-                &hint,
-                source,
-                FormatOptions::default(),
-                MetadataOptions::default(),
-            )
-            .map_err(unreadable)?;
+        let mut format = probe(bytes, extension).map_err(unreadable)?;
         let track = format
             .default_track(TrackType::Audio)
             .ok_or(DecodeError::NoTrack)?;
@@ -351,6 +342,13 @@ mod tests {
     #[test]
     fn a_file_named_without_an_extension_still_decodes() {
         let track = Track::decode(wav(8000, 1, &[0, 0]), None).unwrap();
+        assert_eq!(track.frames().len(), 2);
+    }
+
+    #[test]
+    fn a_wrong_extension_does_not_prevent_audio_decoding() {
+        let track = Track::decode(wav(8000, 1, &[0, 0]), Some("mp3")).unwrap();
+        assert_eq!(track.rate().get(), 8000);
         assert_eq!(track.frames().len(), 2);
     }
 
