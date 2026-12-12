@@ -1,7 +1,7 @@
 ---
 type: Editor Profile
 title: Tempora
-description: A shipped sync-only tool that aligns audio to a metronome and authors no notes; its source is licence-restricted.
+description: Shipped sync-only measure-row alignment tool (v1.5.0-beta); source is under CC BY-NC-ND 4.0.
 resource: https://github.com/teamkongehund/Tempora
 tags: [prior-art, sync, timing]
 status: draft
@@ -19,19 +19,25 @@ sources:
 
 # Tempora
 
-Not a chart editor. It aligns recorded audio to a metronome and leaves the audio unaltered; its
-output is timing data packaged with audio for continued work elsewhere.
+Profiled from `teamkongehund/Tempora` README and the `v1.5.0-beta` release.[^tempora][^tempora-release]
+
+Tempora is a sync-only tool, not a chart editor: it aligns recorded audio to a metronome without
+altering the audio and outputs timing data packaged with audio for charting elsewhere.
+
+## Stack, status and licence boundary
 
 C# on Godot 4 (`Godot.NET.Sdk/4.4.1`) and .NET 8, using `NAudio`, `NAudio.Vorbis` and
-`Spectrogram`. Released as `v1.5.0-beta` with Windows, macOS and Linux builds, spectrogram view,
-Beat Saber export, autosave and custom osu export settings.
+`Spectrogram`. Release `v1.5.0-beta` shipped Windows, macOS and Linux builds with spectrogram
+view, Beat Saber export, autosave and custom osu! export settings.
 
-Unknown: who wrote it, whether `v1.5.0-beta` became stable, and whether it is still maintained.
+Unverified in this snapshot: authorship identity, whether `v1.5.0-beta` graduated to a stable
+release, and ongoing maintenance status.
 
-Its source is [CC BY-NC-ND 4.0](https://creativecommons.org/licenses/by-nc-nd/4.0/deed.en):
-attributed, noncommercial verbatim sharing is allowed, but distributing adaptations is not.
-Adapted source cannot be redistributed as charter's own MIT/Apache-licensed code. Observations
-of its behaviour remain usable. See [licensing](../constraints/licensing.md).
+**Licence boundary (not legal advice):** Tempora's source is under CC BY-NC-ND 4.0,[^cc-by-nc-nd]
+which allows attributed, noncommercial verbatim sharing but prohibits distributing adaptations.
+Adapted source cannot be redistributed as Charter's MIT/Apache-2.0 code; observations of its
+behaviour and design trade-offs remain usable for independent work. See
+[licensing](../constraints/licensing.md).
 
 ## Timing model
 
@@ -79,19 +85,26 @@ Selection is contiguous, held as `[first,last]` indices. The metronome follows t
 Waveform peaks are precomputed min/max per 10 samples, and render nodes are reused rather than
 recreated.
 
-## Export
+## Export behaviour
 
-osu export writes a skeleton v14 `.osu` with `[TimingPoints]` and no hit objects, packaged as
-`.osz`. Each point is uninherited with offset in milliseconds, milliseconds per beat, meter, sample
-set `2`, volume `80`, uninherited `1`, effects `8` where barlines are omitted, and a default
-`ExportOffsetMs` of `-14`.
+- **osu! export:** writes a skeleton v14 `.osu` with `[TimingPoints]` and no hit objects,
+  packaged as `.osz`. Each point is uninherited with offset in ms, ms per beat, meter, sample set
+  `2`, volume `80`, uninherited `1`, effects `8` where barlines are omitted, and a default
+  `ExportOffsetMs` of `-14`.
+- **Active export transforms:** export may remove no-op points, insert downbeat or quarter-note
+  points, reset unsupported signatures, and adjust BPMs for millisecond rounding and barline
+  behaviour.
+- **Beat Saber export:** emits `StartIndex`, `EndIndex`, `StartBeat`, `EndBeat` and `Bpm`, and
+  may insert a point at beat 0 because Beat Saber has no equivalent offset.
+- **`.tmpr` project format:** lines of
+  `Time;MeasurePosition;TimeSignatureUpper;TimeSignatureLower`, with the final point also storing
+  `MeasuresPerSecond` (see [Tempora (.tmpr)](../formats/tmpr.md)).
 
-Export **actively transforms timing**: it may remove no-op points, add downbeat or quarter-note
-points, reset unsupported signatures, and adjust BPMs for millisecond rounding and barline
-behaviour. Beat Saber export emits `StartIndex`, `EndIndex`, `StartBeat`, `EndBeat` and `Bpm`, and
-may insert a point at beat 0 because Beat Saber has no equivalent offset.
+Related topics: [sync anchors](../topics/sync-anchors.md),
+[sync workstation](../topics/sync-workstation.md),
+[timing nudges](../topics/timing-nudges.md),
+[export loss reporting](../topics/export-loss-reporting.md).
 
-See [export loss reporting](../topics/export-loss-reporting.md).
-
-`.tmpr` project lines are `Time;MeasurePosition;TimeSignatureUpper;TimeSignatureLower`, with the
-final point also storing `MeasuresPerSecond`.
+[^tempora]: [Tempora README](https://raw.githubusercontent.com/teamkongehund/Tempora/master/README.md)
+[^tempora-release]: [Tempora v1.5.0-beta](https://github.com/teamkongehund/Tempora/releases/tag/v1.5.0-beta)
+[^cc-by-nc-nd]: [Creative Commons Attribution-NonCommercial-NoDerivatives 4.0 deed](https://creativecommons.org/licenses/by-nc-nd/4.0/deed.en)

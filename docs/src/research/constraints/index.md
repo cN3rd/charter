@@ -1,8 +1,13 @@
 # Constraints
 
-Limits that hold regardless of which options are chosen.
+Technical limits, project policies and non-reviewed legal characterisations that bound Charter's
+design regardless of which options are chosen.
 
-- [Licensing](licensing.md): copyleft that bounds what can be linked or copied
-- [Patents](patents.md): codec encumbrance
-- [Toolchain and packaging](toolchain-and-packaging.md): Rust dylib limits, platform gaps
-- [Audio timing physics](audio-timing-physics.md): the millisecond floors nothing removes
+- [Licensing](licensing.md) — Charter's licence terms, bundled assets and non-reviewed third-party
+  copyleft boundaries
+- [Codec patents](patents.md) — non-reviewed patent posture for audio codecs versus current
+  enabled decoder features
+- [Toolchain and packaging](toolchain-and-packaging.md) — Rust MSRV, `dylib` ABI limits,
+  FFI/runtime boundaries and cross-platform constraints
+- [Audio timing physics](audio-timing-physics.md) — millisecond-scale timing floors, transport
+  boundaries and non-invertible timing maps

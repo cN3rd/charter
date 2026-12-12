@@ -1,44 +1,47 @@
 ---
 type: Decision
 title: Sync anchors
-description: Whether audio-to-music anchors are persistent project data or ephemeral handles over a timing map.
+description: Whether audio-to-music anchors persist as native timing data or act as ephemeral handles over BPM segments.
 tags: [topic, data-model, sync, timing]
 status: draft
 ---
 
 # Sync anchors
 
+Should audio-to-music anchors persist as the native tempo representation, or act as temporary UI
+handles over stored BPM segments?
+
 ## Observed
 
-Tempora's entire data model is anchors: `TimingPoint` pairs an audio `Offset` in seconds with a
-musical `MeasurePosition`, and `.tmpr` persists exactly that. Segment tempo is **derived** from
-neighbouring anchors rather than stored, `MPS = dMeasure / dOffset`.
+- [Tempora](../editors/tempora.md) stores anchors natively: `TimingPoint` pairs an audio `Offset`
+  in seconds with a musical `MeasurePosition`, and [`.tmpr`](../formats/tmpr.md) persists that
+  mapping directly. Segment tempo is **derived** between neighbouring anchors (`MPS = dMeasure /
+  dOffset`).
+- StepMania-family formats invert this: they store BPM segments and stops, with the anchor
+  relationship implicit in `#OFFSET`.
 
-StepMania-family formats invert this: they store BPM segments and stops, and the anchor
-relationship is implicit in `#OFFSET`.
+## Current Charter behavior
 
-## Decision
+Charter format v1 stores anchors natively in `Timing` (`charter-document`): sorted, monotonic
+`Anchor { tick, seconds }` pairs (six-decimal-place signed `Origin`) plus a tail `tempo: Bpm` after
+the final anchor. Segment tempos are derived between neighbouring anchors so authored sync times
+stay exact without cumulative BPM rounding drift.
 
-Anchors persist as native timing data. Segment tempo is derived between neighbouring anchors, and
-the tail tempo is stored after the last anchor.
+Implemented rules and editing semantics (`charter-document`, `charter-editor`):
 
-## Evidence
+- Stops and delays inside a segment keep StepMania timing semantics and shorten the time available
+  to that segment's beats.
+- Anchors may not fall inside warped tick spans.
+- Editing a segment's BPM (`charter-editor/src/song/tempo.rs`) holds anchor seconds fixed and
+  shifts downstream anchor ticks to fit the new tempo. By default notes keep their audio times
+  (`KeepNotes::InTime`); the editor can switch to keeping notes on their beats within the edited
+  segment (`KeepNotes::OnBeats`). Editing the tail updates `tempo`.
 
-Tempora demonstrates the derived-tempo model works for sync-only work. Whether it survives contact
-with `.ssc` gimmicks is untested.
+See [Chart format](../../format.md) and [Editing](../../editing.md) for the exact contracts.
 
-Grade: **decided** for charter format v1.
+## Evidence and open questions
 
-## Constraints and editing
-
-- Stops and delays inside a segment keep their StepMania timing semantics and shorten the time
-  available to that segment's beats.
-- Anchors may not fall on warped ticks.
-- Setting a segment's BPM keeps anchor seconds fixed and moves downstream anchor ticks to fit
-  the new tempo. By default its notes keep their audio times too; the editor can instead keep
-  them on their beats within the edited segment. Setting the tail changes `tempo`.
-
-## Draft position
-
-**Stored in v1.** Anchors are the chart format's tempo model because they keep authored sync times
-exact and avoid cumulative BPM rounding drift.
+- **Observed:** Tempora demonstrates that anchor-derived tempo works well for pure sync workflows.
+- **Unresolved:** how anchor-derived timing behaves under heavy [`.ssc`](../formats/ssc.md)
+  gimmick editing (dense warps, stops, delays and per-chart timing edits combined) has not yet
+  been stress-tested in practice.

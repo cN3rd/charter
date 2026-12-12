@@ -142,9 +142,9 @@ playback speed. A search started before loading finishes decodes the file separa
 ![The status bar reading "Finding the timing... (Shift+Esc to stop waiting)"](images/status-finding.png)
 
 Editing carries on while a search runs. **Shift+Esc** cancels the search and ignores its result.
-An active model invocation must finish, but no new chunk batch is started after cancellation.
-Another search can start once that worker exits. A timing found after you opened another song,
-or changed this song's audio, is thrown away.
+Charter immediately requests termination of a running tracker process. Downloads stop at their
+next cancellation check. Another search can start once the worker exits. A timing found after
+you opened another song, or changed this song's audio, is thrown away.
 
 ![A dialog reading "Use the timing found? Found 3 tempo points, ending at 135 BPM", with Use it and Keep the current timing](images/found-timing.png)
 
@@ -160,8 +160,10 @@ how well.
 ## Importing timing
 
 **Timing > Import timing…** reads osu!'s `[TimingPoints]`, pasted or read from an `.osu` file,
-and shows what it holds before it replaces the open chart's tempo, meters and offset as one
-step.
+and shows what it holds before replacing the chart's own timing, or the song's shared timing
+if the chart has no timing of its own, as one undo step. This replaces the entire map: tempo,
+offset and all timing events. Existing stops, delays, warps and game-specific events disappear
+unless the import carries them too. Notes keep their beats.
 
 ![The Import timing window with osu! timing points pasted in, showing offset 23 ms, 135 BPM, and a note of what was left out](images/import-timing.png)
 

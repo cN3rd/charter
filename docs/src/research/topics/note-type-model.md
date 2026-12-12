@@ -1,47 +1,48 @@
 ---
-type: Open Decision
+type: Design Topic
 title: Note type model
-description: Whether one enum can carry every note kind across the target games, or whether extensible flags are required.
+description: Shared core note kinds plus namespaced plugin extensions versus game-specific note domains.
 tags: [topic, data-model, multi-game, open]
 status: draft
 ---
 
 # Note type model
 
+Can a single core enum carry note types across target games, or are extensible flags and separate
+per-game domains required?
+
 ## Observed
 
 - StepMania's vocabulary: tap, hold head, roll head, mine, lift, attack, auto-keysound, fake.
-- ArrowVortex adds nothing beyond that set, and reaches the variants through conversion commands
-  rather than dedicated entry keys.
-- `.chart` encodes modifiers as pseudo-frets: fret `5` is Forced, fret `6` is Tap, arriving as
-  separate note records at the same tick.
-- Editor on Fire models GH/RB legacy, vocal and Rocksmith Pro Guitar as **separate domains**, with
-  flags such as `EOF_NOTE_FLAG_F_HOPO`, `EOF_PRO_GUITAR_NOTE_FLAG_TAP` and
-  `EOF_NOTE_EFLAG_DISJOINTED`, plus HOPO, tap, open notes, sliders, disjointed notes, drum cymbal
-  and tom distinctions, phrases, vocals and lyric lines.
+- [ArrowVortex](../editors/arrowvortex.md) adds no note types beyond StepMania's set, reaching
+  variants through conversion commands rather than dedicated entry keys.
+- [`.chart`](../formats/chart.md) encodes modifiers as pseudo-frets (`5` Forced, `6` Tap),
+  arriving as separate note records at the same tick.
+- [Editor on Fire](../editors/editor-on-fire.md) models GH/RB legacy, vocal and Rocksmith Pro
+  Guitar as **separate domains**, using flags such as `EOF_NOTE_FLAG_F_HOPO`,
+  `EOF_PRO_GUITAR_NOTE_FLAG_TAP` and `EOF_NOTE_EFLAG_DISJOINTED`, plus HOPO, tap, open notes,
+  sliders, disjointed notes, drum cymbal/tom distinctions, phrases, vocals and lyric lines.
 
-## Open decision
+## Current Charter behavior
+
+`charter-document` defines `Kind` as six shared variants (`Tap`, `Hold`, `Roll`, `Mine`, `Lift`,
+`Fake`) plus `Other(Key)` for namespaced plugin kinds (`<namespace>.<name>`). Core validation
+distinguishes shared from plugin-owned kinds when checking lane uniqueness, while each
+`RulesetPlugin` validates and re-types its own vocabulary at the plugin boundary (for example,
+`charter-ttr` uses plugin kinds for shakes, slices and big taps). See
+[Chart format](../../format.md) and [Ruleset plugins](../../rulesets.md).
+
+## Options
 
 - One flat enum covering every kind across all games
-- A core enum plus extensible per-ruleset flags
+- A core enum plus extensible plugin kinds/flags (current direction)
 - Separate per-domain models sharing only a timing core
 
-## Evidence
+## Evidence and open questions
 
-Earlier research concluded a single `NoteType` enum "will not cover Clone Hero/RB support". The
-supporting observation is solid: EOF genuinely needed three domains. Whether that means charter
-needs them depends on which games it targets, which is itself open.
-
-Grade: **observed** for the breadth; **inferred** for the conclusion.
-
-## Unresolved
-
-How generalized flags map across StepMania, Clone Hero/GH/RB, Rocksmith, vocals and future
-rulesets. See [target audience](target-audience.md).
-
-## Draft position
-
-`Kind` is an enum of the shared kinds, `Tap`, `Hold`, `Roll`, `Mine`, `Lift` and `Fake`, plus
-`Other(Key)` for a plugin's namespaced kind. The core distinguishes shared from plugin-owned
-kinds when checking lane uniqueness; the owning plugin supplies the game's semantics and
-re-types its vocabulary at its boundary. See [identifiers](../../format.md#identifiers).
+- **Observed / inferred:** EOF's three domains are **observed**; concluding that a single fixed
+  `NoteType` enum cannot cover Clone Hero/RB is **inferred** from that breadth.
+- **Unresolved:** how modifier flags and multi-domain mechanics (HOPO, sliders, drums, Rocksmith,
+  vocals) would map cleanly onto `Kind::Other` and object properties if guitar-family formats
+  enter scope. See [guitar format support](guitar-format-support.md) and
+  [target audience](target-audience.md).

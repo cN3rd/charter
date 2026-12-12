@@ -1,7 +1,7 @@
 ---
 type: Editor Profile
 title: OpenChart
-description: TypeScript web editor whose stated goals overlap charter's almost exactly.
+description: TypeScript web editor whose stated multi-game goals overlap Charter's scope.
 resource: https://github.com/OpenChartProject/OpenChart-web
 tags: [editor, web, multi-game]
 status: draft
@@ -13,8 +13,12 @@ sources:
 
 # OpenChart
 
-A TypeScript web editor. Stated scope covers Etterna/StepMania, Quaver and osu!mania, with goals of
-open source, all-platform availability, multi-game support and n-key charting.
+Profiled from the `OpenChartProject/OpenChart-web` README snapshot.[^openchart]
 
-The surveyed evidence establishes its aspirations but not a shipped feature set, so it is an
-aspiration to compare against rather than an incumbent to match.
+A TypeScript web editor whose stated scope covers Etterna/StepMania, Quaver and osu!mania, with
+open-source, cross-platform, multi-game and n-key charting goals.
+
+The surveyed README records project goals rather than verifying a shipped feature set, so this
+entry documents overlapping aspirations rather than a benchmarked implementation.
+
+[^openchart]: [OpenChart README](https://raw.githubusercontent.com/OpenChartProject/OpenChart-web/master/README.md)

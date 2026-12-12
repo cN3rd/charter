@@ -1,21 +1,29 @@
 ---
 type: Constraint
 title: Codec patents
-description: Recorded patent encumbrance affecting which audio codecs can ship enabled by default.
+description: Recorded non-reviewed patent posture affecting audio codec feature defaults.
 tags: [constraints, legal, audio]
 status: draft
 ---
 
 # Codec patents
 
-Recorded, not legally determined:
+> Recorded research notes only — **not legally reviewed or determined**.
 
-- **AAC** is described as patent-encumbered in some jurisdictions.
-- **MP3** patents are described as largely expired.
+## Recorded posture
 
-A spike to obtain an actual legal decision on codec defaults and patent posture was identified and
-never run.
+- **AAC** is recorded as patent-encumbered in some jurisdictions.
+- **MP3** patents are recorded as largely expired.
 
-`symphonia` decodes FLAC, MP3, AAC, Vorbis, WAV, ISO-MP4 and OGG, and its features are selected
-per-codec, so this is a feature-flag question rather than a dependency question. See
-[codec support](../topics/codec-support.md).
+A spike to obtain an actual legal determination on codec defaults and patent posture was
+identified and has never been run.
+
+## Current Charter implementation vs open question
+
+`symphonia` selects decoders per Cargo feature rather than via separate crates, so enabling or
+disabling a codec is a feature-flag choice in root `Cargo.toml` (inherited by
+`third-party/symphonia-wrap`).
+
+Charter's current `symphonia` feature set **enables AAC decoding by default** alongside MP3 and
+royalty-free formats, leaving the patent question above unresolved. See
+[codec support](../topics/codec-support.md) and [Audio and playback](../../audio.md).

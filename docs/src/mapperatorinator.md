@@ -1,29 +1,74 @@
 ---
 type: Design Note
-title: Mapperatorinator port
-description: What timingator-cli is, how it times a song, and how it differs from Mapperatorinator's own model and code.
+title: Timingator integration and evaluation
+description: How charter runs timingator-cli, the Rust port of Mapperatorinator's timing generator, and the port's recorded design, differences from upstream and match against it.
 tags: [timing, machine-learning, osu, burn, draft]
 status: draft
 ---
 
-# Mapperatorinator port
+<a id="mapperatorinator-port"></a>
+
+# Timingator integration and evaluation
 
 [`timingator-cli`](https://github.com/cN3rd/timingator-cli) finds a song's osu! timing points from
 its audio with the timing part of
 [Mapperatorinator](https://github.com/OliBomby/Mapperatorinator), OliBomby's osu! beatmap
 generator, ported from Python to Rust. It runs Mapperatorinator's V32 model in
 [burn](https://burn.dev), on the graphics card through wgpu or on the CPU through flex, and
-reproduces its super timing generator around it. Timing › Find timing with Mapperatorinator…
-invokes its standalone `timingator-cli` executable, and [Automatic timing](autotiming.md) says
-what charter does with the timing points it returns.
+reproduces its super timing generator around it.
+
+The port is a separate project. Charter runs its executable as a child process rather than
+linking its inference runtime. Charter's own UI uses wgpu independently of that process.
+This page holds two kinds of material:
+
+- **[Charter's side](#charters-side)** describes code in this repository and was checked against
+  it.
+- **Everything after it** is the port's record: how it was built and how it was checked against
+  upstream, written when the port was made. It describes code in the `timingator-cli`
+  repository, which this book's tests do not build or run. Charter installs the newest
+  `timingator-cli` release, so a later release may differ from this record.
+
+[Automatic timing](autotiming.md) covers both trackers together: finding and installing the
+executables, consent, checksums, cancellation and the Beat This! pipeline.
+
+## Charter's side
+
+Timing › Find timing with Mapperatorinator… runs:
+
+```text
+timingator-cli --weights <path> --audio - --device gpu --progress
+```
+
+with `--device cpu` instead once the user agrees to use the processor. The host probes the
+executable with `--version` before using it.
+
+| | What charter does |
+|---|---|
+| Audio | Decodes the song with symphonia, or reuses the player's decoded track; mixes it to mono as the mean of its two channels; resamples it to 16 kHz with rubato; writes it to stdin as 32-bit float WAV. The samples are not scaled. |
+| Weights | Passes the path of `timingator-v32-f16.gguf` in charter's data folder, downloaded once after asking and checked against a SHA-256 fixed in the host's source. |
+| Conditions | Passes none; the model's prompt is whatever the tool builds. |
+| Output | Reads NDJSON: progress counts, `{"no_gpu":true}`, or the final timing points. |
+| Result | Turns each timing point into a section unchanged; nothing is fitted. |
+
+[Automatic timing](autotiming.md#mapperatorinators-timing-points) gives the line formats, the
+errors and the CPU question.
+
+Charter has no evaluation of its own for this tracker against human maps, as it has for
+Beat This!. The checks below compare the port with upstream Mapperatorinator, not either of them
+with a mapper.
+
+<a id="timing-a-song"></a>
+
+## How the port times a song
 
 The crate's library API is a `Timer` loaded from the model's GGUF file, `Timer::run` over mono
 samples at 16 kHz divided by their peak, and `graphics_card` to ask whether wgpu has a card to run
-on. Its standalone `timingator-cli` executable (`--version`, `--weights`, `--audio <wav|->`,
-`--device gpu|cpu`, `--progress`) lets charter invoke it as an external child process without
-linking burn or wgpu, downloading multiplatform releases from GitHub on demand.
+on. Its standalone executable takes `--version`, `--weights`, `--audio <wav|->`,
+`--device gpu|cpu` and `--progress`.
 
-## Timing a song
+The record said charter divided the samples by their peak before handing them over. The current
+host sends the resampled mix unscaled through stdin, so any scaling now happens inside
+`timingator-cli`; this repository does not show whether it does.
 
 The model hears 16.4 seconds of audio at a time, a window of 262,016 samples. Each window becomes a
 power spectrogram on the CPU (a 1,024-sample Hann window every 128 samples, the signal reflected at
@@ -51,16 +96,17 @@ change of tempo or meter, each BPM rounded as far as the beats allow within 20 m
 
 ### Timing only
 
-The port keeps the audio front end, the V32 model and the super timing generator. Mapperatorinator's
-beatmap generation goes: object positions, hitsounds, the diffusion model, reference beatmaps, the
-web UI and training. The port runs V32 alone: its sizes are fixed in the code, and V31 and older
-models use other backbones. Timing comes from the audio alone, where upstream can also start from
-an existing beatmap's timing.
+The port keeps the audio front end, the V32 model and the super timing generator. It drops the
+rest of Mapperatorinator's beatmap generation: object positions, hitsounds, the diffusion model,
+reference beatmaps, the web UI and training. The port runs V32 alone: its sizes are fixed in the
+code, and V31 and older models use other backbones. Timing comes from the audio alone, where
+upstream can also start from an existing beatmap's timing.
 
 ### Weights
 
 The weights come from `OliBomby/Mapperatorinator-v32` at revision
-`74f22583400d259bf424819e11027c17933efe54`, checked by sha256, pruned to the tensors timing reads:
+`74f22583400d259bf424819e11027c17933efe54`, checked by SHA-256, pruned to the tensors timing
+reads:
 
 - the Whisper decoder's own token embedding, which Mapperatorinator bypasses with
   `decoder_embedder`, is dropped;
@@ -98,9 +144,9 @@ Q4_1, Q4_0, IQ4_NL and MXFP4).
 - Greedy decoding cannot be changed by a temperature or top-k, so neither is passed.
 - The pass offsets come from SplitMix64 with seed 0 rather than NumPy's generator. They spread the
   same way and are the same every run, but they are not the offsets upstream draws.
-- Charter decodes the audio with symphonia, mixes it to mono, resamples it to 16 kHz with rubato and
-  divides it by its peak, where upstream decodes with pydub and ffmpeg. The samples differ slightly,
-  and super timing can turn that into different timing points.
+- Charter decodes the audio with symphonia, mixes it to mono and resamples it to 16 kHz with
+  rubato, where upstream decodes with pydub and ffmpeg. The samples differ slightly, and super
+  timing can turn that into different timing points.
 - The model computes in float32 throughout.
 - Attention always runs as burn's plain matmuls and softmax. For the encoder burn 0.22 would pick a
   flash kernel instead, which on wgpu takes three times as long.
@@ -136,6 +182,10 @@ float32 on a laptop RTX 3070 Ti with upstream's TF32 off. Upstream paths below a
 
 The GGUF file is published at
 [cnf3rd/timingator-v32-f16-gguf](https://huggingface.co/cnf3rd/timingator-v32-f16-gguf); the
-`timingator-cli` repository's README has its URL and checksum. Charter downloads it on
-first use, after asking, into its data folder. Mapperatorinator is MIT-licensed, and so is the
-port: `LICENSE` and `NOTICE` ship with `timingator-cli`'s own release packages.
+`timingator-cli` repository's README gives its URL and checksum. Charter downloads it on first
+use, after asking, into its data folder, and checks it against the SHA-256 in its own source
+([Automatic timing](autotiming.md#weights)). Mapperatorinator is MIT-licensed, and so is the
+port: `LICENSE` and `NOTICE` ship with `timingator-cli`'s own release packages. The question
+charter asks before downloading names the model, its author and the MIT licence.
+[Licensing](research/constraints/licensing.md) notes that the training data's provenance has
+not been reviewed.

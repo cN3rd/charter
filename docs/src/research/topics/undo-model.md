@@ -1,43 +1,50 @@
 ---
-type: Open Decision
+type: Design Topic
 title: Undo model
-description: What one undo step covers, and whether it restores view state as well as data.
+description: Edit granularity, validation on undo/redo, and whether undo restores view state alongside chart data.
 tags: [topic, architecture, ux, open]
 status: draft
 ---
 
 # Undo model
 
+What constitutes a single undo step, how is validity preserved across undo/redo, and should undo
+restore view state as well as document data?
+
 ## Observed
 
-- ArrowVortex uses a `History` system with chained multi-object operations and no cited depth
-  limit. Delete removes selected notes and tempo boxes atomically, so one step spans two kinds of
-  data.
-- Moonscraper's `CommandStack` stores edit commands **plus camera and selection snapshots**, so
-  undo returns the view to where the edit happened, not just the data to its prior state.
-- StepMania exposes undo as a single binding within edit mode.
+- [ArrowVortex](../editors/arrowvortex.md) uses a `History` system with chained multi-object
+  operations and no cited depth limit; Delete removes selected notes and tempo boxes atomically
+  in one step.
+- [Moonscraper](../editors/moonscraper.md)'s `CommandStack` stores edit commands **plus camera
+  and selection snapshots**, returning the viewport to where the edit happened rather than only
+  restoring data.
+- [StepMania](../editors/stepmania.md) exposes undo as a single binding inside edit mode.
 
-## Open decision
+## Current Charter behavior
 
-- Data-only undo
-- Data plus view restoration, as Moonscraper does
-- Data plus view, with view restoration suppressible
+`charter-editor` (`crates/charter-editor/src/song/history.rs`) implements a custom validated
+command history rather than using the [`undo`](egui-crates.md#outside-egui) crate:
 
-Separately: what constitutes one step. A recording pass producing hundreds of notes is the hard
-case; see [live recording](live-recording.md).
+- Each `StoredChange` stores the active `chart`, `cursor` tick, save-tracking `HistoryMark` and
+  compact `Edit`. Undo and redo restore both chart and cursor (Moonscraper's view restoration,
+  without a separate camera state).
+- Compatible entry and timing edits coalesce: extending a newly placed tap joins its placement,
+  and repeated timing nudges merge under their own rules. Selection deletes and atomic timing
+  replacements (such as accepting auto-timing) are single undo steps. The
+  [history chapter](../../editing.md#steps-that-merge) owns the exact merge rules.
+- Every applied, undone and redone edit is checked against both `charter-document` invariants and
+  the active `RulesetPlugin` before committing. Unlike Charter's history, `undo::Record` retains
+  an edit on its stack even when applying it returns an error.
 
-## Evidence
+See [Editing](../../editing.md) for the full contract.
 
-Earlier research proposed transactional undo for every edit, and that a recording pass be one
-undoable transaction. Moonscraper's view-restoring undo is **observed** and unusually thoughtful;
-the transactional requirement is **asserted**.
+## Remaining open questions
 
-## Draft position
+- Whether scroll/viewport restoration (beyond active chart and cursor) should be added, and
+  whether view restoration should be suppressible
+- Undo granularity for multi-note [live recording](live-recording.md) passes if live recording is
+  implemented (transactional pass vs per-note steps)
 
-`charter-editor` keeps each edit with the chart and the cursor it was made at, and undo and redo
-return to both: Moonscraper's view restoration, less a camera the editor does not have. One lane
-key press is one step; stretching a note into a hold joins the step that placed it, and deleting a
-selection is one step. An undone or redone edit is checked like a new one, by the format and the
-ruleset plugin, since every document the editor holds has passed both. The
-[`undo`](egui-crates.md#outside-egui) crate's `Record` does not fit that: it keeps an edit it has
-applied whatever the edit returned, so a refused edit would stay on the record.
+**Evidence:** Moonscraper's view-restoring undo and ArrowVortex's atomic multi-object delete are
+**observed**; transactional recording-pass undo remains **asserted**.

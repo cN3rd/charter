@@ -1,40 +1,47 @@
 ---
-type: Open Decision
+type: Design Topic
 title: Meter changes
-description: What happens to downstream timing when a time signature changes.
+description: How downstream anchors, beats and measure numbering behave when a time signature changes mid-song.
 tags: [topic, timing, data-model, open]
 status: draft
 ---
 
 # Meter changes
 
+When an author inserts or edits a time signature mid-song, what happens to downstream beats,
+measure numbers and audio anchors?
+
 ## Observed
 
-Tempora keeps time signatures as separate `TimeSignaturePoint` data keyed by measure, defaulting to
-4/4, and looks up the last point at or before the queried measure. **A meter change shifts
-downstream timing-point musical positions to preserve BPM and beat count.**
+- [Tempora](../editors/tempora.md) stores time signatures as separate `TimeSignaturePoint` data
+  keyed by measure (default `4/4`) and looks up the latest point at or before a queried measure.
+  **A meter change shifts downstream timing-point musical positions to preserve BPM and beat
+  count.**
+- [`.ssc`](../formats/ssc.md) carries `#TIMESIGNATURES` as first-class timing data.
+- [Editor on Fire](../editors/editor-on-fire.md) relies on anchors specifically for
+  denominator-changing time signatures.
 
-`.ssc` carries `#TIMESIGNATURES` as first-class timing data. Editor on Fire uses anchors
-specifically for denominator-changing time signatures.
+## Current Charter behavior
 
-## Open decision
+`charter-document` stores `TimingKind::TimeSignature(TimeSignature)` as a timing event at a tick,
+and `grid.rs` resets measure numbering/boundaries at that tick (see [Chart format](../../format.md)).
+Because anchors are keyed by tick rather than measure number, adding or editing a time signature
+event leaves downstream ticks, BPMs and audio offsets intact while changing measure boundaries
+from that tick onward — i.e. the format itself can represent all three editing policies below.
 
-When the meter changes, one of three things must give:
+## Policy trade-off
 
-| Policy | Preserved | Broken |
+When editing an existing meter change, one of three invariants must give:
+
+| Policy | Preserved | Changed |
 |---|---|---|
-| Preserve measure labels | Measure numbering downstream | Beat count, audio alignment |
-| Preserve beat count | Musical duration and BPM | Measure numbering |
-| Preserve audio offsets | Everything's wall-clock position | Musical position of every later anchor |
+| Preserve measure labels | Measure numbering downstream | Beat count and audio alignment |
+| Preserve beat count | Musical duration and BPM (Tempora's choice; Charter's natural tick-based behaviour) | Downstream measure numbering |
+| Preserve audio offsets while rewriting beats | Wall-clock positions | Musical position of later anchors |
 
-Tempora chose the second. The choice is not neutral and cannot be deferred to the UI: it determines
-what the data means.
+## Evidence and open questions
 
-## Evidence
-
-Tempora's behaviour is **observed**. Which policy charter should expose is **unresolved**, and
-earlier research raised it as a design concern without settling it.
-
-## Draft position
-
-The format takes no position; all three policies are representable. See [measures](../../format.md#measures).
+- **Observed:** Tempora's beat-count-preserving behaviour and `.ssc`/EOF representations.
+- **Unresolved:** whether Charter's editing UI should offer explicit policy choices (for example,
+  shifting downstream notes/anchors to keep measure alignment when inserting a partial bar) beyond
+  the tick-preserving default.

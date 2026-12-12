@@ -1,46 +1,61 @@
 ---
-type: Open Decision
+type: Design Topic
 title: Suggestion UI
-description: How automatic analysis results reach the chart, and whether anything is ever applied without consent.
+description: Confirmation, preview and undo ergonomics when automatic analysis proposes timing or chart changes.
 tags: [topic, ux, automation, open]
 status: draft
 ---
 
 # Suggestion UI
 
+How should automatic analysis results (beat/BPM detection and future assistive tools) reach the
+open chart — silently, with post-hoc undo, or through explicit confirmation and candidate preview?
+
 ## Observed
 
-ArrowVortex analyses a selected region or the first 600 seconds, lists BPM candidates with
-normalized fitness, and requires the user to apply one. Nothing changes until they do. Its
-source comments report the correct BPM within the top three for 300 cases. That "top three"
-is an admission that the top result is not always right, which is precisely why the list exists.
+- **[ArrowVortex](../editors/arrowvortex.md)** analyses a selected region or the first 600
+  seconds, lists BPM candidates with normalised fitness scores, and changes nothing until the user
+  applies one. Its source comments note the correct BPM lands in the **top three across 300 test
+  cases** — direct evidence that the #1 candidate is not always right.
+- **[Quaver](../editors/quaver.md)** also ships automatic BPM and offset detection.
+- **[Tempora](../editors/tempora.md)** sits at the other extreme on export: its `.osu` export
+  silently rewrites timing without reporting changes.
 
-Quaver also ships automatic BPM and offset detection.
+## Current Charter behavior
 
-Tempora sits at the other extreme: its osu export silently rewrites timing with no report.
+Automatic timing (Beat This! and Mapperatorinator via `charter-session` and `charter-ui`) requires
+explicit user confirmation before mutating the chart:
 
-## Current behavior
+1. Missing tracker binaries/weights ask download consent first (and CPU fallback asks consent when
+   GPU acceleration is unavailable).
+2. When a timing map finishes (`Session::review_found_timing`, `ask_to_use_timing` in
+   `crates/charter-ui/src/panels/dialogs.rs`), Charter displays a confirmation modal summarising
+   the found tempo points and ending BPM (*"Use the timing found? Found {summary}. Using it
+   replaces the open chart's timing; Undo brings the current timing back."*) with **Use it** and
+   **Keep the current timing**.
+3. Choosing **Use it** replaces the open chart's timing as one atomic undo step.
+4. **Still absent:** there is no ranked multi-candidate picker (ArrowVortex-style top-N BPM list),
+   no visual overlay previewing candidate anchors on the waveform/timing window before accepting,
+   and no partial-region analysis.
 
-Charter uses the second option below: requesting Beat This! or Mapperatorinator applies the
-result to the current timing as one undo step. There is no candidate-selection or apply-preview
-dialog. The model download requires consent; the timing result is checked afterward in the
-timing window, or removed with undo. See [automatic timing](../../guide/timing.md#finding-timing-automatically).
+See [Auto-timing](../../autotiming.md) and
+[finding timing automatically](../../guide/timing.md#finding-timing-automatically).
 
-## Open decision
+## Remaining options and open questions
 
-- Candidate list requiring explicit apply, as ArrowVortex does
-- Apply the best candidate with an easy undo
-- Apply silently
-
-Also open: whether the same pattern governs other assistive features (stream generation, difficulty
-estimation, snap-to-transient), and whether a suggestion that was applied stays marked as
-machine-generated afterwards.
+- Ranked candidate list (e.g. half-time / double-time / alternative tempo-map candidates) rather
+  than a single accept/reject result
+- Visual overlay preview on the timing window before committing
+- Partial-region re-analysis instead of whole-track replacement
+- Whether the same confirmation pattern applies to future assistive features (stream generation,
+  difficulty estimation, snap-to-transient), and whether applied results keep machine-generated
+  provenance metadata
 
 ## Evidence
 
-ArrowVortex's behaviour is **observed**, and its top-three accuracy figure is the best evidence in
-the whole research set that suggestions need human confirmation. Earlier research concluded
-"do not silently apply suggestions", grade **inferred**, but from unusually direct evidence.
+ArrowVortex's candidate UI and 300-case top-three figure are **observed**, providing unusually
+direct evidence for the **inferred** rule "do not silently apply suggestions".
 
-Related: [beat detection](beat-detection.md) produces the suggestions;
-[export loss reporting](export-loss-reporting.md) is the same consent question on the way out.
+Related: [beat detection](beat-detection.md) produces timing candidates;
+[export loss reporting](export-loss-reporting.md) addresses the analogous consent/visibility
+question on export.

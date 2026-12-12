@@ -12,7 +12,27 @@
   - [Files and recovery](./guide/files.md)
   - [Settings](./guide/settings.md)
   - [Keyboard shortcuts](./guide/shortcuts.md)
-- [Project overview](./architecture.md)
+
+# System reference
+
+- [Architecture and ownership](./architecture.md)
+- [Chart format](./format.md)
+- [Ruleset plugins](./rulesets.md)
+- [Editing and history](./editing.md)
+  - [Layers](./layers.md)
+- [Sessions and activities](./session.md)
+- [UI and input](./ui.md)
+- [Audio and playback](./audio.md)
+- [Automatic timing](./autotiming.md)
+  - [Timingator integration and evaluation](./mapperatorinator.md)
+
+# Development and distribution
+
+- [Contributing](./contributing.md)
+- [Packaging](./packaging.md)
+
+# Research and rationale
+
 - [Research](./research/index.md)
   - [Editors](./research/editors/index.md)
     - [ArrowVortex](./research/editors/arrowvortex.md)
@@ -77,11 +97,3 @@
     - [Patents](./research/constraints/patents.md)
     - [Toolchain and packaging](./research/constraints/toolchain-and-packaging.md)
     - [Audio timing physics](./research/constraints/audio-timing-physics.md)
-- [Chart format draft](./format.md)
-- [Ruleset plugins](./rulesets.md)
-- [User interface draft](./ui.md)
-  - [Layers](./layers.md)
-- [Automatic timing](./autotiming.md)
-  - [Mapperatorinator port](./mapperatorinator.md)
-- [Packaging](./packaging.md)
-- [Contributing](./contributing.md)

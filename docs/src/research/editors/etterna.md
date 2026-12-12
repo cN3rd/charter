@@ -1,7 +1,7 @@
 ---
 type: Editor Profile
 title: Etterna
-description: StepMania 5.0.12 fork focused on keyboard players; a compatibility surface rather than an editor reference.
+description: StepMania 5.0.12 keyboard-community fork, relevant as a format-compatibility target rather than an editor UX reference.
 resource: https://github.com/etternagame/etterna
 tags: [editor, stepmania, community]
 status: draft
@@ -13,12 +13,16 @@ sources:
 
 # Etterna
 
-Windows, macOS and Linux fork of StepMania 5.0.12, focused on keyboard players. MIT by repository
-metadata.
+Profiled from the Etterna repository README.[^etterna]
 
-Contains loaders for SM, SSC, OSU, BMS, DWI, KSF, SMA and ETT.
+Windows, macOS and Linux fork of StepMania 5.0.12 focused on keyboard players. Repository metadata
+declares MIT licensing (licensing of all transitive dependencies was not audited; see
+[licensing](../constraints/licensing.md)).
 
-The surveyed sources do not establish a distinct modern standalone editor UX. Its relevance is as a
-format-compatibility surface and a user community, not as an interaction reference.
+Includes loaders for SM, SSC, OSU, BMS, DWI, KSF, SMA and ETT.
 
-See [target audience](../topics/target-audience.md).
+The surveyed sources do not establish a distinct standalone editor UX beyond StepMania's lineage.
+Etterna's relevance to Charter is as a format-compatibility surface and user community rather than
+an interaction reference; see [target audience](../topics/target-audience.md).
+
+[^etterna]: [Etterna README](https://raw.githubusercontent.com/etternagame/etterna/master/README.md)

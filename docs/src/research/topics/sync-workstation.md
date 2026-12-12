@@ -1,46 +1,51 @@
 ---
-type: Open Decision
+type: Design Topic
 title: Sync workstation
-description: Whether manual audio sync gets a dedicated view or lives inside the charting view.
+description: Whether manual audio sync gets a dedicated multi-row view beside the notefield or lives in dialogs over the chart view.
 tags: [topic, ux, sync, open]
 status: draft
 ---
 
 # Sync workstation
 
+Should manual audio sync live in dialogs over the vertical notefield, or in a dedicated stacked-row
+view optimised for comparing measures against audio?
+
 ## Observed
 
-**Tempora is an entire shipped application for this one job.** It renders one measure per waveform
-row with adjustable row count, row offset and overlap, and draws waveform and spectrogram per
-timing segment. It offers click-to-anchor, drag for music position, Ctrl-drag for audio offset,
-Shift-drag for BPM, right-click local playback, and a metronome following the grid division.
+- **[Tempora](../editors/tempora.md)** is an entire standalone application for sync alone: one
+  measure per waveform row with adjustable row count, row offset and overlap, drawing waveform and
+  spectrogram per segment. Interactions include click-to-anchor, drag for music position,
+  `Ctrl`-drag for audio offset, `Shift`-drag for BPM, right-click local playback, and a metronome
+  following grid division.
+- **[ArrowVortex](../editors/arrowvortex.md)** keeps sync inside the chart editor via Adjust Sync
+  and Adjust Tempo dialogs plus a visual-sync command shifting a row to a target time.
+- **[osu!lazer](../editors/osu.md)** offers waveform comparison for timing alignment within its
+  editor.
 
-That layout is fundamentally different from a charting view: measures stacked as rows rather than a
-single scrolling lane.
+## Current Charter behavior
 
-**ArrowVortex** instead keeps sync inside the editor, as Adjust Sync and Adjust Tempo dialogs plus
-a visual-sync command that shifts a row to a target time.
+Charter implements the **optional stacked-row view within the same editor** (`charter-timing`,
+hosted by `charter-ui`):
 
-**osu!lazer** offers waveform comparison for timing alignment within its editor.
+- Opens alongside the notefield and switches between **Time** (fixed seconds per row, grid moves)
+  and **Bars** (measures per row, audio moves) layouts.
+- Edits the chart's native [sync anchors](sync-anchors.md) and tail tempo directly, with grid and
+  onset snapping, anchor dragging, keyboard nudges (see [timing nudges](timing-nudges.md)),
+  onset-fit preview, tempo doubling/halving, issue navigation, looping and metronome audition.
 
-## Open decision
+For controls and workflow details, see [Timing](../../guide/timing.md) and [UI](../../ui.md).
 
-- Sync as dialogs over the charting view, as ArrowVortex does
-- A dedicated sync view with its own layout, as Tempora does
-- Tempora-style measure-per-row as an optional lens within one editor
+## Options compared
 
-## Evidence
+- Dialogs over the charting view (ArrowVortex)
+- Separate standalone sync tool (Tempora)
+- Stacked-row timing window inside the editor (Charter's current implementation)
 
-Tempora's existence and scope demonstrate that the workflow is substantial enough to justify a
-product. Earlier research concluded from this that manual sync "can be treated as a first-class
-workstation" rather than a dialog, grade **inferred**, with no comparative usability data.
+## Evidence and open questions
 
-Note the direction of the evidence: a tool existing proves the work exists, not that it needs a
-separate view inside an editor that also charts.
-
-## Current choice
-
-charter takes the third option: a timing window beside the notefield, opening on rows of audio
-time and switching to rows of bars with V. It edits the [anchors](sync-anchors.md) stored in the
-chart's timing; segment tempos follow from those anchors, with an explicit tail tempo.
-See the [user interface](../../ui.md) chapter.
+Tempora demonstrates that manual sync is substantial work (**observed**). Treating it as a
+dedicated workstation view inside a charting editor is **inferred** — there is no comparative
+usability data proving a separate window beats inline notefield sync tools for every workflow.
+Remaining UI questions include whether spectrogram strips and inline visual-sync actions should
+also appear in the timing window or main notefield.

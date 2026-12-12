@@ -1,23 +1,33 @@
 # Research
 
-Distilled prior research on rhythm-game chart editors, chart formats, and the Rust stack for
-building one. Each file is a single idea.
+Evidence and rationale library covering existing rhythm-game chart editors, external chart
+formats, technical/legal constraints, and Charter's open and provisional design questions.
 
-Observations are separated from conclusions throughout. Where earlier research reached a verdict,
-that verdict is recorded under **Open decision** as one option among others, alongside the
-evidence it rests on. Choices remain provisional; **Current choice**, **Draft position** and
-**Current behavior** sections distinguish implemented behavior from alternatives and future work.
+These pages record **why** choices were considered, what competing tools and formats actually do,
+and what remains unmeasured or open. Current implementation contracts live in the top-level
+chapters ([Architecture](../architecture.md), [Chart format](../format.md),
+[Ruleset plugins](../rulesets.md), [Editing](../editing.md), [Session](../session.md),
+[UI](../ui.md), [Layers](../layers.md), [Audio and playback](../audio.md),
+[Auto-timing](../autotiming.md), [Mapperatorinator](../mapperatorinator.md),
+[Packaging](../packaging.md)).
 
-Evidence grades used across these files:
+Each topic page separates four things:
+
+- **Observed / prior art** — what surveyed tools, specs or measurements show
+- **Current Charter behavior** — what the workspace implements today, linked to its owning chapter
+- **Evidence grade** — how strongly a claim is supported (table below)
+- **Open questions** — alternatives, unrun spikes and provisional choices not yet settled
 
 | Grade | Meaning |
 |---|---|
-| measured | A number exists |
-| observed | A cited tool demonstrably behaves this way |
-| inferred | Reasoned from an observation |
-| asserted | No supporting evidence was found |
+| `measured` | Backed by a recorded benchmark or API query |
+| `observed` | Verified directly in a cited tool, specification or repository |
+| `inferred` | Reasoned from an observation rather than directly measured |
+| `asserted` | Claimed in earlier design notes without empirical support |
 
-- [Editors](editors/index.md): what existing tools do
-- [Formats](formats/index.md): what the file formats can express
-- [Topics](topics/index.md): design questions, each with its open decision
-- [Constraints](constraints/index.md): limits that hold regardless of choices
+## Sections
+
+- [Editors](editors/index.md) — snapshot profiles of nine rhythm-game editors and sync tools
+- [Formats](formats/index.md) — nine external chart/sync formats, Charter's current support, and structural interoperability limits
+- [Topics](topics/index.md) — 36 design questions spanning data model, scope, interaction and Rust stack
+- [Constraints](constraints/index.md) — audio timing physics, non-reviewed licensing/patent notes, and Rust toolchain limits

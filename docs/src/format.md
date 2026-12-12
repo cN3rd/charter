@@ -1,15 +1,28 @@
 ---
 type: Format Specification
-title: Chart format draft
-description: Working v0 draft of charter's chart representation, kept small by interpreting as little as possible and pushing type safety to ruleset plugins.
+title: Chart format
+description: Charter's song document at format version 1, covering its serialized model, defaults, units, validation, versioning and migration, with a worked example the test suite parses.
 tags: [format, data-model, draft]
 status: draft
 ---
 
-# Chart format draft
+<a id="chart-format-draft"></a>
 
-**v0, not stable.** An *internal* representation first; whether it is also an exchange format is
-[open](research/topics/primary-format.md).
+# Chart format
+
+Charter saves a song as one JSON document beside its audio. The `charter-document` crate owns the
+format: `ValidDocument::from_json` turns bytes into a validated document, and
+`ValidDocument::to_json` writes one back. This page specifies that document at **format version
+1**, the only version charter writes.
+
+The format is **not stable**. It is charter's internal representation first; whether it should
+also be an exchange format is [open](research/topics/primary-format.md). Any part of it may change
+in a later version, and a reader [refuses](#format-version) a version newer than its own.
+
+Each section states the rule as the code enforces it. Where a section gives the reason for a rule,
+it says so, and a **policy** that the code does not yet carry out is labelled with what currently
+happens instead. The [worked example](#worked-example) at the end is a test fixture: the
+`charter-document` and `charter-ui` test suites parse the page's last `json` block.
 
 ## Design rule
 
@@ -22,7 +35,11 @@ extension value as opaque data; the plugin that owns it deserializes it into its
 free to be as strict as it likes. Pushing the strictness outward is what lets the core stay small
 without the whole system becoming loose.
 
-## What this commits to
+<a id="what-this-commits-to"></a>
+
+## Design decisions
+
+The positions this format takes, with the confidence recorded when each was made:
 
 | Decision | Position | Confidence |
 |---|---|---|
@@ -41,13 +58,37 @@ without the whole system becoming loose.
 | [Domain model purity](research/topics/domain-model-purity.md) | Transient editor state separate; layer visibility and locks saved | High |
 | [Meter changes](research/topics/meter-changes.md) | Meter is timing data, policy left to the editor | Medium |
 | Schema evolution | Closed core schema, open plugin data | Medium |
-| Serialization | JSON | **Low, most likely to change** |
+| [Serialization](research/topics/primary-format.md#unselected-native-format-proposals) | JSON | **Low** |
 
 Deferred: [target audience](research/topics/target-audience.md),
-[primary format](research/topics/primary-format.md),
-[guitar format support](research/topics/guitar-format-support.md), and the
-[plugin](research/topics/plugins.md) loading mechanism. Plugin *identity* is defined here; loading
-is not.
+[primary format](research/topics/primary-format.md) and
+[guitar format support](research/topics/guitar-format-support.md). Plugin *identity* is defined
+here. Every plugin charter runs today is compiled into it; how a separately built
+[plugin](research/topics/plugins.md) would load is undecided. See [Ruleset plugins](rulesets.md).
+
+## The document
+
+A file is one JSON object with these keys:
+
+| Key | Holds | When absent | Section |
+|---|---|---|---|
+| `format_version` | Integer, 1 when written | Required | [Format version](#format-version) |
+| `ruleset` | `{ "id", "version" }` | Required | [Ownership](#ownership) |
+| `ticks_per_beat` | Integer from 1 to 65535 | 960 | [Time base](#time-base) |
+| `settings` | Object, opaque to the core | Empty | [Ruleset settings](#ruleset-settings) |
+| `plugins` | Object of `{ "version" }` by namespace | Empty | [Ownership](#ownership) |
+| `metadata` | Object | Required | [Metadata](#metadata) |
+| `samples` | Object of resource paths by sample ID | Empty | [Samples](#samples) |
+| `timing` | Object | Required | [Timing](#timing) |
+| `markers` | Array | Empty | [Markers](#markers) |
+| `charts` | Array | Empty | [One ruleset per file](#one-ruleset-per-file) |
+
+Every object the core defines refuses a key it does not know, at any depth. Opaque values, such as
+`settings` entries, extension values and `other` timing values, take any JSON.
+
+The rest of this page writes types in a Rust-like notation. `Option<T>` is a key that may be
+absent, `Vec<T>` an array, `Map<K, V>` an object, and `Value` any JSON. JSON spells each enum
+variant in `snake_case`, as the [worked example](#worked-example) shows.
 
 ---
 
@@ -62,8 +103,20 @@ format_version: u32
 One integer, incremented on **every** change to the core schema. A reader seeing a higher version
 than it knows must refuse rather than guess.
 
-The reader upgrades format 0 timing before building a document. In memory, a `Document` holds
-only the current version and writes that version back as the same JSON number.
+`ValidDocument::from_json` reads a file in this order:
+
+1. It refuses input over 64 MiB (`MAX_DOCUMENT_BYTES`) with `TooLarge`.
+2. It reads `format_version` alone and refuses a version above 1 with `UnsupportedVersion`, so a
+   newer file fails on its version, not on the first key this reader does not know. A file
+   without `format_version` fails as malformed JSON.
+3. It checks the whole input against the [I-JSON rules](#serialization).
+4. It deserializes the document: a version 1 file directly into typed data, a version 0 file
+   through [migration](#format-0-migration), the only path that builds a generic JSON tree
+   first.
+5. It runs [validation](#well-formedness).
+
+In memory, a `Document` holds only the current version and writes it back as the number 1.
+Opening a version 0 file and saving it therefore writes version 1.
 
 The plugin boundary separates closed from open. Everything charter defines is closed: a reader
 rejects any key it does not recognise, because such a key is either from a newer format, which the
@@ -75,6 +128,30 @@ changes its own data without touching `format_version` and records the change in
 The cost is that an older charter refuses a file from a newer one even after a purely additive
 change. Carrying unknown core keys instead would need a catch-all field on every struct, and it
 would turn a misspelled key into silently kept data rather than an error.
+
+### Format 0 migration
+
+Format 0 stored tempo as `bpm` timing events and a song-wide `offset_seconds`, the audio time of
+tick 0. A format 0 `timing` is `{ "offset_seconds", "events" }`, its events including
+`{ "bpm": 174.0 }` beside the kinds format 1 keeps. The reader converts each such timing, the
+song's and every chart's own, before building the document:
+
+- Every `bpm` event becomes an [anchor](#anchors) on its tick, at the time the format 0 tempo map
+  gave that tick, rounded to the microsecond (halves away from zero).
+- The last `bpm` event's value becomes `tempo`.
+- Every other event is kept with its `ext`.
+
+Migration refuses rather than drop an anchor. The error is `Error::Migration`, whose
+`MigrationFailure` is one of:
+
+- `NoBpm`: the timing has no `bpm` event.
+- `NoTime(tick)`: a `bpm` event's time does not resolve, such as one after a warp that runs past
+  the last tick.
+- `OutOfRange { tick, why }`: a `bpm` event's time does not fit a time value.
+
+The tests pin the conversion down: a `bpm` event before tick 0 becomes an anchor on a negative
+tick, stops and delays keep their boundaries, and pauses on a tempo change keep the times format 0
+gave them.
 
 ### Ownership
 
@@ -99,15 +176,19 @@ behind, goes in `plugins`, where any number may appear.
 
 A namespace identifies its owner everywhere a plugin can leave data, always as
 `<namespace>.<name>`: extension keys, note kinds, easings, marker kinds, and timing `other` names.
-Unprefixed
-names belong to the shared vocabulary and to no plugin. The grammar is under
+Unprefixed names belong to the shared vocabulary and to no plugin. The grammar is under
 [identifiers](#identifiers).
 
-The declarations and the data must agree:
+The declarations and the data must agree. Validation reports each failure at `plugins`:
 
 - Every namespace used anywhere in the file is either `ruleset.id` or a key in `plugins`
-- Every key in `plugins` is **actually used** somewhere in the file
-- `plugins` does not contain `ruleset.id`
+  (`UndeclaredNamespace`).
+- Every key in `plugins` is **actually used** somewhere in the file (`UnusedPlugin`).
+- `plugins` does not contain `ruleset.id` (`RulesetInPlugins`).
+
+The namespace check covers metadata `ext`, marker kinds, timing event names and `ext`, chart
+`ext`, object and child kinds and `ext`, and path point easings and `ext`. Sample IDs and
+`settings` keys are not namespaced.
 
 Declarations track contributors, so a plugin that left nothing behind has no business being
 listed, and a stale entry is a lie about what the file depends on. `ruleset` needs no such use: it
@@ -125,11 +206,14 @@ version lets the plugin migrate or refuse, and lets it do so **per namespace** r
 failing the whole file.
 
 The core never compares versions. The string is opaque to it and belongs to the owning plugin,
-which may use semver or anything else.
+which may use semver or anything else. Charter's built-in rulesets write their own crate version
+when they build a document and do not yet compare a version when reading one.
 
 A reader missing a plugin entirely, or holding an incompatible version, can still parse and
-round-trip the file. It cannot render that ruleset or meaningfully edit that plugin's data, and it
-reports a missing plugin on a different error path from a corrupt file.
+round-trip the file. It cannot render that ruleset or meaningfully edit that plugin's data. In
+charter, a corrupt file fails `from_json`, while a valid file whose ruleset has no registered
+plugin opens read-only ("charter has no … plugin"), as does one the plugin refuses. See
+[Ruleset plugins](rulesets.md#read-only-songs).
 
 ---
 
@@ -158,9 +242,10 @@ Chart {
 ```
 
 `name` is core only because the editor must list charts and tell them apart; ArrowVortex's chart
-list is the reference. The numeric **rating is not core** and lives in `settings`, because rating
-scales are ruleset-specific: Arcaea, StepMania and osu! do not agree on range or meaning, and a
-shared `meter: u8` would be a number the core cannot interpret, compare or validate.
+list is the reference. Names are unique within a file (`DuplicateChartName`). The numeric
+**rating is not core** and lives in `settings`, because rating scales are ruleset-specific:
+Arcaea, StepMania and osu! do not agree on range or meaning, and a shared `meter: u8` would be a
+number the core cannot interpret, compare or validate.
 
 `lanes` is structural rather than semantic, so it is a field. The plugin knows dance-single has
 four lanes, but **an editor missing that plugin does not**, and lane count is exactly what it needs
@@ -193,8 +278,8 @@ file can carry several rulesets, this either needs prefixes or needs to move.
 | `settings` | Configuration for the file or one chart | Unprefixed | The ruleset |
 | `ext` | Data attached to one item | `<namespace>.<name>` | Any plugin, the ruleset included |
 
-Multiple rulesets per file is the obvious later extension: move `ruleset` from the file down to the
-chart, under a new `format_version`.
+Changes to this scope remain
+[unselected research proposals](research/topics/primary-format.md#unselected-native-format-proposals).
 
 ---
 
@@ -224,16 +309,22 @@ It stays configurable because **no finite resolution covers every snap**: 960 ha
 (a 20th note is 192 ticks) but not septuplets.
 
 At 960, an `i32` tick reaches about 2.2 million beats either side of zero, over 600 hours at 60
-BPM, and even the finest `u16` resolution leaves over 32,000 beats. Spans (`Ticks`) are `u32` and
-[end on a tick](#well-formedness), so a tick plus a span is always a tick.
+BPM, and even the finest `u16` resolution leaves over 32,000 beats. Spans (`Ticks`) are positive
+`u32`s (`NonZeroU32`) and [end on a tick](#well-formedness), so a tick plus a span is always a tick.
 
-Negative ticks are legal, since charts have lead-ins and objects can precede beat 0. Source
-positions that do not land on the grid are rounded to the nearest tick on import, ties to even,
-with the original preserved in `ext`. The loss is then visible and reversible. This applies to any
-source, not only millisecond-based ones.
+Negative ticks are legal, since charts have lead-ins and objects can precede beat 0.
 
 Time is integers because two musically identical positions must compare equal, and computed floats
 do not. Every other number is an exact [decimal](#numbers).
+
+<a id="off-grid-sources"></a>
+
+**Policy for off-grid sources.** An importer rounds a source position that does not land on the
+grid to the nearest tick and keeps the original in `ext`, so the loss is visible and reversible.
+This applies to any source, not only millisecond-based ones. The importers charter ships round but
+do not yet keep the original: osu! timing import rounds a red line's tick half away from zero, and
+Tap Tap Revenge import puts a note on the nearer tick, the earlier one on a tie. An earlier draft
+of this page specified ties to even; no importer does that.
 
 ---
 
@@ -241,9 +332,9 @@ do not. Every other number is an exact [decimal](#numbers).
 
 ```
 Timing {
-    anchors: Vec<Anchor>,               // at least one, rising in tick and seconds
-    tempo:   Bpm,                       // tempo after the last anchor
-    events:         Vec<TimingEvent>,
+    anchors: Vec<Anchor>,     // at least one, rising in tick and seconds
+    tempo:   Bpm,             // tempo after the last anchor
+    events:  Vec<TimingEvent>,
 }
 
 Anchor { tick: Tick, seconds: Origin }
@@ -258,6 +349,8 @@ TimingKind =
 
 TimeSignature { numerator: NonZeroU16, denominator: NonZeroU16 }
 ```
+
+All three `Timing` keys are required: a timing without events writes `"events": []`.
 
 ### Anchors
 
@@ -276,7 +369,7 @@ Objects, events and markers sit on ticks and take their times from the tempo map
 tempo moves them in the audio. Keeping them where they sound is the editor's job. When a BPM is
 set, charter stretches the timed ticks up to the next anchor by the change of tempo, then moves
 everything after it by the ticks that anchor moved. Asked to keep notes on their beats, it does
-only the second.
+only the second. [Editing](editing.md#tempo-edits) describes both.
 
 The editor still shows an "offset": it is the resolved time of tick 0. Changing it shifts every
 anchor's `seconds` by the same amount.
@@ -305,9 +398,9 @@ by preserving everything and interpreting almost nothing.
 
 ### The starting state
 
-- Every `Timing` has at least one anchor. With one anchor, ticks before it extrapolate at the tail
-  `tempo`; with several anchors, ticks before the first extrapolate at the first segment's derived
-  tempo.
+- Every `Timing` has at least one anchor (`NoAnchor`). With one anchor, ticks before it
+  extrapolate at the tail `tempo`; with several anchors, ticks before the first extrapolate at the
+  first segment's derived tempo.
 - The meter is 4/4 until the first `time_signature`. A meter default is safe in a way a tempo
   default is not: it affects only the measure grid, and every surveyed format assumes the same
   value.
@@ -327,8 +420,8 @@ beats:
 - A `warp` at tick `t` of length `w` covers ticks `[t, t + w)`. They take no time, and an object on
   one is skipped in play. A warped tick carrying a `stop` or `delay` is the exception: it still
   pauses and its objects are playable, which lets gimmick charts alternate stops and warps.
-- Warps do not overlap. Importers merge overlapping ones the way StepMania does, keeping the
-  furthest end.
+- Warps do not overlap (`OverlappingWarps`). **Policy:** an importer merges overlapping warps the
+  way StepMania does, keeping the furthest end. None of the shipped importers reads warps yet.
 
 This is StepMania's model, including the order of events on one tick, as implemented in
 [TimingData.cpp](https://raw.githubusercontent.com/stepmania/stepmania/5_1-new/src/TimingData.cpp).
@@ -340,7 +433,8 @@ position rather than a tick, and the caller handles the paused and warped cases.
 A `Sustain` records its span in ticks, so its length in seconds is whatever the map makes it: a
 hold containing a two-second stop lasts two seconds longer, and one containing a warp lasts
 shorter. An object on a warped tick is unreachable in play, and so is a sustain that ends on one.
-Real files contain both, so they stay legal and are reported as warnings.
+Real files contain both, so they stay legal. **Policy:** report them as warnings. Charter has no
+warning channel yet, so nothing reports them today.
 
 ### Per-chart timing
 
@@ -361,10 +455,10 @@ one more thing to specify and get wrong.
 ### Measures
 
 A measure lasts `numerator * 4 / denominator` beats and must be a whole number of ticks, so
-`numerator * 4 * ticks_per_beat` must divide evenly by `denominator`. Before the first
-`time_signature`, a measure starts at every multiple of `4 * ticks_per_beat`, negative ones
-included. Each `time_signature` restarts the grid at its own tick, cutting short any measure in
-progress.
+`numerator * 4 * ticks_per_beat` must divide evenly by `denominator` (`FractionalMeasure`).
+Before the first `time_signature`, a measure starts at every multiple of `4 * ticks_per_beat`,
+negative ones included. Each `time_signature` restarts the grid at its own tick, cutting short any
+measure in progress.
 
 The format takes no position on what editing a meter change preserves, whether measure labels,
 beat count or audio offsets. Each is expressible, so the choice belongs to the editor.
@@ -386,6 +480,8 @@ Metadata {
 
 Preview { start_seconds: AudioTime, length_seconds: Option<Seconds> }
 ```
+
+`title`, `artist` and `audio` are required; the rest may be absent.
 
 Each field is one the core uses: `audio` to load the file, `title` and `artist` to identify it in a
 browser, and `preview` to play an excerpt of it.
@@ -410,13 +506,13 @@ An open-ended metadata block is where formats accumulate twenty optional strings
 samples: Map<SampleId, ResourcePath>     // file-level bank
 ```
 
-A `SampleId` is any non-empty text, and `Object.sample` names one. Keysounds could live in `ext`,
-preserved on disk but unplayable, because the editor cannot audition a sound it has no generic way
-to find.
+A `SampleId` is any non-empty text, and `Object.sample` names one (`UnknownSample` otherwise,
+children included). Keysounds could live in `ext`, preserved on disk but unplayable, because the
+editor cannot audition a sound it has no generic way to find.
 
 So this is core by the same test as everything else: **charter must compute with it.** Loading and
 scheduling audio is editor work. The ruleset decides what a keysound *means*; the editor still has
-to play it.
+to play it. Charter currently lists the bank in its song panel and does not play keysounds yet.
 
 A bank plus a reference matches the formats: `.sm` `#KEYSOUNDS` is a file-level list that notes
 index into, and `.qua` carries per-object keysounds alongside custom audio samples. The bank also
@@ -445,14 +541,14 @@ MarkerKind = Section | Bookmark | Other(Key)   // "section", "bookmark", "psk.fe
 ```
 
 A marker names a point in the song. A `section` starts a part such as a verse or a drop, and a
-`bookmark` is a place the author wants to find again. `text` is what the editor shows, and may be
-empty. Any other kind is a [key](#identifiers) owned by the plugin of its namespace, as a note kind
-is.
+`bookmark` is a place the author wants to find again. `text` is what the editor shows; it is
+required and may be empty. Any other kind is a [key](#identifiers) owned by the plugin of its
+namespace, as a note kind is.
 
 Markers are core because the editor must find them without the ruleset: it draws them on the
-timeline and jumps between them. The surveyed formats carry them. `.chart` puts sections in its
-`[Events]` track, StepMania writes `#LABELS`, and osu! keeps bookmarks in the beatmap's `[Editor]`
-section.
+timeline, jumps between sections, and toggles bookmarks at the cursor. The surveyed formats carry
+them. `.chart` puts sections in its `[Events]` track, StepMania writes `#LABELS`, and osu! keeps
+bookmarks in the beatmap's `[Editor]` section.
 
 A marker sits on a tick, like everything musical, so it keeps its place in the music when the tempo
 changes. Markers are song-wide. `.ssc` and osu! can keep a different set per difficulty, and an
@@ -462,12 +558,20 @@ importer merges them into the song's list.
 
 ## Layers
 
-A chart may list `layers` after its timing, ordered top to bottom. Each has a unique `name` (1–64
-characters, without surrounding whitespace or control characters) and a `colour`: `red`,
-`orange`, `yellow`, `green`, `teal`, `blue`, `purple` or `pink`. `view` is `shown` (the default),
-`ghosted` or `hidden`; `locked` defaults to false. Shown, unlocked layers are editable; ghosted
-layers are reference notes, and hidden layers are not drawn. Default `view` and `locked` are
-omitted when writing.
+A chart may list `layers` after its timing, ordered top to bottom:
+
+```
+Layer {
+    name:   LayerName,     // 1-64 characters, unique in the chart
+    colour: LayerColour,   // red, orange, yellow, green, teal, blue, purple or pink
+    view:   LayerView,     // shown (default), ghosted or hidden
+    locked: bool,          // default false
+}
+```
+
+A `LayerName` has no leading or trailing whitespace and no control characters. Shown, unlocked
+layers are editable; ghosted layers are reference notes, and hidden layers are not drawn. A
+default `view` or `locked` is omitted when writing.
 
 An object may name its layer with `layer`. A note without `layer` is on the first layer.
 Files without layers remain valid for other tools. When charter opens one, it gives each such
@@ -480,7 +584,7 @@ not name their own.
 
 Layers change only the editor's view and editing permissions. The format and ruleset validate all
 notes together, whatever their layer. Exporters merge the layers into the game's one chart.
-See [the layers design](layers.md) for the editor behaviour.
+See [Layers](layers.md) for the editor behaviour.
 
 ---
 
@@ -495,11 +599,13 @@ Object {
     kind:     Kind,
     shape:    Shape,
     layer:    Option<LayerName>,   // first layer when absent
-    sample:   Option<SampleId>,   // keysound, from the bank
+    sample:   Option<SampleId>,    // keysound, from the bank
     children: Vec<Child>,
     ext:      Extensions,
 }
 ```
+
+`tick`, `position`, `kind` and `shape` are required.
 
 ### Positions
 
@@ -511,7 +617,7 @@ Position =
 
 `Lane` covers every VSRG. Lanes are numbered from 0, and a `Lane` position covers `width` of them
 starting at `index`. `width` exists because lane-based games such as Project Sekai give notes a
-span across several columns; games without widths leave it at 1.
+span across several columns; games without widths leave it at 1, which is omitted when writing.
 
 `Plane` covers continuous playfields, where position is a point rather than a column. Its
 coordinates are [decimals](#numbers) in units the ruleset defines. A continuous playfield has **no
@@ -539,7 +645,7 @@ PathPoint { tick: Tick, position: Position, ease: Ease, ext: Extensions }
 ```
 
 A path starts at the object's own `tick` and `position`, and `points`, which cannot be empty, are
-the ones after it. Each point's `ease` shapes the segment arriving at it.
+the ones after it. Each point's `ease` shapes the segment arriving at it and is required.
 
 An enum rather than a duration field plus an optional point list, because that pairing lets an
 object carry both and disagree with itself about where it ends. The enum makes that a compile
@@ -561,7 +667,7 @@ inverted spans stop being representable.
 ```
 Kind = Tap | Hold | Roll | Mine | Lift | Fake | Other(Key)   // "tap", "psk.flick"
 Ease = Linear | Step | In | Out | InOut | Other(Key)         // "in_out", "arcaea.si"
-Key  { text, namespace_length }                             // "psk.flick"
+Key  = "<namespace>.<name>"                                 // "psk.flick"
 ```
 
 Note kinds, easings and [marker kinds](#markers) each have a closed shared vocabulary, and every
@@ -574,18 +680,18 @@ other value is a `Key` owned by the plugin of its namespace:
 The vocabulary grows only with `format_version`. Rulesets should reuse it rather than reinvent it.
 
 A `Key` is written `<namespace>.<name>` and split at the first `.` when read: the namespace
-contains 1 to 255 ASCII bytes matching `[a-z][a-z0-9_]*` and the name is the non-empty rest, so a name may contain dots and a
-namespace never does. Extension keys and `other` names are always keys.
+contains 1 to 255 ASCII bytes matching `[a-z][a-z0-9_]*` and the name is the non-empty rest, so a
+name may contain dots and a namespace never does. Extension keys and `other` names are always
+keys. A key is one compact string, split at its first dot when its namespace or name is read. It
+keeps up to 15 bytes inline and shares the storage of a longer one when cloned.
 
-Code matches `Kind::Hold` instead of comparing shared-word strings, so a
-misspelled `Kind::Hodl` fails to compile where `kind == "hodl"` compiled and never matched. A key
-is one compact string, split at its first dot when its namespace or name is read.
-Every vocabulary field holds a parsed `Key`. A plugin declares the words in its
-namespace once, with `charter_plugin::vocabulary!`, as a closed enum it matches exhaustively;
-reading a key yields one of its words, an unknown word of its namespace, which it rejects, or a
-foreign word, which it leaves for the plugin that owns it. Where a plugin defines no words at
-all, such as among properties, `charter_plugin::first_owned` finds the key of its namespace it
-rejects.
+Code matches `Kind::Hold` instead of comparing shared-word strings, so a misspelled `Kind::Hodl`
+fails to compile where `kind == "hodl"` compiled and never matched. Every vocabulary field holds a
+parsed `Key`. A plugin declares the words in its namespace once, with
+`charter_plugin::vocabulary!`, as a closed enum it matches exhaustively; reading a key yields one
+of its words, an unknown word of its namespace, which it rejects, or a foreign word, which it
+leaves for the plugin that owns it. Where a plugin defines no words at all, such as among
+properties, `charter_plugin::first_owned` finds the key of its namespace it rejects.
 
 The document model stores those keys directly, the same in memory as in a file. Keys no plugin
 reads, such as those of plugins not yet written, are kept the same way and written back
@@ -615,70 +721,92 @@ need none.
 
 Deserialization checks each value on its own: the types, the [identifier grammar](#identifiers),
 [resource paths](#resource-paths) and [numeric bounds](#numbers). One validation pass then checks
-every rule relating values to each other: the rules below, the [namespace rules](#ownership), the
-anchor requirement and ordering, [warp overlap](#resolving-time), anchor segments that must leave
-time for at least one unwarped tick, and [measure lengths](#measures). No other code sees a
-document that failed either.
+every rule relating values to each other. No other code sees a document that failed either.
 
 Types remove most illegal states: a `Shape` cannot hold a duration and a path at once, a nonzero
 `Ticks` stops `Sustain` restating `Instant`, and containment cannot dangle. What is left is stated
 here rather than left to each implementation to guess, because an unstated rule is two
 implementations disagreeing.
 
+### Validation errors
+
+Validation stops at the first rule broken and reports it as a `Violation`: a `Rule` and a
+`Location`, displayed as a path such as `charts[1].objects[4]: two objects cover one lane on tick
+960`. It checks in this order:
+
+1. The song's timing.
+2. The markers: sorted, then at most one per tick and kind.
+3. Each chart in turn: its name, its layers, each object, then its own timing if it has one.
+4. The namespaces, reported at `plugins`.
+
+The rule names, grouped as below, are the `charter_document::Rule` variants an error carries.
+
 **Ordering and uniqueness**
 
-- `objects`, timing `events` and `markers` are sorted by `tick`. Order among items on one tick
-  carries no meaning, and writers preserve it. Sorted order makes diffs stable and lets range
-  queries be a binary search, which is how Moonscraper queries the visible window.
-- No two top-level objects of shared kinds on one tick cover a common lane. Two taps in one lane at
-  one instant is universally invalid, and it is cheap to check. The rule stops there: two `Plane`
-  points may legitimately coincide, and where children and objects of a ruleset's own kinds may sit
-  is the ruleset's judgement. A Tap Tap Revenge shake, for one, is a gesture drawn in the column of
-  its direction, which a tap in that column may share an instant with.
-- At most one timing event per `tick` and kind; `other` events are keyed by `tick` and name. Import
-  adapters resolve duplicates rather than passing them on.
-- At most one marker per `tick` and kind, since two sections starting on one tick name one part
-  twice.
-- Chart names are unique, since the editor tells charts apart by name.
-- Timing anchors strictly increase in both tick and audio time.
+- `objects`, timing `events` and `markers` are sorted by `tick` (`Unsorted`). Order among items on
+  one tick carries no meaning, and writers preserve it. Sorted order makes diffs stable and lets
+  range queries be a binary search, which is how Moonscraper queries the visible window.
+- No two top-level objects of shared kinds on one tick cover a common lane (`LaneTaken`). Two taps
+  in one lane at one instant is universally invalid, and it is cheap to check. The rule stops
+  there: two `Plane` points may legitimately coincide, and where children and objects of a
+  ruleset's own kinds may sit is the ruleset's judgement. A Tap Tap Revenge shake, for one, is a
+  gesture drawn in the column of its direction, which a tap in that column may share an instant
+  with.
+- At most one timing event per `tick` and kind; `other` events are keyed by `tick` and name
+  (`DuplicateEvent`). Import adapters resolve duplicates rather than passing them on.
+- At most one marker per `tick` and kind (`DuplicateMarker`), since two sections starting on one
+  tick name one part twice.
+- Chart names are unique (`DuplicateChartName`), since the editor tells charts apart by name.
+- Layer names are unique within a chart (`DuplicateLayer`).
+- Timing anchors exist (`NoAnchor`) and strictly increase in both tick and audio time
+  (`AnchorsNotIncreasing`).
 
 **References**
 
-- Every `sample` is a key in `samples`.
-- Every lane a position covers exists: `index + width <= lanes`. A chart with any `Lane` position
-  therefore sets `lanes`.
+- Every `sample` is a key in `samples` (`UnknownSample`).
+- Every named `layer` is listed in its chart (`UnknownLayer`).
+- Every lane a position covers exists: `index + width <= lanes` (`LaneOutOfRange`). A chart with
+  any `Lane` position therefore sets `lanes` (`MissingLanes`).
+- Every namespace is declared, and every declared plugin is used (see [Ownership](#ownership)).
 
 **Spans**
 
 - Every span ends on a tick: a sustain or warp at tick `t` with length `w` has
-  `t + w <= i32::MAX`, so adding a span to a tick never leaves the type.
-- Anchors do not sit inside warps, and the pauses and warps between two anchors leave positive
-  time for the unwarped ticks between them.
+  `t + w <= i32::MAX`, so adding a span to a tick never leaves the type (`SpanPastLastTick`).
+- Anchors do not sit inside warps (`AnchorInWarp`), and the pauses and warps between two anchors
+  leave positive time for the unwarped ticks between them (`BadAnchorSegment`).
+- Warps do not overlap (`OverlappingWarps`).
+- Every meter is a whole number of ticks (`FractionalMeasure`).
 - `Path` points are strictly increasing in `tick`, and the first is later than the object's own
-  tick.
-- All points of a `Path`, including the object's own position, are the **same** `Position` variant.
-  An object cannot begin in a lane and end in the plane.
-- A child's span lies within its parent's, both ends included. An arctap belongs to the arc it sits
-  on, so one outside it is meaningless, and a Project Sekai slide can end in a flick on its final
-  tick.
+  tick (`PathNotIncreasing`).
+- All points of a `Path`, including the object's own position, are the **same** `Position` variant
+  (`MixedPath`). An object cannot begin in a lane and end in the plane.
+- A child's span lies within its parent's, both ends included (`ChildOutsideParent`). An arctap
+  belongs to the arc it sits on, so one outside it is meaningless, and a Project Sekai slide can
+  end in a flick on its final tick.
 - **Overlapping sustains are not a core rule.** A sustain and another object overlapping in one lane
   is invalid in every VSRG surveyed, but that is a ruleset judgement, and a ruleset that wants it is
   not wrong. Core rules cover what is universally impossible, not what is usually wrong.
+
+`ValidDocument` is the only way to hold a document the rest of charter accepts. The editor checks
+a prospective edit with `ValidDocument::check`, which runs this validation and the ruleset
+plugin's check on the candidate without committing it; see [Editing](editing.md#transactions).
 
 ---
 
 ## Untrusted input
 
-Chart files arrive from strangers, usually inside downloaded archives.
+Chart files arrive from strangers, usually inside downloaded archives. Parsing must not panic on
+any input; a property test feeds arbitrary bytes to `from_json` to hold it to that.
 
 ### Resource paths
 
-`ResourcePath` values, `metadata.audio` and every entry in `samples`, are relative to the directory
-containing the chart. An unconstrained path in a downloaded chart is an arbitrary-file-read
-primitive, so the grammar is strict: `/` is the only separator, and every component is non-empty,
-is neither `.` nor `..`, and contains no `\`, `:` or NUL. That rules out absolute paths, drive
-letters, UNC prefixes and traversal by grammar alone, and gives each path one spelling on every
-platform.
+`ResourcePath` values, `metadata.audio`, `metadata.artwork` and every entry in `samples`, are
+relative to the directory containing the chart. An unconstrained path in a downloaded chart is an
+arbitrary-file-read primitive, so the grammar is strict: `/` is the only separator, and every
+component is non-empty, is neither `.` nor `..`, and contains no `\`, `:` or NUL. That rules out
+absolute paths, drive letters, UNC prefixes and traversal by grammar alone, and gives each path one
+spelling on every platform.
 
 Opening a resource must not follow a link out of the chart's directory. The host must check this
 each time a resource is opened, since links are filesystem state that can change after the
@@ -692,22 +820,30 @@ Validation of a chart file does not make its resource opens sandboxed.
 
 Readers cap document size and nesting depth, and reject a document over either rather than
 allocate for it or recurse into it. Every count is bounded by the size. Core structure has a fixed
-depth, since a `Child` has no children, so only opaque values can reach the depth cap. serde_json's
-default recursion limit of 128 is one such cap.
+depth, since a `Child` has no children, so only opaque values can reach the depth cap.
+
+Charter's caps are 64 MiB of input (`TooLarge`) and serde_json's default recursion limit of 128.
+The writer refuses to produce more than 64 MiB too, since the reader would not read it back.
 
 ### Numbers
 
 The core schema stores no floats. A number is an integer or a **decimal of at most six places**,
-held as a whole number of millionths, so `120.5` is `120_500_000`. Six places hold the sources
-exactly apart from derived tempos: StepMania 5.1 writes timing segments with three decimals and
-offsets with six, `.chart` stores tempo in thousandths of a BPM and anchors in microseconds, and
-osu! and MIDI count time in whole milliseconds and microseconds.
+held as a whole number of millionths, so `120.5` is `120_500_000`. StepMania 5.1 writes timing
+segments with three decimals and offsets with six; `.chart` stores tempo in thousandths of a BPM
+and anchors in microseconds, and MIDI encodes beat lengths in whole microseconds.
+[osu! timing points](research/formats/osu.md) allow fractional milliseconds. Converting finer
+source values or deriving tempos can therefore require rounding under the policy below.
 
 A decimal is an ordinary JSON number within ±999,999,999.999999. That is at most fifteen significant
 digits, which survive conversion to a double and back, so any [I-JSON](#serialization) reader keeps
 the value. A reader rejects a seventh decimal place, since rounding on read would change a value on
-a round trip. An importer rounds instead, to the nearest millionth with ties to even, and keeps the
-original in `ext`, as it does for [off-grid ticks](#time-base).
+a round trip.
+
+Code that computes a decimal, such as a sum, a product or a migrated time, rounds to the nearest
+millionth, **halves away from zero** (`Decimal::rounded` and the units' `nearest` constructors).
+**Policy:** an importer that rounds a source value keeps the original in `ext`, as for
+[off-grid ticks](#off-grid-sources). No shipped importer keeps originals yet. An earlier draft of
+this page specified ties to even for importers; the code has never done that.
 
 Decimals keep edits exact: `0.1 + 0.2` is `0.3`, where a float gives `0.30000000000000004` and a
 writer would store it.
@@ -716,7 +852,7 @@ osu! and MIDI store tempo as the length of a beat, in milliseconds and microseco
 derived from that rarely ends as a decimal. A fraction would hold it exactly, but a fraction is not
 a JSON number, and the beat lengths are rounded already: osu!'s `342.857142857143` is 175 BPM,
 which six places hold as `175.000000` and write back as the same beat length. One that does not
-come back, such as `300.5`, keeps its original in `ext`.
+come back, such as `300.5`, should keep its original in `ext` under the same policy.
 
 Audio calculations use finite floats, but chart files store integer millionths. `ResolvedTime` is
 a moment in the audio, `TimeShift` is the signed span between moments, and `BeatLength` is the
@@ -728,18 +864,20 @@ and charter has `warp` for that. Zero BPM would stop position advancing while ti
 unbounded `stop`, and `stop` already expresses a pause. `stop` and `delay` must be positive too,
 since a zero-length one is a second spelling of no event at all.
 
-Importers handle all of these the way the source game does, which is what makes a converted chart
-play the same. StepMania's
+**Policy:** importers handle all of these the way the source game does, which is what makes a
+converted chart play the same. StepMania's
 [loader](https://raw.githubusercontent.com/stepmania/stepmania/5_1-new/src/NotesLoaderSM.cpp)
 turns negative BPMs and negative stops into warps and discards zero BPMs, zero stops and
-non-positive delays, so the `.sm` adapter does the same and keeps the original values in `ext`.
+non-positive delays, so a `.sm` adapter is to do the same and keep the original values in `ext`.
+Charter does not import `.sm` files yet.
 
 ### Units
 
 Numbers that mean different things get different types, so a tempo cannot be passed where a pause
 is expected. Each type keeps its number private and carries the operations the model needs, so
 raw numbers appear only at the edges: where a document is read or written, and where a value is
-shown.
+shown. `crates/charter-document/src/unit.rs` holds each rejected mix-up as a `compile_fail`
+doctest beside a passing twin.
 
 | Type | Holds | Meaning | Operations |
 |---|---|---|---|
@@ -753,7 +891,7 @@ shown.
 | `BeatLength` | Finite `f64` above 0 | Duration of one quarter-note beat, never stored | Converts from BPM or milliseconds; gives seconds or BPM |
 | `Seconds` | `i64` millionths above 0 | A length of time | Moves a `ResolvedTime` later |
 | `AudioTime` | `i64` millionths, 0 or more | A point in the audio file, from its start | Converts to a `ResolvedTime` |
-| `Origin` | `i64` millionths | The audio time of tick 0, negative before the file starts | Converts to a `ResolvedTime` |
+| `Origin` | `i64` millionths | An authored audio time, possibly before the file starts | Converts to a `ResolvedTime` |
 | `ResolvedTime` | `f64` | An audio time resolved from a timing map, never stored | Compares; gives seconds for an audio API or a display |
 | `TimeShift` | `f64` | A signed span between audio moments, never stored | Moves a `ResolvedTime` earlier or later |
 | `LaneIndex` | `u16` | A lane, counting from 0 | Moves by a checked `LaneOffset`; gives its number to a view |
@@ -785,8 +923,12 @@ A horizontal mirror must turn a left-flick into a right-flick, and nothing in th
 **Semantically meaningful transforms need plugin participation**, wherever the attribute is
 stored. Promoting flick direction to a core field would not help, because the core still would not
 know that mirroring inverts it. The format's job is to make structure addressable so a plugin hook
-has something to operate on. That hook is the [plugin](research/topics/plugins.md) surface, still
-undesigned.
+has something to operate on.
+
+Today the editor's mirror is structural: it flips lane positions across the chart, leaves plane
+positions alone, and relies on the ruleset's check to refuse a result the game cannot play. The
+plugin's [note changes](rulesets.md#note-changes) rewrite a note's kind on request, but no hook
+yet lets a plugin invert a direction during a mirror.
 
 ### Project Sekai
 
@@ -821,14 +963,20 @@ Both playfield geometries appear **in the same chart**, which Arcaea requires: f
 lanes and arcs are not.
 
 Timing groups, which give a set of notes their own scroll timing in both Arcaea and Quaver, stay in
-`ext`, and so do Quaver's layers. Two games wanting grouping would normally argue for core
-structure, but grouping here needs none, because it is **keyed by value**: objects sharing
+`ext`. Quaver's editor layers are a different thing, grouping notes only while editing, and would
+fit the core [layers](#layers); charter has no Quaver plugin, so nothing maps them yet. Two games
+wanting timing groups would normally argue for core structure, but grouping here needs none,
+because it is **keyed by value**: objects sharing
 `arcaea.timing_group: 1` are in a group because they carry the same value, and nothing points at
 anything.
 
 That is why no object carries an identity. Identity would only become necessary if something had
 to reference **one specific object** rather than share a value with it, and nothing in the surveyed
-games does.
+games does. The editor's selection follows the same principle and names a note by its tick, lane
+and kind; see [Editing](editing.md#selection-identity).
+
+Neither game has a ruleset plugin in charter yet. These tables test the format's shape, not
+shipped support.
 
 ---
 
@@ -841,7 +989,9 @@ Extensions = Map<Key, Value>
 ```
 
 Keys are `<namespace>.<name>`, where the namespace is `ruleset.id` or a key in
-[`plugins`](#ownership). The core preserves every entry [by value](#serialization).
+[`plugins`](#ownership). The core preserves every entry [by value](#serialization). In memory a
+map is one sorted vector of entries rather than a tree, so a small map costs one allocation; it
+still reads and writes as a JSON object, and each value is an owned JSON value.
 
 `Value` is opaque to the core. The owning plugin deserializes it into its own types, which is
 where validation belongs: the core cannot know that `arcaea.color` must be blue or red, and the
@@ -850,15 +1000,18 @@ arcaea plugin cannot avoid knowing it.
 The failure this prevents is real and shipped: **ArrowVortex** ignores keysounds on SM load while
 its saver writes `#KEYSOUNDS`, so opening and saving a keysounded file silently loses them.
 **Editor on Fire** does the opposite, retaining unknown MIDI tracks in a raw list and writing them
-back. EOF's approach costs a map.
+back.
 
 For import/export adapters, the intended loss-reporting contract is testable:
 
 > A same-format round trip should preserve the format's data by value and produce an empty loss report.
 
-Core JSON read/write preserves extensions by value. Game adapters do not yet satisfy the full
-reporting requirement: TTR export, for example, drops layers without listing that loss.
-See [export loss reporting](research/topics/export-loss-reporting.md).
+Core JSON read/write preserves extensions by value. Every plugin import and export returns a
+`left_out` list that charter shows when the conversion finishes; the Tap Tap Revenge exporter, for
+one, lists layer presentation, markers and the preview among what its files cannot hold. Whether
+each adapter lists *everything* it drops is checked adapter by adapter, not guaranteed by the
+format. See [Ruleset plugins](rulesets.md#loss-reports) and
+[export loss reporting](research/topics/export-loss-reporting.md).
 
 Extensions do not make `.osu` able to hold a warp;
 [structural incompatibility](research/formats/interoperability.md) is unaffected by anything
@@ -871,34 +1024,37 @@ concepts get fields.
 
 ## Serialization
 
-**JSON for v0.** The weakest choice here.
-
-For it: serde-native, universal tooling, unambiguous unlike YAML. Against it: no comments, and a
-10,000-note chart runs to roughly a megabyte.
+Versions 0 and 1 use JSON. It works with serde and standard tooling, but cannot carry comments.
+[Research](research/topics/primary-format.md#unselected-native-format-proposals) compares
+alternative encodings; no replacement has been selected.
 
 The file is [I-JSON](https://www.rfc-editor.org/rfc/rfc7493): UTF-8, no duplicate keys, and no
 number beyond the range or precision of an IEEE 754 double, so an integer lies within
-±(2^53 - 1). A reader rejects a duplicate key instead of picking a winner, because parsers disagree
-on which one wins. The number rule reaches into opaque values too, so a plugin needing an exact
-64-bit integer stores it as a string.
+±(2^53 - 1). A reader rejects a duplicate key, at any depth, instead of picking a winner, because
+parsers disagree on which one wins. The number rule reaches into opaque values too, including an
+integer spelled as a float such as `9007199254740993.0`, so a plugin needing an exact 64-bit
+integer stores it as a string.
 
-Readers parse each number to the nearest double. serde_json does so only with its
-`float_roundtrip` feature; without it, about one full-precision value in ten comes back changed.
+Readers parse each number to the nearest double. Charter enables serde_json's `float_roundtrip`
+feature so full-precision values survive a round trip; without it, some values can change.
+The `full_precision_numbers_survive_a_round_trip` test in
+`crates/charter-document/src/json.rs` pins this behavior.
 
 A round trip preserves the document by value: key order, whitespace and number spelling may
-change, and values may not. Writers omit every field holding its default, such as an empty
-collection, `None`, `width: 1` or `ticks_per_beat: 960`, so re-saving an unedited file adds
-nothing to it.
+change, and values may not. The writer pretty-prints and omits optional fields holding their
+default, so re-saving an unedited file adds nothing to it. That covers an absent `Option`, an
+empty `settings`, `plugins`, `samples`, `markers`, `charts`, `layers`, `objects`, `children` or
+`ext`, `width: 1`, `ticks_per_beat: 960`, `view: "shown"` and `locked: false`. Required keys are
+written even when empty: a timing's `"events": []` and a marker's `"text": ""`.
 
-| Alternative | For | Against |
-|---|---|---|
-| TOML | Excellent headers | Poor for ten thousand array elements |
-| YAML | What `.qua` uses | Footguns; `serde_yaml` unmaintained |
-| MessagePack | Compact, fast | Not human-readable or diffable |
-| Header plus compact object lines | What `.sm` and `.chart` do | A hand-written parser |
+`ValidDocument::to_json` serializes the typed document directly, with no intermediate JSON tree.
+It refuses output over 64 MiB with `TooLarge`, since the reader would not read it back.
 
-The last is where this likely ends up if file size or diff noise becomes a real complaint, and is
-not where a draft should start.
+## Worked example
+
+This document exercises the things easiest to get wrong. It is also the fixture: tests read the
+last `json` block on this page, check that it reads, validates and writes back unchanged by value,
+and that tick 61440 is grid position `16:0:0`, measure 16, in 7/8.
 
 ```json
 {
@@ -974,20 +1130,23 @@ on beat 64.
 
 The first anchor's `seconds` of `-0.014` means tick 0 falls 14 milliseconds **before** the audio begins.
 
-The file shows the things easiest to get wrong: both playfield geometries in one chart; a second
-difficulty overriding the song timing, anchor included, with a warp the first does not have; a
-keysound referencing the file-level bank; and a non-ruleset `swing` plugin contributing a timing
-event. An `osu.` key also survives an import, declared because its data is present and for no
-other reason.
+The file shows both playfield geometries in one chart; a second difficulty overriding the song
+timing, anchor included, with a warp the first does not have; a keysound referencing the
+file-level bank; and a non-ruleset `swing` plugin contributing a timing event. An `osu.` key also
+survives an import, declared because its data is present and for no other reason.
 
 ---
 
 ## Known gaps
 
-- osu! places objects in milliseconds, which do not land on ticks under variable tempo. Import
-  [rounds them](#time-base), which is acceptable while osu! is an export target rather than a
-  first-class one. Revisit only if osu! becomes primary.
-- An object takes roughly 150 bytes, about 1.5 MB for a 10,000-note chart. Acceptable. If it stops
-  being acceptable the fix is interning kinds and arena-allocating children, not a different model.
-- Anchors are now the tempo model rather than editor-only project data. They keep authored times
-  exact and avoid drift from cumulative BPM rounding.
+- osu! places objects in milliseconds, which do not land on ticks under variable tempo. Charter
+  reads only `.osu` timing points today, through the shipped `osu_mania` ruleset, and
+  [rounds](#off-grid-sources) each red line onto a tick; it neither imports nor exports `.osu`
+  notes, and importing them would round them the same way. The format's first draft accepted that
+  loss because osu! was to be an export target, not a primary format. Whether osu! becomes primary
+  is [still open](research/topics/primary-format.md).
+- Anchors are the tempo model rather than editor-only project data. They keep authored times exact
+  and avoid drift from cumulative BPM rounding.
+- Importers do not yet keep rounded originals in `ext`, and nothing reports unreachable objects on
+  warped ticks.
+- The host does not yet confine resource opens to the song's folder.

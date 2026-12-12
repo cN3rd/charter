@@ -1,41 +1,43 @@
 ---
 type: Decision
 title: Input latency calibration
-description: The user-adjustable offset compensating for the gap between hearing audio and a keypress registering.
+description: User-adjustable audio and input offsets compensating for output delay and keypress lag.
 tags: [topic, ux, audio, timing]
 status: draft
 ---
 
 # Input latency calibration
 
+How should Charter represent, sign and calibrate the physical offset between playback audio,
+display output and keyboard input?
+
 ## Observed
 
-Quaver exposes an editor input offset with a range of **-200 to +200 ms**, applied by offsetting
-`Track.Time` before snapping.
+[Quaver](../editors/quaver.md) exposes an editor input offset ranging from **-200 to +200 ms**,
+subtracted from `Track.Time` before snapping live-mapped notes.
 
-The gap being compensated is real and physical: output buffering, display latency, keyboard scan
-rate and the user's own anticipation all contribute, and they vary per machine and per user.
+The gap is physical: audio output buffering, display latency, keyboard scan rate and human
+anticipation all contribute, and vary per machine, audio device and user.
 
-## Decided
+## Current Charter behavior
 
-Two global values, kept in the settings. The audio latency, set by ear against a flash, is how
-much later than it plays a sound is heard; the cursor takes it off the playhead. The input latency,
-measured by a guided tap-along, is how much later than that a tap comes; notes placed while playing
-take it off. Positive means late in both. The click track follows the song's first tempo and the
-metronome's sound. The audio latency ranges over +/-500 ms, wider than Quaver's.
+Charter separates global **audio latency** (subtracted from playhead when positioning the cursor)
+from **input latency** (subtracted when placing notes during playback), both using a
+"positive = late" sign convention over `-500.0` to `+500.0 ms` (wider than Quaver's `+/-200 ms`),
+paired with a guided flash/tap calibration dialog. See
+[Listening](../../guide/listening.md#latency), [UI](../../ui.md) and [Session](../../session.md).
 
-## Was open
+## Previously open questions and remaining scope
 
-- Sign convention. "Positive means I tap late" and "positive means shift notes later" are opposite,
-  and the wrong choice makes every support conversation confusing.
-- Range. Quaver's +/-200 ms is the only cited precedent.
-- Whether it is one global value, per-device, or per-project.
-- Whether calibration is manual entry or a guided tap-along routine.
+- **Settled for v1:** sign convention ("positive = late"), wider `+/-500 ms` range, guided
+  flash/tap calibration alongside direct numeric adjustment, and global storage in settings.
+- **Still open:** per-audio-device or per-output profiles (e.g. switching between wired headphones
+  and Bluetooth speakers).
 
 ## Evidence
 
-The range is **observed** in one tool. Everything else is **unresolved**: earlier research
-explicitly listed the sign convention and exact range as open.
+Quaver's `+/-200 ms` range is **observed**; Charter's split audio/input model and `+/-500 ms`
+range are implemented choices rather than empirically validated defaults across user setups.
 
-This blocks [live recording](live-recording.md): uncalibrated capture is systematically offset, and
-no amount of quantization fixes a constant bias.
+This calibration is a prerequisite for [live recording](live-recording.md): uncalibrated capture
+introduces constant bias that quantisation cannot repair.

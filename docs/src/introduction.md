@@ -1,45 +1,43 @@
 ---
 type: Overview
 title: Introduction
-description: What charter is, the games it charts, and where to start reading.
+description: Charter's scope and entry points for users, contributors and plugin authors.
 tags: [guide, overview]
 status: draft
 ---
 
 # Introduction
 
-Charter is an editor for rhythm-game charts: the notes a player hits in time with a song. One
-editor serves several games, each through a ruleset plugin that knows its notes and rules. It is
-in the same family as ArrowVortex, Moonscraper, Editor on Fire and the editors built into
-StepMania and osu!.
+Charter edits rhythm-game charts: the notes a player hits in time with a song. It serves
+several games through ruleset plugins, in the same family of tools as ArrowVortex,
+Moonscraper, Editor on Fire and the editors built into StepMania and osu!.
 
-It ships with these games:
+The built-in plugins cover StepMania, Tap Tap Revenge and osu!mania. Each supplies its note
+types, layouts and editing rules. A native song stores its charts and shared metadata in
+Charter's [JSON format](format.md); its audio and artwork are referenced files. Native editing
+support and import/export support are different capabilities: see
+[Games, import and export](guide/games.md) for the formats users can exchange today.
 
-| Game | Charts | Notes |
-|---|---|---|
-| StepMania | its styles, such as dance-single and pump-double | taps, holds, rolls, mines, lifts, fakes |
-| Tap Tap Revenge | 3, 4 or 5 lanes, in levels from Easy to Extreme | taps, holds, shakes, slices, mega taps |
-| osu!mania | 1 to 10 keys, or an even count up to 20 | taps, holds |
+Edits are checked against the document and game's rules, and a refused edit reports why.
+Tempo edits keep timing anchors fixed to the audio; a setting chooses whether notes keep
+their audio time or their beat. Waveforms, spectrograms and detected onsets help align the
+grid, and the timing window edits its anchors. Two external model tools can suggest timing.
+Layers control note visibility and locking. Playback supports slower practice speeds with
+pitch preservation, metronome clicks and note ticks. Recovery and optional snapshots protect
+unsaved work. The guide explains the controls and their limits.
 
-A song keeps every chart for its game in one JSON file beside its audio, in charter's own
-[format](format.md). Tap Tap Revenge tracks and Editor on Fire MIDI files import and export, and
-osu! timing imports into any song.
+## Choose a starting point
 
-Charter does some things the editors it follows do not:
+| Task | Start with |
+|---|---|
+| Use the editor | The [user guide](guide/index.md), beginning with [Getting started](guide/getting-started.md). |
+| Change the application | [Architecture and ownership](architecture.md), then the reference for the affected behavior and the [contribution policy](contributing.md). |
+| Read or write a native song | The [chart format](format.md), including validation and the complete example. |
+| Implement a game or an interchange format | [Ruleset plugins](rulesets.md) and [export-loss research](research/topics/export-loss-reporting.md). |
+| Build or distribute Charter | [Packaging](packaging.md) and the recipes listed by `just`. |
+| Understand a design choice | The owning reference chapter, then the linked [research and rationale](research/index.md). |
 
-- Every edit is checked against the game's rules as it is made, so a chart is always one the game
-  can play. An edit that breaks a rule is refused with the reason.
-- Every timing point stays at its moment of the audio. Changing a BPM moves the grid between
-  points and leaves the later points where they sound.
-- Two models find a song's timing from its audio: Beat This!, which runs on any computer, and
-  Mapperatorinator, which wants a graphics card.
-- The timing window lays the audio out in rows and measures the grid against the onsets it hears.
-- Notes can be split into layers, such as one per instrument, that show, hide and lock on their
-  own.
-- Playback slows down to a tenth of the song's speed and keeps the pitch down to that, while the
-  metronome and note ticks stay crisp.
-- Unsaved changes are autosaved, a crash leaves a report, and dated snapshots of a song can be
-  kept in a folder of their own.
-
-The [user guide](guide/index.md) explains how to use the editor. The chapters after it record the
-design: the chart format, the ruleset plugins, the window's layout and the research behind them.
+The reference chapters describe current contracts and identify remaining limits. Research
+preserves prior art, provisional choices and recorded observations. An implemented choice is
+not necessarily a settled design decision; a research proposal is not a promise that the
+feature ships.

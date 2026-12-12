@@ -1,50 +1,62 @@
 ---
-type: Open Decision
+type: Design Topic
 title: Beat detection
-description: Automatic BPM and offset detection, where licensing rules out the obvious library.
+description: Automatic BPM and offset detection, the GPL licensing wall on traditional DSP trackers, and Charter's subprocess tracker plus Rust tempo-map solver.
 tags: [topic, stack, dsp, audio, open]
 status: draft
 ---
 
 # Beat detection
 
-## The problem
+How should Charter detect song beats, BPM and initial offset without violating its permissive
+licence?
 
-Automatic BPM and offset detection appears in **ArrowVortex and Quaver**, and is the single
-highest-leverage assistive feature in a charting tool: sync is the first task on every song and the
-one most likely to be wrong.
+## Prior art and the licensing wall
 
-ArrowVortex's implementation is measurable prior art. It uses **aubio's `complex` onset detector at
-256 window and 1024 buffer**, searches candidates from 89 to 205 BPM, and its source comments report
-the **correct BPM within the top three for 300 cases**.
+Automatic BPM and offset detection appears in [ArrowVortex](../editors/arrowvortex.md) and
+[Quaver](../editors/quaver.md). ArrowVortex's implementation is measurable prior art: it uses
+**aubio's `complex` onset detector (256 window, 1024 buffer)**, searches candidates from 89 to
+205 BPM, and its source comments report the **correct BPM within the top three across 300 test
+cases**.
 
-## The licensing wall
+The survey recorded these licensing and integration constraints:
 
-**aubio is GPL-3.0.** The `aubio-rs` bindings are MIT, which does not change that, and those
-bindings have a reported maintenance gap of 3+ years. Of the rest, `bliss-audio` is GPL-3.0 and
-targets playlist similarity rather than beat grids, `essentia` is AGPL or commercial, and `madmom`
-is Python.
+- **aubio** is GPL-3.0 (`aubio-rs` MIT bindings do not change the underlying library licence and
+  carry a reported 3+ year maintenance gap).
+- **`bliss-audio`** is GPL-3.0 and targets playlist similarity rather than beat grids.
+- **`essentia`** is AGPL or commercial.
+- **`madmom`** is Python.
 
-There is no maintained, permissively licensed, pure-Rust beat tracker in the surveyed set. This is
-the clearest negative finding in the whole research corpus.
+No maintained, permissively licensed, pure-Rust beat tracker existed in the surveyed set (see
+[licensing](../constraints/licensing.md)).
 
-## Open decision
+## Current Charter behavior
 
-- Build on `rustfft` / `realfft`: spectral flux onset detection plus autocorrelation tempo
-- Ship aubio in an optional [plugin](plugins.md) or separate process, keeping GPL out of the binary
-- Defer automatic detection entirely and ship manual sync only
-- Licence the product compatibly with GPL
+Rather than linking a GPL library or embedding an in-process ML runtime, Charter separates
+in-process Rust onset/tempo fitting from optional external tracker executables (see
+[Automatic timing](../../autotiming.md), [Mapperatorinator](../../mapperatorinator.md),
+[Audio and playback](../../audio.md) and [Packaging](../../packaging.md)):
 
-## Evidence
+1. **Beat This! (`beatthis-cli`) + Rust tempo-map fitter:** `beatthis-cli` outputs beat
+   timestamps; Charter refines them against its pure-Rust onset detector (`charter-audio`) and
+   fits constant-tempo segments via `charter-autotiming`.
+2. **Mapperatorinator (`timingator-cli`):** runs its own super-timing generator and emits timing
+   points directly, which Charter imports without running `charter-autotiming`'s tempo fitter.
 
-The elimination of existing options is **observed** and well grounded. The conclusion to build one
-is **inferred** and reasonable given that.
+Both executables and their model weights are optional, user-consented runtime downloads rather
+than linked workspace dependencies (for weight licensing caveats and process-boundary notes, see
+[licensing](../constraints/licensing.md); for download and checksum verification rules, see
+[Packaging](../../packaging.md)).
 
-The claim that a project-built detector will be **accurate enough** is **asserted**. The spike that
-would test it was never run: implement spectral flux and autocorrelation, then measure against a
-labeled corpus, targeting correct BPM modulo octave and offset within roughly +/-10 ms.
+## Remaining alternatives and open questions
 
-ArrowVortex's top-three figure sets the bar, and shows that even a mature implementation does not
-reliably produce one right answer. See [suggestion UI](suggestion-ui.md).
+- **Zero-download built-in fallback:** a pure-Rust autocorrelation / spectral-flux tempo estimator
+  that needs no external binary or model download has not been built or benchmarked. The original
+  proposed spike (measure against a labelled corpus targeting correct BPM modulo octave and offset
+  within roughly +/-10 ms) remains unrun.
+- **Ambiguous candidates:** ArrowVortex's top-three figure shows that even mature detectors do not
+  always yield one undisputed answer (octave/half-time/offset ambiguity); see
+  [suggestion UI](suggestion-ui.md).
 
-Related constraint: [licensing](../constraints/licensing.md).
+Grade: library licence elimination is **observed**; built-in pure-Rust tempo-estimation accuracy
+remains **untested**.

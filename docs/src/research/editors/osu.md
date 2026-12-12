@@ -1,7 +1,7 @@
 ---
 type: Editor Profile
 title: osu! beatmap editor
-description: Stable and lazer beatmap editors, including tap-tempo and waveform comparison for timing.
+description: Stable and lazer beatmap editors, profiled for timing points, tap-tempo and waveform comparison.
 resource: https://osu.ppy.sh/wiki/en/Client/Beatmap_editor
 tags: [editor, osu, prior-art]
 status: draft
@@ -19,30 +19,35 @@ sources:
 
 # osu! beatmap editor
 
+Profiled from the osu! wiki documentation and `ppy/osu` (lazer) source snapshots.[^osu-editor][^osu-timing][^lazer]
+
 ## Stable
 
-Four tabs: Compose, Design, Timing, Song setup.
+Organised into four tabs: Compose, Design, Timing and Song setup.
 
-Compose provides a timeline, beat-snap divisor, object selection and movement, transport,
-bookmarks, playback-rate controls and Test. Playback rates listed: 25%, 50%, 75%, 100%.
-
-Timing provides BPM, offset, moving placed notes, slider velocity, tick rate, timing and control
-points, a metronome, **tap-tempo via repeated `T` presses** to find initial BPM and offset, and
-timing-point copy/paste.
-
-osu!mania Compose has Select, Circle/Note and Hold tools, with holds placed by dragging. The
-playfield displays note density, measure, beat and current-time lines, and selection state.
-
-Test mode, statistics, autoplay, AiMod problem checking, bookmarks, low-speed playback, and
-per-object and per-timing-point hitsound handling are integrated.
+- **Compose:** timeline, beat-snap divisor, object selection and movement, transport, bookmarks,
+  playback-rate controls (listed rates: 25%, 50%, 75%, 100%) and Test mode. osu!mania Compose
+  provides Select, Circle/Note and Hold tools (holds placed by dragging), displaying note
+  density, measure/beat/current-time lines and selection state.
+- **Timing:** BPM, offset, moving placed notes with timing changes, slider velocity, tick rate,
+  timing and control points, metronome, **tap-tempo via repeated `T` presses** to establish
+  initial BPM and offset, and timing-point copy/paste.
+- **Integrated checks and audio:** test mode, statistics, autoplay, AiMod problem checking,
+  bookmarks, low-speed playback, and per-object and per-timing-point hitsounds.
 
 ## Lazer
 
-Open-source C#/.NET on osu-framework, with desktop, Android and iOS paths. The mania editor has
-Note and Hold tools, beat snapping, and `time|column` selection parsing.
+Open-source C#/.NET on `osu-framework`, targeting desktop, Android and iOS. In the surveyed
+snapshot, the mania editor provides Note and Hold tools, beat snapping, and `time|column`
+selection parsing.
 
-The editor provides cut, copy, paste and clone; test gameplay; an editor clock; a waveform
-timeline; beat-divisor controls; zoom and drag seeking; **waveform comparison for timing
-alignment**; and undo/redo state tracking.
+Shared editor capabilities observed in lazer: cut/copy/paste/clone, test gameplay, editor clock,
+waveform timeline, beat-divisor controls, zoom and drag seeking, **waveform comparison for timing
+alignment**, and undo/redo state tracking.
 
-Lazer is under continuous development, so its behaviour and mania parity are not fixed.
+Because lazer is under continuous development, its exact feature set and mania parity change over
+time and should be re-checked against upstream if treated as current.
+
+[^osu-editor]: [osu! beatmap editor](https://osu.ppy.sh/wiki/en/Client/Beatmap_editor)
+[^osu-timing]: [osu! editor Timing](https://osu.ppy.sh/wiki/en/Client/Beatmap_editor/Timing)
+[^lazer]: [osu!lazer source](https://github.com/ppy/osu)

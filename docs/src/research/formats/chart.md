@@ -9,13 +9,19 @@ status: draft
 
 # .chart
 
-Sections `[SyncTrack]`, `[Events]`, and instrument sections such as `[ExpertSingle]`, with `ts`,
-`b`, `e` and `a` events.
+Clone Hero / Guitar Hero text format, profiled from [Moonscraper](../editors/moonscraper.md).
+Charter does not currently implement a `.chart` plugin or converter (see
+[guitar format support](../topics/guitar-format-support.md)).
 
-Notes are `N <fret> <length>`. Fret `5` is Forced and fret `6` is Tap, so modifiers arrive as
-pseudo-notes at the same tick rather than as flags on a note.
+## Structure
 
-Resolution is configurable and conventionally **192 ticks/beat**.
+Sectioned text with `[SyncTrack]`, `[Events]` and instrument sections such as `[ExpertSingle]`,
+using `ts`, `b`, `e` and `a` events.
 
-Moonscraper's parser batches notes and applies flags after parsing, because modifier order within
-a tick is not guaranteed. Any parser for this format needs the same two-pass shape.
+- **Notes:** `N <fret> <length>`. Fret `5` encodes `Forced` and fret `6` encodes `Tap`, so note
+  modifiers arrive as pseudo-notes at the same tick rather than as attributes on a note.
+- **Resolution:** configurable, conventionally **192 ticks/beat** (see
+  [row resolution](../topics/row-resolution.md)).
+- **Parser requirement:** note/modifier order within a tick must not affect the result.
+  Moonscraper batches notes and applies modifiers in a second pass; that is one way to satisfy
+  the ordering requirement, not a required parser architecture.

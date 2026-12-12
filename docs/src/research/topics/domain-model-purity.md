@@ -1,40 +1,46 @@
 ---
-type: Open Decision
+type: Design Topic
 title: Domain model purity
-description: Whether editor state such as selection and highlight may live on domain objects.
+description: Which editing state stays outside the chart document versus what persists inside it.
 tags: [topic, data-model, architecture, open]
 status: draft
 ---
 
 # Domain model purity
 
+Should transient editor state (selection, highlight, cursor) live on domain objects or strictly
+outside the chart model?
+
 ## Observed
 
-- Editor on Fire mixes highlight and sort flags into note state.
-- Moonscraper goes the other way at the undo layer: its `CommandStack` stores camera and selection
-  **snapshots alongside** edit commands, keeping view state adjacent to rather than inside the
-  chart data.
+- [Editor on Fire](../editors/editor-on-fire.md) mixes highlight and sort flags directly into note
+  state.
+- [Moonscraper](../editors/moonscraper.md) keeps view state adjacent rather than embedded: its
+  `CommandStack` stores camera and selection **snapshots alongside** edit commands rather than
+  mutating chart objects.
 
-## Open decision
+## Current Charter behavior
 
-- Domain objects carry no editor state; selection and highlight live in a parallel structure
+Charter separates transient editor state from persisted authoring organisation:
+
+- **Outside `charter-document`:** selection, hover/highlight, cursor position, undo history and UI
+  drafts live in `charter-editor`, `charter-session` and `charter-ui`.
+- **Persisted on `Chart` (intentional exception):** chart layers (`Layer`: name, colour,
+  visibility and lock state) live inside `charter-document` because authors expect layer
+  organisation to reopen with the song and participate in undo and unsaved-state tracking.
+
+See [Chart format](../../format.md) and [Layers](../../layers.md).
+
+## Options and open questions
+
+- Domain objects carry no transient editor state; selection references notes by coordinate or
+  identity (current direction; see [selection and transforms](selection-and-transforms.md) and
+  [undo model](undo-model.md))
 - Domain objects carry transient editor state for convenience
-- Editor state is a separate layer that references domain objects by identity
+- Editor state references domain objects through stable object IDs (not currently used — Charter
+  currently addresses notes by `{ tick, lane, kind }`)
 
-The third needs stable identity for notes, which interacts with
-[row resolution](row-resolution.md) and with how edits are addressed in
-[undo model](undo-model.md).
-
-## Evidence
-
-Earlier research stated "do not use the domain model to store editor UI state" as a rule. It is one
-project's experience generalized into a principle, with no recorded failure from EOF's approach.
-
-Grade: **inferred**.
-
-## Draft position
-
-Transient selection, highlighting, cursor and history stay outside the chart data. Persisted
-layer visibility and locks are an intentional exception: they reopen with the song and their
-changes participate in undo and unsaved-state tracking. See [notes](../../format.md#objects)
-and [layers](../../layers.md#undo).
+**Evidence:** earlier research stated "do not use the domain model to store editor UI state" as a
+rule (**inferred** principle; no EOF failure attributable solely to highlight/sort flags is
+recorded). The remaining question is whether stable object IDs become necessary as multi-object
+and plugin-gesture features grow.

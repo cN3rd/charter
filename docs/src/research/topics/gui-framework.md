@@ -1,54 +1,49 @@
 ---
-type: Open Decision
+type: Design Topic
 title: GUI framework
-description: Which Rust UI framework renders a scrolling notefield and waveform, with no benchmark yet run.
+description: Rust UI framework trade-offs for a 60 fps scrolling notefield and waveform, Charter's current egui/eframe stack, and unmeasured GPU limits.
 tags: [topic, stack, gui, open]
 status: draft
 ---
 
 # GUI framework
 
-## Candidates
+Which Rust GUI toolkit best serves a keyboard-first, continuously animating 60 fps notefield,
+waveform and spectrogram view?
+
+## Candidates evaluated
 
 | Framework | Model | Custom drawing | Noted drawbacks |
 |---|---|---|---|
-| egui | Immediate, rebuilt every frame, `wgpu` or `glow` | `Painter` for lines, shapes, meshes; `PaintCallback` for raw `wgpu` | High CPU/GPU during continuous animation; fewer styling controls |
-| iced | Elm-style, `wgpu` or `tiny-skia` | Canvas API, caches geometry until state changes | Needs explicit timer ticks, redraw management, caching, state wiring |
-| Slint | Declarative `.slint` compiled to Rust; Skia, OpenGL or software | `DrawingArea` with `RenderCallback` or raw buffers | Rust/markup boundary adds work for dense custom rendering |
-| GPUI | Retained, GPU-first, used by Zed | Direct GPU buffer output | macOS-first; Linux and Windows catching up; documentation gaps |
-| Freya | Dioxus-style over Skia via `rust-skia` | Skia | Experimental |
-| Dioxus / Tauri | WebView, HTML5 canvas or WebGL | Canvas or WebGL | WebView and bridge latency |
-| `winit` + `wgpu` | Roll your own | Everything | Text, input routing, file dialogs and layout become project code |
+| **egui** | Immediate, rebuilt every frame, `wgpu` or `glow` | `Painter` for lines, shapes, meshes; `PaintCallback` for raw `wgpu` | Higher CPU/GPU work during continuous animation; fewer built-in styling controls |
+| **iced** | Elm-style, `wgpu` or `tiny-skia` | Canvas API, caches geometry until state changes | Explicit timer ticks, redraw management, caching and state wiring |
+| **Slint** | Declarative `.slint` compiled to Rust; Skia, OpenGL or software | `DrawingArea` with `RenderCallback` or raw buffers | Rust/markup boundary adds overhead for dense custom rendering |
+| **GPUI** | Retained, GPU-first (used by Zed) | Direct GPU buffer output | macOS-first historically; Linux/Windows maturity and doc gaps at survey time |
+| **Freya** | Dioxus-style over Skia via `rust-skia` | Skia | Experimental at survey time |
+| **Dioxus / Tauri** | WebView, HTML5 canvas or WebGL | Canvas or WebGL | WebView and IPC bridge latency |
+| **`winit` + `wgpu`** | Custom engine | Full control | Text layout, input routing, file dialogs and widgets become project code |
 
-## Open decision
+An immediate-mode UI rebuilding each frame is a plausible fit when the primary viewport animates
+every frame anyway — the qualitative case for `egui`, though reasoning rather than a comparative
+benchmark.
 
-Which to build on. The requirement shape is unusual for a GUI toolkit: a scrolling note timeline
-and waveform redrawn continuously at 60 fps, keyboard-first input, and a dense custom canvas rather
-than forms.
+## Current Charter behavior
 
-An immediate-mode framework rebuilding every frame is arguably a natural fit for a view that
-changes every frame anyway; that is the case for egui, and it is reasoning rather than measurement.
+Charter's UI (`charter-ui`, `charter-timing`, `charter-style`) is built on **`egui` / `eframe`
+`0.36`** with `eframe`'s `wgpu` renderer (see [UI](../../ui.md) and
+[egui crates](egui-crates.md)). `charter-ui` draws the scrolling notefield, overview minimap,
+waveform mipmaps, lazily uploaded spectrogram texture tiles, timing workstation and dialogs over
+`egui::Painter` and egui textures, without a custom `wgpu` `PaintCallback` yet.
 
-## Evidence
+## Evidence and open questions
 
-Grade: **asserted**. The source document states plainly that its assessments came from reading
-project documentation and API surfaces, **not from benchmarking**, and that its rating matrix is
-author assessment.
+- **Grade: asserted** for the cross-framework comparison. The original evaluation came from reading
+  documentation and API surfaces, **not** from cross-framework benchmarking (ranking egui top,
+  iced runner-up, GPUI wildcard, and disqualifying WebView and raw `winit`+`wgpu`).
+- **Unrun GPU spike:** dense-chart GPU presentation at 60 fps on low-end hardware — testing
+  whether `egui::Painter` plus texture strips suffices or whether waveform/notefield rendering
+  requires a custom `wgpu` `PaintCallback` — has still not been benchmarked. Current headless CPU
+  numbers in [performance targets](performance-targets.md) do not measure GPU presentation.
 
-Earlier research ranked egui top, iced runner-up, GPUI wildcard, and called Dioxus/Tauri and
-`winit` + `wgpu` disqualified.
-
-The decisive spike was never run: waveform and spectrogram rendering at 60 fps with tens of
-thousands of line segments and texture strips, to determine whether `Painter` suffices or a `wgpu`
-callback is needed. Until that exists, this decision rests on reading documentation.
-
-Related: [waveform rendering](waveform-rendering.md),
-[performance targets](performance-targets.md), [egui crates](egui-crates.md).
-
-## Draft position
-
-egui, through eframe 0.36 and its default `wgpu` renderer, draws `crates/charter-ui`: a
-notefield over real documents, with editing, waveform and spectrum views, and a static mock of
-the [UI draft](../../ui.md). The editor animates during playback; the mock remains static.
-The planned dense-chart, low-end-hardware benchmark remains unrun, so its throughput and
-[performance budgets](performance-targets.md) are still unverified by that benchmark.
+Related: [waveform rendering](waveform-rendering.md), [spectrogram](spectrogram.md),
+[egui crates](egui-crates.md).

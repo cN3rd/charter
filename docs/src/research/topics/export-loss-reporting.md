@@ -1,45 +1,56 @@
 ---
-type: Open Decision
+type: Design Topic
 title: Export loss reporting
-description: How the editor tells the user what a conversion changed or dropped.
+description: How Charter reports fields dropped or transformed during format import and export.
 tags: [topic, ux, interop, open]
 status: draft
 ---
 
 # Export loss reporting
 
+How should the editor communicate what a format conversion changed or dropped?
+
 ## Observed
 
-Tempora's osu export performs at least four silent transformations: removing no-op points, adding
-downbeat or quarter-note points, resetting unsupported signatures, and adjusting BPMs for
-millisecond rounding and barline behaviour. Its Beat Saber export inserts a point at beat 0 because
-Beat Saber has no equivalent offset.
+- [Tempora](../editors/tempora.md)'s `.osu` export performs at least four silent transformations:
+  removing no-op points, adding downbeat or quarter-note points, resetting unsupported signatures,
+  and adjusting BPMs for millisecond rounding and barline behaviour. Its Beat Saber export inserts
+  a point at beat 0 because Beat Saber has no equivalent offset.
+- [ArrowVortex](../editors/arrowvortex.md) drops keysounds on `.sm` load with a source-level
+  warning only.
 
-ArrowVortex drops keysounds on SM load with a source-level warning only.
-
-Neither surfaces any of this to the user at the moment it happens.
+Neither surfaces those losses to the user when conversion runs.
 
 ## Current behavior
 
-The TTR adapters return structured `left_out` entries for known conversion losses, and the
-window shows them after conversion. Export does not present a loss-confirmation dialog before
-writing. Reporting every loss remains a requirement: layers are currently merged and their
-metadata dropped without a warning, so an empty report alone does not prove preservation.
-See [the export guide](../../guide/games.md#tap-tap-revenge).
+- Built-in adapters return structured `left_out` strings for known losses. The plugin reference
+  owns the current [Tap Tap Revenge loss inventory](../../rulesets.md#tap-tap-revenge) and
+  [timing-import contract](../../rulesets.md#timing-import).
+- The UI surfaces `left_out` after conversion (in the status message after song import/export, and
+  as a `"Left out: ..."` summary in the timing-import dialog).
+- Export does **not** currently show a pre-write preview or confirmation dialog before writing.
+- Keeping every adapter's `left_out` list complete remains an ongoing invariant: an empty report
+  guarantees lossless conversion only if the adapter checks every dropped field.
 
-## Open decision
+See [Loss reports](../../rulesets.md#loss-reports) and
+[the Tap Tap Revenge guide](../../guide/games.md#tap-tap-revenge).
 
-- Warnings at export time
-- A structured loss report, with an empty report required for same-format round trips
-- A dedicated transformations panel showing what an adapter will do before it does it
+## Remaining options
 
-The second is the only one that is mechanically testable.
+- Post-conversion status/banner summaries (current behaviour)
+- Automated same-format round-trip tests checking adapter field-preservation completeness
+- A pre-export preview or confirmation panel listing transformations before writing the file
+
+All three are mechanically testable — including UI warning visibility and pre-export confirmation
+through Charter's headless `egui_kittest` tests — but they enforce distinct invariants: UI tests
+verify that reported warnings reach the user, whereas round-trip tests enforce **field-preservation
+completeness** by catching silent drops that an adapter failed to report.
 
 ## Evidence
 
-The silent transformations are **observed** in shipped tools. The reporting requirement is
-**inferred**: earlier research proposed that adapters report explicit transformations rather than
-silently mutate, based on Tempora's export behaviour.
+The silent transformations in Tempora and ArrowVortex are **observed**. Requiring explicit adapter
+loss reports is **inferred** from those failure modes.
 
-Related: [round-trip fidelity](round-trip-fidelity.md) is the policy;
-[interoperability](../formats/interoperability.md) is why loss is unavoidable in the first place.
+Related: [round-trip fidelity](round-trip-fidelity.md) covers the underlying policy;
+[format interoperability](../formats/interoperability.md) explains why cross-format loss is
+structurally unavoidable.

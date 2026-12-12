@@ -1,49 +1,52 @@
 ---
-type: Open Decision
+type: Design Topic
 title: Waveform rendering
-description: How audio amplitude is drawn fast enough to scrub a full song smoothly.
+description: Multi-resolution peak pyramids, disk peak caching, painter vs GPU paths and filtered waveform views.
 tags: [topic, stack, rendering, audio, open]
 status: draft
 ---
 
 # Waveform rendering
 
+How should Charter compute, cache and draw audio amplitude waveforms so scrubbing stays smooth at
+every zoom level and across tempo changes?
+
 ## Observed
 
-**Every surveyed editor displays a waveform.** It is the least optional feature in the set.
+**Every surveyed editor displays a waveform.**
 
-- **Tempora** precomputes min/max peaks per 10 samples and reuses render nodes rather than
-  recreating them, splitting rendering per timing segment.
-- **Moonscraper** queries only the tick range between camera bounds, by binary search over sorted
-  lists, and pools timeline objects.
-- **ArrowVortex** offers colour schemes, luminance, shape, anti-aliasing, high and low-pass
-  filtering, and a filter overlay, so its waveform is an analysis surface, not just a picture.
-- **osu!lazer** provides waveform comparison for timing alignment.
+- **[Tempora](../editors/tempora.md):** precomputes min/max peaks per 10 samples, reuses render
+  nodes instead of recreating them, and splits rendering per timing segment.
+- **[Moonscraper](../editors/moonscraper.md):** queries only the tick range within camera bounds
+  via binary search over sorted lists and pools timeline objects.
+- **[ArrowVortex](../editors/arrowvortex.md):** offers colour schemes, luminance, shape,
+  anti-aliasing, high- and low-pass filtering, and a filter overlay — treating the waveform as an
+  analysis surface.
+- **[osu!lazer](../editors/osu.md):** waveform comparison for timing alignment.
 
-The shared technique is precomputed multi-resolution peaks plus drawing only what is on screen.
+The common pattern is precomputed multi-resolution peaks paired with visible-range culling.
 
-## Open decision
+## Current Charter behavior
 
-- Peak pyramid resolution and how many levels
-- Whether rendering goes through the GUI framework's painter or a direct `wgpu` callback
-- Whether filtering (high/low-pass views) is core or later
-- Whether peaks are computed on load, lazily, or cached to disk between sessions
+Charter computes a multi-resolution min/max peak pyramid on a background audio worker (cached to
+disk per track) and draws it in the notefield's audio strip through `egui::Painter`, selecting a
+pyramid level suited to the current zoom so draw cost stays bounded across zoom levels, tempo
+changes and scroll reversal. See [Audio and playback](../../audio.md) and [UI](../../ui.md) for
+cache format, block sizes and strip layout.
+
+- **Not built:** behind-notes waveform overlay, frequency-coloured waveform, high/low-pass filtered
+  waveform views, and a custom `wgpu` rendering callback.
+
+## Open questions
+
+- Whether `egui::Painter` waveform drawing meets 60 fps on low-end GPUs, or needs a custom `wgpu`
+  `PaintCallback`
+- Whether high/low-pass filtered waveform views or behind-notes overlays are needed alongside the
+  spectrogram strip
 
 ## Evidence
 
-Techniques are **observed** in two shipped tools. Earlier research characterised peak pyramids as
-the standard, cheap, scalable approach, grade **inferred**, and uncontroversial.
-
-What is missing is any measurement on the candidate Rust stack. Waveform downsampling performance
-and rendering throughput were explicitly marked untested. This is the same unrun spike that blocks
-[GUI framework](gui-framework.md) and [performance targets](performance-targets.md).
-
-## Draft position
-
-`charter-audio`'s `Peaks` keeps the lowest and highest sample of each 64-frame block, both
-channels together, with coarser levels of twice the length above it, built on the thread that
-decodes the audio. The notefield draws the waveform in a strip of its own between the timing
-gutter and the lanes. Each screen row asks for the extent of the audio time it covers, read from
-the coarsest level that still gives a few blocks, so the drawing lines up with the notes through
-every tempo change, costs the same at any zoom, and turns with the notefield. The Display settings
-turn it off. Drawing behind the notes, colour by frequency and a GPU path are not built.
+Competitor techniques are **observed**; peak pyramids as a scalable structure are **inferred** and
+now implemented. GPU rendering throughput on low-end hardware remains **unmeasured** — the same
+unrun GPU spike noted in [GUI framework](gui-framework.md) and
+[performance targets](performance-targets.md).
