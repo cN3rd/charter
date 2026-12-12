@@ -112,10 +112,6 @@ struct Draft {
     tags: DraftTags,
 }
 
-/// One new-song draft; `None` when no new-song form is open.
-#[derive(Debug, Default)]
-struct DraftActivity(Option<Draft>);
-
 /// Draft tags move from comparison to accepted prefill, never both at once.
 #[derive(Debug, Default)]
 enum DraftTags {
@@ -128,88 +124,6 @@ enum DraftTags {
     Prefill(Offer),
 }
 
-impl DraftActivity {
-    /// Begin an empty draft unless one is already active.
-    fn open(&mut self) {
-        self.0.get_or_insert_with(Draft::default);
-    }
-
-    /// Audio belonging to the active draft.
-    const fn audio(&self) -> Option<&PathBuf> {
-        match &self.0 {
-            Some(draft) => draft.audio.as_ref(),
-            None => None,
-        }
-    }
-
-    /// Select new audio and forget tags from the previous source.
-    fn select_audio(&mut self, file: PathBuf) {
-        self.0 = Some(Draft {
-            audio: Some(file),
-            tags: DraftTags::None,
-        });
-    }
-
-    /// Unreviewed tags belonging to the active draft.
-    const fn tags(&self) -> Option<&(PathBuf, Offer)> {
-        match &self.0 {
-            Some(Draft {
-                tags: DraftTags::Comparing(pending),
-                ..
-            }) => Some(pending),
-            Some(_) | None => None,
-        }
-    }
-
-    /// Keep a read result only for the draft's selected audio.
-    fn read_tags(&mut self, file: &Path, tags: Offer) {
-        if let Some(draft) = &mut self.0
-            && draft.audio.as_deref() == Some(file)
-        {
-            draft.tags = DraftTags::Comparing((file.to_path_buf(), tags));
-        }
-    }
-
-    /// Consume unreviewed tags, either prefilling or offering them.
-    fn compare_tags(&mut self, blank: bool, differs: bool) -> Option<Offer> {
-        let draft = self.0.as_mut()?;
-        if !matches!(draft.tags, DraftTags::Comparing(_)) {
-            return None;
-        }
-        let DraftTags::Comparing((file, offered)) = std::mem::take(&mut draft.tags) else {
-            return None;
-        };
-        if draft.audio.as_ref() != Some(&file) || !differs {
-            return None;
-        }
-        if blank {
-            draft.tags = DraftTags::Prefill(offered);
-            None
-        } else {
-            Some(offered)
-        }
-    }
-
-    /// Offer accepted tags to the view once.
-    fn prefill(&mut self, offer: Offer) {
-        if let Some(draft) = &mut self.0 {
-            draft.tags = DraftTags::Prefill(offer);
-        }
-    }
-
-    /// Take accepted tags for the editable form.
-    fn take_prefill(&mut self) -> Option<Offer> {
-        let draft = self.0.as_mut()?;
-        if !matches!(draft.tags, DraftTags::Prefill(_)) {
-            return None;
-        }
-        match std::mem::take(&mut draft.tags) {
-            DraftTags::Prefill(offer) => Some(offer),
-            DraftTags::None | DraftTags::Comparing(_) => None,
-        }
-    }
-}
-
 /// One in-flight export whose companions can fail independently of the main file.
 #[derive(Debug)]
 struct PendingExport {
@@ -219,56 +133,6 @@ struct PendingExport {
     plan: Exporting,
     /// Other destinations this write may report failures for.
     companions: Vec<PathBuf>,
-}
-
-/// A plugin export's output identities until the host confirms every file.
-#[derive(Debug, Default)]
-struct ExportActivity(Option<PendingExport>);
-
-impl ExportActivity {
-    /// Begin a write only when no earlier export is still outstanding.
-    fn start(&mut self, ticket: Ticket, plan: Exporting, companions: Vec<PathBuf>) -> bool {
-        if self.0.is_some() {
-            return false;
-        }
-        self.0 = Some(PendingExport {
-            ticket,
-            plan,
-            companions,
-        });
-        true
-    }
-
-    /// Identity of the active export, if any.
-    const fn ticket(&self) -> Option<Ticket> {
-        match &self.0 {
-            Some(active) => Some(active.ticket),
-            None => None,
-        }
-    }
-
-    /// Acknowledge only a matching write's main destination and identity.
-    fn written(&mut self, ticket: Ticket, path: &Path) -> Option<String> {
-        self.0
-            .take_if(|active| active.ticket == ticket && active.plan.path == path)
-            .map(|completed| completed.plan.message)
-    }
-
-    /// Accept failures from this write's main file or one of its companions.
-    fn failed(&mut self, ticket: Ticket, path: &Path) -> bool {
-        self.0
-            .take_if(|active| {
-                active.ticket == ticket
-                    && (active.plan.path == path
-                        || active.companions.iter().any(|companion| companion == path))
-            })
-            .is_some()
-    }
-
-    /// Forget a write when its source song changes.
-    fn cancel(&mut self) {
-        self.0 = None;
-    }
 }
 
 /// Closing and replacing a song through the unsaved-changes decision.
@@ -333,9 +197,9 @@ pub struct Files {
     /// Plugin import/export choice and its question identity.
     format: Option<(Ticket, Choosing)>,
     /// Export waiting for the host to finish writing all its files.
-    exporting: ExportActivity,
-    /// Whether the new-song form should be shown.
-    draft: DraftActivity,
+    exporting: Option<PendingExport>,
+    /// Active new-song form and its audio and tag decisions.
+    draft: Option<Draft>,
 }
 
 impl Files {
@@ -409,28 +273,47 @@ impl Files {
         plan: Exporting,
         companions: Vec<PathBuf>,
     ) -> bool {
-        self.exporting.start(ticket, plan, companions)
+        if self.exporting.is_some() {
+            return false;
+        }
+        self.exporting = Some(PendingExport {
+            ticket,
+            plan,
+            companions,
+        });
+        true
     }
 
     /// Awaiting identity of the active export, if any.
     #[must_use]
     pub const fn export_ticket(&self) -> Option<Ticket> {
-        self.exporting.ticket()
+        match &self.exporting {
+            Some(active) => Some(active.ticket),
+            None => None,
+        }
     }
 
     /// Acknowledge only a matching write's destination and identity.
     pub fn export_written(&mut self, ticket: Ticket, path: &Path) -> Option<String> {
-        self.exporting.written(ticket, path)
+        self.exporting
+            .take_if(|active| active.ticket == ticket && active.plan.path == path)
+            .map(|completed| completed.plan.message)
     }
 
     /// Ignore stale or unrelated write failures; return whether this export failed.
     pub fn export_failed(&mut self, ticket: Ticket, path: &Path) -> bool {
-        self.exporting.failed(ticket, path)
+        self.exporting
+            .take_if(|active| {
+                active.ticket == ticket
+                    && (active.plan.path == path
+                        || active.companions.iter().any(|companion| companion == path))
+            })
+            .is_some()
     }
 
     /// Invalidate a write when the song is replaced.
     pub fn cancel_export(&mut self) {
-        self.exporting.cancel();
+        self.exporting = None;
     }
 
     /// Unsaved-work decision before closing or replacing a song.
@@ -469,19 +352,28 @@ impl Files {
     /// Whether a new-song form is active.
     #[must_use]
     pub const fn new_song(&self) -> bool {
-        self.draft.0.is_some()
+        self.draft.is_some()
     }
 
     /// Audio selected for the current new-song form.
     #[must_use]
     pub const fn draft_audio(&self) -> Option<&PathBuf> {
-        self.draft.audio()
+        match &self.draft {
+            Some(draft) => draft.audio.as_ref(),
+            None => None,
+        }
     }
 
     /// Tags awaiting comparison with the editable new-song fields.
     #[must_use]
     pub const fn draft_tags(&self) -> Option<&(PathBuf, Offer)> {
-        self.draft.tags()
+        match &self.draft {
+            Some(Draft {
+                tags: DraftTags::Comparing(pending),
+                ..
+            }) => Some(pending),
+            Some(_) | None => None,
+        }
     }
 
     /// Metadata offered to the active song or draft.
@@ -492,30 +384,51 @@ impl Files {
 
     /// Open a new-song draft, without interrupting other file questions.
     pub fn start_draft(&mut self) {
-        self.draft.open();
+        self.draft.get_or_insert_default();
     }
 
     /// Cancel a draft and only the metadata offer belonging to it.
     pub fn cancel_draft(&mut self) {
-        self.draft = DraftActivity::default();
+        self.draft = None;
         self.dismiss_draft_offer();
     }
 
     /// Select audio in a draft, invalidating earlier tag reads.
     pub fn select_draft_audio(&mut self, file: PathBuf) {
-        self.draft.select_audio(file);
+        self.draft = Some(Draft {
+            audio: Some(file),
+            tags: DraftTags::None,
+        });
         self.dismiss_draft_offer();
     }
 
     /// Store tags only if the selected draft audio still matches.
     pub fn read_draft_tags(&mut self, file: &Path, tags: Offer) {
-        self.draft.read_tags(file, tags);
+        if let Some(draft) = &mut self.draft
+            && draft.audio.as_deref() == Some(file)
+        {
+            draft.tags = DraftTags::Comparing((file.to_path_buf(), tags));
+        }
     }
 
     /// Compare newly read tags to the text shown by the view.
     pub fn compare_draft_tags(&mut self, blank: bool, differs: bool) {
-        if let Some(tags) = self.draft.compare_tags(blank, differs) {
-            self.tags = Some(tags);
+        let Some(draft) = &mut self.draft else {
+            return;
+        };
+        if !matches!(draft.tags, DraftTags::Comparing(_)) {
+            return;
+        }
+        let DraftTags::Comparing((file, offered)) = std::mem::take(&mut draft.tags) else {
+            return;
+        };
+        if draft.audio.as_ref() != Some(&file) || !differs {
+            return;
+        }
+        if blank {
+            draft.tags = DraftTags::Prefill(offered);
+        } else {
+            self.tags = Some(offered);
         }
     }
 
@@ -523,7 +436,9 @@ impl Files {
     pub fn accept_offer(&mut self) -> Option<Offer> {
         let offer = self.tags.take()?;
         if offer.target == TagTarget::Draft {
-            self.draft.prefill(offer);
+            if let Some(draft) = &mut self.draft {
+                draft.tags = DraftTags::Prefill(offer);
+            }
             None
         } else {
             Some(offer)
@@ -553,7 +468,14 @@ impl Files {
 
     /// Take the accepted tag values once.
     pub fn take_prefill(&mut self) -> Option<Offer> {
-        self.draft.take_prefill()
+        let draft = self.draft.as_mut()?;
+        if !matches!(draft.tags, DraftTags::Prefill(_)) {
+            return None;
+        }
+        match std::mem::take(&mut draft.tags) {
+            DraftTags::Prefill(offer) => Some(offer),
+            DraftTags::None | DraftTags::Comparing(_) => None,
+        }
     }
 
     /// All file questions awaiting an answer, in presentation order.
@@ -586,6 +508,84 @@ impl Files {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reopening_a_draft_preserves_its_audio_and_unreviewed_tags() {
+        let mut files = Files::default();
+        let file = PathBuf::from("audio.ogg");
+        files.select_draft_audio(file.clone());
+        files.read_draft_tags(
+            &file,
+            Offer {
+                target: TagTarget::Draft,
+                title: Some("read title".into()),
+                artist: None,
+            },
+        );
+        files.start_draft();
+        assert_eq!(files.draft_audio(), Some(&file));
+        assert!(files.take_prefill().is_none());
+        files.compare_draft_tags(true, true);
+        assert_eq!(
+            files.take_prefill().unwrap().title.as_deref(),
+            Some("read title")
+        );
+    }
+
+    #[test]
+    fn replacing_draft_audio_clears_its_tags_and_rejects_old_reads() {
+        for blank in [false, true] {
+            let mut files = Files::default();
+            let old = PathBuf::from("old.ogg");
+            files.select_draft_audio(old.clone());
+            let tags = || Offer {
+                target: TagTarget::Draft,
+                title: Some("old title".into()),
+                artist: None,
+            };
+            files.read_draft_tags(&old, tags());
+            files.compare_draft_tags(blank, true);
+            files.select_draft_audio("new.ogg".into());
+            files.read_draft_tags(&old, tags());
+            files.compare_draft_tags(true, true);
+            assert!(files.offer().is_none());
+            assert!(files.draft_tags().is_none());
+            assert!(files.take_prefill().is_none());
+            assert!(files.new_song());
+        }
+    }
+
+    #[test]
+    fn cancelling_an_export_rejects_its_late_answers_at_a_reused_path() {
+        let mut files = Files::default();
+        let plan = || Exporting {
+            path: "out.chart".into(),
+            message: "export completed".into(),
+        };
+        assert!(files.start_export(Ticket(1), plan(), vec![]));
+        files.cancel_export();
+        assert!(
+            files
+                .export_written(Ticket(1), Path::new("out.chart"))
+                .is_none()
+        );
+        assert!(files.start_export(Ticket(2), plan(), vec![]));
+        assert!(!files.export_failed(Ticket(1), Path::new("out.chart")));
+        assert!(
+            files
+                .export_written(Ticket(1), Path::new("out.chart"))
+                .is_none()
+        );
+        assert_eq!(
+            files.export_written(Ticket(2), Path::new("out.chart")),
+            Some("export completed".into())
+        );
+        assert!(
+            files
+                .export_written(Ticket(2), Path::new("out.chart"))
+                .is_none()
+        );
+    }
 
     #[test]
     fn a_late_comparison_keeps_tags_already_accepted_for_prefill() {
