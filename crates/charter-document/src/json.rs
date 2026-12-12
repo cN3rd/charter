@@ -234,9 +234,7 @@ impl<'a> TimingView<'a> {
     /// `to` is before `from`.
     #[must_use]
     pub fn span_parts(&self, from: Tick, to: Tick) -> Option<crate::TimedSpan> {
-        self.timing
-            .span_parts(from, to)
-            .map(|(timed_ticks, pauses)| crate::TimedSpan::new(timed_ticks, pauses))
+        self.timing.span_parts(from, to)
     }
 
     /// The beat length at `tick`, with anchored segments derived from their end points.

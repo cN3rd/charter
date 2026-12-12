@@ -11,14 +11,6 @@ pub struct TimedSpan {
 }
 
 impl TimedSpan {
-    /// Span components computed by the core's timing rules.
-    pub(crate) const fn new(timed_ticks: f64, paused_seconds: f64) -> Self {
-        Self {
-            timed_ticks,
-            paused_seconds,
-        }
-    }
-
     /// What share of the timed ticks in `whole` this span holds.
     #[must_use]
     pub fn fraction_of(self, whole: Self) -> Option<f64> {
@@ -162,9 +154,9 @@ impl TimingModel {
     /// Seconds a timed tick takes if the ticks from `from` to `to` last `seconds`, pauses
     /// included; none unless that is positive and finite.
     fn rate_for(from: Tick, to: Tick, seconds: f64, events: &[TimingEvent]) -> Option<f64> {
-        let (timed_ticks, pauses) = Self::span_parts_in(events, from, to)?;
-        let per_tick = (seconds - pauses) / timed_ticks;
-        (timed_ticks > 0.0 && per_tick.is_finite() && per_tick > 0.0).then_some(per_tick)
+        let span = Self::span_parts_in(events, from, to)?;
+        let per_tick = (seconds - span.paused_seconds) / span.timed_ticks;
+        (span.timed_ticks > 0.0 && per_tick.is_finite() && per_tick > 0.0).then_some(per_tick)
     }
 
     /// Seconds a timed tick takes before the first anchor: the first segment's, or the stored
@@ -185,14 +177,14 @@ impl TimingModel {
         } else {
             self.event_span_with_prior_warp(from, to)?
         };
-        let (timed_ticks, pauses) = Self::span_parts_in(events, from, to)?;
-        Some(pauses + timed_ticks * per_tick)
+        let span = Self::span_parts_in(events, from, to)?;
+        Some(span.paused_seconds + span.timed_ticks * per_tick)
     }
 
     /// The ticks from `from` to `to` that warps leave timed, and the seconds of the pauses
     /// between them, by the format's rules: a stop on a tick counts from it, a delay up to it.
     /// None when `to` is before `from` or a warp ends past the last tick.
-    pub(crate) fn span_parts(&self, from: Tick, to: Tick) -> Option<(f64, f64)> {
+    pub(crate) fn span_parts(&self, from: Tick, to: Tick) -> Option<TimedSpan> {
         Self::span_parts_in(self.event_span_with_prior_warp(from, to)?, from, to)
     }
 
@@ -226,7 +218,7 @@ impl TimingModel {
     }
 
     /// Timed ticks and pause seconds between `from` and `to` under `events`.
-    fn span_parts_in(events: &[TimingEvent], from: Tick, to: Tick) -> Option<(f64, f64)> {
+    fn span_parts_in(events: &[TimingEvent], from: Tick, to: Tick) -> Option<TimedSpan> {
         if to < from {
             return None;
         }
@@ -263,7 +255,10 @@ impl TimingModel {
             }
         }
         timed_ticks += timed(cursor, to, warp_end);
-        Some((timed_ticks, pauses))
+        Some(TimedSpan {
+            timed_ticks,
+            paused_seconds: pauses,
+        })
     }
 }
 
@@ -506,10 +501,9 @@ mod tests {
         assert_time(&t, 959, 959.0 / 960.0);
         // Paused before the anchor, so not again after it.
         assert_time(&t, 1440, 4.5);
-        assert_eq!(
-            t.span_parts(Tick::new(960), Tick::new(1920)),
-            Some((960.0, 0.0))
-        );
+        let span = t.span_parts(Tick::new(960), Tick::new(1920)).unwrap();
+        assert!((span.timed_beats(TicksPerBeat::default()) - 1.0).abs() < 1e-9);
+        assert!(span.paused_seconds().abs() < 1e-9);
     }
 
     #[test]
@@ -521,14 +515,11 @@ mod tests {
         );
         assert_time(&t, 961, 3.0 + 1.0 / 960.0);
         assert_time(&t, 1440, 3.5);
-        assert_eq!(
-            t.span_parts(Tick::new(960), Tick::new(1920)),
-            Some((960.0, 2.0))
-        );
-        assert_eq!(
-            t.span_parts(Tick::new(960), Tick::new(960)),
-            Some((0.0, 0.0))
-        );
+        let span = t.span_parts(Tick::new(960), Tick::new(1920)).unwrap();
+        assert!((span.timed_beats(TicksPerBeat::default()) - 1.0).abs() < 1e-9);
+        assert!((span.paused_seconds() - 2.0).abs() < 1e-9);
+        let empty = t.span_parts(Tick::new(960), Tick::new(960)).unwrap();
+        assert!(empty.at_bpm(bpm(60.0), TicksPerBeat::default()).abs() < 1e-9);
         let tempos = t.tempos(TicksPerBeat::default()).unwrap();
         assert!(
             tempos.iter().all(|&(_, bpm)| (bpm - 60.0).abs() < 1e-9),
@@ -560,9 +551,17 @@ mod tests {
     #[test]
     fn a_span_starting_inside_an_earlier_warp_stays_warped() {
         let t = timing(&[(0, 0.0)], 60.0, vec![event(900, warp(600))]);
-        assert_eq!(
-            t.span_parts(Tick::new(1000), Tick::new(1600)),
-            Some((100.0, 0.0))
+        let span = t.span_parts(Tick::new(1000), Tick::new(1600)).unwrap();
+        assert!((span.timed_beats(TicksPerBeat::default()) - 100.0 / 960.0).abs() < 1e-9);
+        assert!(span.paused_seconds().abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_warp_ending_past_the_last_tick_has_no_span() {
+        let t = timing(&[(0, 0.0)], 60.0, vec![event(i32::MAX, warp(1))]);
+        assert!(
+            t.span_parts(Tick::new(i32::MAX.saturating_sub(1)), Tick::new(i32::MAX))
+                .is_none()
         );
     }
 
@@ -712,13 +711,13 @@ mod tests {
                 continue;
             }
             if let Some(last) = timing.anchors.last() {
-                let Some((timed, pauses)) = timing.span_parts(last.tick, tick) else {
+                let Some(span) = timing.span_parts(last.tick, tick) else {
                     continue;
                 };
-                if timed <= 0.0 {
+                if span.timed_beats(TicksPerBeat::default()) <= 0.0 {
                     continue;
                 }
-                seconds += pauses + slack;
+                seconds += span.paused_seconds() + slack;
             }
             let Ok(at) = Origin::nearest(seconds) else {
                 continue;
