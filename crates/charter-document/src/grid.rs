@@ -85,23 +85,14 @@ struct Stretch {
 /// The measures of a grid in order.
 #[derive(Clone, Debug)]
 pub struct Measures {
-    /// Consecutive meter stretches, including common time before the first event.
-    stretches: Vec<Stretch>,
+    /// The grid the measures are laid out on.
+    grid: Grid,
     /// Index of the stretch containing the next measure.
     stretch: usize,
     /// Tick where the next measure starts, possibly beyond the `i32` range.
     start: i64,
     /// Number assigned to the next measure, relative to the one holding tick zero.
     number: i64,
-}
-
-impl Measures {
-    /// Where the stretch at `index` ends: where the next begins, or never.
-    fn end_of(&self, index: usize) -> i64 {
-        self.stretches
-            .get(index.saturating_add(1))
-            .map_or(i64::MAX, |next| next.begin)
-    }
 }
 
 #[expect(
@@ -112,16 +103,14 @@ impl Iterator for Measures {
     type Item = Measure;
 
     fn next(&mut self) -> Option<Measure> {
-        let stretch = *self.stretches.get(self.stretch)?;
+        let stretch = *self.grid.stretches.get(self.stretch)?;
         let first = i64::from(i32::MIN);
         let last = i64::from(i32::MAX);
         if self.start > last {
             return None;
         }
-        let end = self
-            .start
-            .saturating_add(stretch.length)
-            .min(self.end_of(self.stretch));
+        let stretch_end = self.grid.end_of(self.stretch);
+        let end = self.start.saturating_add(stretch.length).min(stretch_end);
         let shown = self.start.max(first);
         let length = u32::try_from(end.min(last.saturating_add(1)).saturating_sub(shown))
             .unwrap_or(u32::MAX);
@@ -131,7 +120,7 @@ impl Iterator for Measures {
             length: Ticks::new(length)?,
             meter: stretch.meter,
         };
-        if end == self.end_of(self.stretch) {
+        if end == stretch_end {
             self.stretch = self.stretch.saturating_add(1);
         }
         self.start = end;
@@ -152,9 +141,9 @@ const fn ceil_div(n: i64, d: i64) -> i64 {
 }
 
 impl Timing {
-    /// The stretches of the grid: common time from tick 0 until the first time signature, then
-    /// each time signature from its own tick. `None` if a measure is not a whole number of ticks.
-    fn stretches(&self, resolution: TicksPerBeat) -> Option<Vec<Stretch>> {
+    /// The grid's stretches: common time from tick 0 until the first time signature, then each
+    /// time signature from its own tick. `None` if a measure is not a whole number of ticks.
+    fn grid(&self, resolution: TicksPerBeat) -> Option<Grid> {
         let mut stretches = vec![Stretch {
             begin: i64::MIN,
             origin: 0,
@@ -172,20 +161,18 @@ impl Timing {
                 });
             }
         }
-        Some(stretches)
+        Some(Grid { stretches })
     }
 
     /// The measures from the one holding `from` onward; see
     /// [`TimingView::measures_from`](crate::TimingView::measures_from). Events must be sorted by tick.
     /// `None` if a measure is not a whole number of ticks, which a valid document rules out.
     pub(crate) fn measures_from(&self, resolution: TicksPerBeat, from: Tick) -> Option<Measures> {
-        let grid = Grid {
-            stretches: self.stretches(resolution)?,
-        };
+        let grid = self.grid(resolution)?;
         let (stretch, start) = grid.holding(i64::from(from.get()))?;
         let number = grid.number(start)?;
         Some(Measures {
-            stretches: grid.stretches,
+            grid,
             stretch,
             start,
             number,
@@ -199,9 +186,7 @@ impl Timing {
         resolution: TicksPerBeat,
         tick: Tick,
     ) -> Option<GridPosition> {
-        let grid = Grid {
-            stretches: self.stretches(resolution)?,
-        };
+        let grid = self.grid(resolution)?;
         let tick = i64::from(tick.get());
         let (_, start) = grid.holding(tick)?;
         let along = tick.saturating_sub(start);
@@ -216,12 +201,20 @@ impl Timing {
 
 /// A timing map's stretches, able to say where measures start and how they are numbered, in
 /// ticks that may run past either end of what a document can hold.
+#[derive(Clone, Debug)]
 struct Grid {
-    /// Meter stretches used to locate and number measures.
+    /// Consecutive meter stretches, including common time before the first event.
     stretches: Vec<Stretch>,
 }
 
 impl Grid {
+    /// Where the stretch at `index` ends: where the next begins, or never.
+    fn end_of(&self, index: usize) -> i64 {
+        self.stretches
+            .get(index.saturating_add(1))
+            .map_or(i64::MAX, |next| next.begin)
+    }
+
     /// The stretch holding `tick`, and where the measure holding it starts.
     fn holding(&self, tick: i64) -> Option<(usize, i64)> {
         let index = self
@@ -253,17 +246,11 @@ impl Grid {
 
     /// How many measures start in `from..to`.
     fn starts_between(&self, from: i64, to: i64) -> i64 {
-        let ends = self
-            .stretches
-            .iter()
-            .skip(1)
-            .map(|next| next.begin)
-            .chain(std::iter::once(i64::MAX));
         self.stretches
             .iter()
-            .zip(ends)
-            .map(|(stretch, end)| {
-                let (low, high) = (from.max(stretch.begin), to.min(end));
+            .enumerate()
+            .map(|(index, stretch)| {
+                let (low, high) = (from.max(stretch.begin), to.min(self.end_of(index)));
                 if low < high {
                     ceil_div(high.saturating_sub(stretch.origin), stretch.length).saturating_sub(
                         ceil_div(low.saturating_sub(stretch.origin), stretch.length),
