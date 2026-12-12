@@ -122,15 +122,15 @@ impl Peaks {
         reason = "the peaks cache is little-endian on every platform"
     )]
     pub fn from_bytes(bytes: &[u8], source: u64) -> Option<Self> {
-        let (header, body) = bytes.split_at_checked(HEADER)?;
-        let (magic, header) = header.split_at(MAGIC.len());
-        let word =
-            |at: usize| -> Option<[u8; 8]> { header.get(at..at.checked_add(8)?)?.try_into().ok() };
-        if magic != MAGIC || u64::from_le_bytes(word(0)?) != source {
+        let (header, body) = bytes.split_first_chunk::<HEADER>()?;
+        let (magic, fields) = header.split_first_chunk::<8>()?;
+        let (fingerprint, fields) = fields.split_first_chunk::<8>()?;
+        let (rate, fields) = fields.split_first_chunk::<8>()?;
+        if magic != MAGIC || u64::from_le_bytes(*fingerprint) != source {
             return None;
         }
-        let rate = f64::from_le_bytes(word(8)?);
-        let frames = usize::try_from(u64::from_le_bytes(word(16)?)).ok()?;
+        let rate = f64::from_le_bytes(*rate);
+        let frames = usize::try_from(u64::from_le_bytes(*fields.first_chunk::<8>()?)).ok()?;
         if !(rate.is_finite() && rate > 0.0)
             || Some(body.len()) != frames.div_ceil(FINEST).checked_mul(8)
         {
@@ -222,6 +222,15 @@ mod tests {
         let saved = peaks.to_bytes(7);
         assert_eq!(Peaks::from_bytes(&saved, 7), Some(peaks));
         assert_eq!(Peaks::from_bytes(&saved, 8), None, "other audio");
+    }
+
+    #[test]
+    fn empty_audio_has_a_readable_peak_cache() {
+        let peaks = Peaks::of(&Track::silence(1000, 0));
+        let saved = peaks.to_bytes(7);
+        let decoded = Peaks::from_bytes(&saved, 7).unwrap();
+        assert_eq!(decoded, peaks);
+        assert_eq!(decoded.between(0.0, 1.0), Extent::default());
     }
 
     #[test]

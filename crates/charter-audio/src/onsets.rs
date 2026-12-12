@@ -273,14 +273,13 @@ pub fn onsets_to_bytes(onsets: &[Onset], source: u64) -> Vec<u8> {
     reason = "the onsets cache is little-endian on every platform"
 )]
 pub fn onsets_from_bytes(bytes: &[u8], source: u64) -> Option<Arc<[Onset]>> {
-    let (header, body) = bytes.split_at_checked(24)?;
-    let (magic, header) = header.split_at(8);
-    let word =
-        |at: usize| -> Option<[u8; 8]> { header.get(at..at.checked_add(8)?)?.try_into().ok() };
-    if magic != MAGIC || u64::from_le_bytes(word(0)?) != source {
+    let (header, body) = bytes.split_first_chunk::<24>()?;
+    let (magic, fields) = header.split_first_chunk::<8>()?;
+    let (fingerprint, fields) = fields.split_first_chunk::<8>()?;
+    if magic != MAGIC || u64::from_le_bytes(*fingerprint) != source {
         return None;
     }
-    let count = usize::try_from(u64::from_le_bytes(word(8)?)).ok()?;
+    let count = usize::try_from(u64::from_le_bytes(*fields.first_chunk::<8>()?)).ok()?;
     let (records, rest) = body.as_chunks::<12>();
     if records.len() != count || !rest.is_empty() {
         return None;
@@ -295,10 +294,7 @@ pub fn onsets_from_bytes(bytes: &[u8], source: u64) -> Option<Arc<[Onset]>> {
             sane.then_some(Onset { seconds, strength })
         })
         .collect::<Option<_>>()?;
-    let ordered = onsets.windows(2).all(|pair| match pair {
-        [a, b] => a.seconds <= b.seconds,
-        _ => true,
-    });
+    let ordered = onsets.is_sorted_by(|a, b| a.seconds <= b.seconds);
     ordered.then(|| onsets.into())
 }
 
@@ -424,6 +420,29 @@ mod tests {
         assert_eq!(onsets_from_bytes(&unordered, 9), None);
         unordered[0] = b'X';
         assert_eq!(onsets_from_bytes(&unordered, 9), None);
+    }
+
+    #[test]
+    fn empty_and_simultaneous_onsets_can_be_cached() {
+        for found in [
+            Vec::new(),
+            vec![
+                Onset {
+                    seconds: 0.5,
+                    strength: 0.5,
+                },
+                Onset {
+                    seconds: 0.5,
+                    strength: 1.0,
+                },
+            ],
+        ] {
+            let bytes = onsets_to_bytes(&found, 9);
+            assert_eq!(
+                onsets_from_bytes(&bytes, 9).as_deref(),
+                Some(found.as_slice())
+            );
+        }
     }
 
     #[test]
