@@ -7,7 +7,7 @@ design regardless of which options are chosen.
   copyleft boundaries
 - [Codec patents](patents.md) — non-reviewed patent posture for audio codecs versus current
   enabled decoder features
-- [Toolchain and packaging](toolchain-and-packaging.md) — Rust MSRV, `dylib` ABI limits,
-  FFI/runtime boundaries and cross-platform constraints
+- [Toolchain and packaging](toolchain-and-packaging.md) — Rust `dylib` ABI limits, native
+  build costs and cross-platform distribution constraints
 - [Audio timing physics](audio-timing-physics.md) — millisecond-scale timing floors, transport
   boundaries and non-invertible timing maps

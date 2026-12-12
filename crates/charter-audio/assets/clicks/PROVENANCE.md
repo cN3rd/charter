@@ -1,5 +1,9 @@
 # Provenance
 
+This record describes the original `metronome-clicks` pack. Paths below (`out/`, `tools/` and
+`make_all.py`) refer to that pack, not this folder. Charter includes the rendered audio,
+licence texts and provenance; the Python sources are not vendored here.
+
 This file explains where the sounds in this repository come from, so that
 anyone auditing the project (a distribution packager, a licence reviewer, a
 contributor) can see the whole chain.

@@ -9,9 +9,9 @@ status: draft
 
 # .chart
 
-Clone Hero / Guitar Hero text format, profiled from [Moonscraper](../editors/moonscraper.md).
-Charter does not currently implement a `.chart` plugin or converter (see
-[guitar format support](../topics/guitar-format-support.md)).
+Clone Hero / Guitar Hero text format, profiled from
+[Moonscraper's source](https://github.com/FireFox2000000/Moonscraper-Chart-Editor).
+This reference does not imply a Charter adapter; see [Ruleset plugins](../../rulesets.md).
 
 ## Structure
 
@@ -21,7 +21,7 @@ using `ts`, `b`, `e` and `a` events.
 - **Notes:** `N <fret> <length>`. Fret `5` encodes `Forced` and fret `6` encodes `Tap`, so note
   modifiers arrive as pseudo-notes at the same tick rather than as attributes on a note.
 - **Resolution:** configurable, conventionally **192 ticks/beat** (see
-  [row resolution](../topics/row-resolution.md)).
+  [Charter's time-base rationale](../../format.md#time-base)).
 - **Parser requirement:** note/modifier order within a tick must not affect the result.
   Moonscraper batches notes and applies modifiers in a second pass; that is one way to satisfy
   the ordering requirement, not a required parser architecture.

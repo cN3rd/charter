@@ -30,8 +30,8 @@ anywhere from 10% to 400%. The Playback menu and the toolbar change it too, and 
 is untouched. From 10% to 200% the audio keeps its pitch unless Keep pitch is off on the Sounds
 page; outside that range its pitch follows its speed.
 
-The metronome and note ticks keep their own speed and pitch, so a tick at 25% sounds as sharp as
-at 100%.
+The metronome and note ticks keep their own duration and pitch, so a tick at 25% sounds as sharp
+as at 100%. The gaps between clicks still follow the playback speed.
 
 ## Metronome and note ticks
 
@@ -43,13 +43,13 @@ at 100%.
 - **Tuned lanes**, Shift+F4 or the piano-keys button beside the note ticks, give each lane's
   tick a pitch of its own, lowest on the left, so a pattern can be heard as a tune.
 
-Each of the three has its own volume, behind the toolbar's speaker button; the Sounds settings
-page adds a fourth, for the clicks the metronome makes between beats.
+Music, note ticks and the metronome each have their own volume, behind the toolbar's speaker
+button; the Sounds settings page adds a fourth, for the clicks the metronome makes between beats.
 
 ![The volume popup: music volume, note tick volume and metronome volume, each at 100%](images/volumes.png)
 
-Ticks are mixed into the music before it plays, so they never drift from it. The cost is that
-with any tick on, a volume changed during playback only takes effect once you let the slider go.
+Music and clicks share one output stream rather than running on separate timers. With any
+clicks on, a volume changed during playback only takes effect once you let the slider go.
 
 Hidden and ghosted [layers](../layers.md) make no ticks.
 

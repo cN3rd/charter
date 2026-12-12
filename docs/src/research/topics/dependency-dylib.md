@@ -1,8 +1,8 @@
 ---
-type: Design Topic
-title: Dependency dylib
-description: Build-time shared-object facade for development link speed, current symphonia-wrap setup, and synthetic-stack link measurements.
-tags: [topic, stack, build, compile-times, open, acted-on]
+type: Evaluation
+title: Development-linking evaluation
+description: Development link-speed trade-offs, static-release constraints and the limits of synthetic-stack measurements.
+tags: [evaluation, build, compile-times]
 status: draft
 sources:
   - id: bevy-dylib
@@ -13,44 +13,12 @@ sources:
     title: rust-lang/rust#34909
 ---
 
-# Dependency dylib
+# Development-linking evaluation
 
-Should Charter compile heavy third-party dependencies into a single development-time Rust `dylib`
-facade (`bevy_dylib` pattern[^bevy-dylib]) to speed up incremental linking?
-
-This is a **build-time development optimisation**, not a runtime plugin system. The facade is a
-Rust `dylib` (not `cdylib`); call sites keep normal Rust imports, and the shared object is
-toolchain-locked and incompatible with Charter's self-contained release packaging. For runtime
-extensibility, see [plugins](plugins.md).
-
-## Current repository state
-
-Verified in root `Cargo.toml` and `third-party/symphonia-wrap/Cargo.toml` (see
-[Packaging](../../packaging.md)):
-
-- `third-party/symphonia-wrap` declares `crate-type = ["dylib", "rlib"]` and re-exports
-  `symphonia` for `charter-audio`.
-- `[profile.dev]` sets `debug = "line-tables-only"` for third-party dependencies to shrink link
-  work, plus `opt-level = 3` overrides on audio/DSP crates so debug playback and decoding stay
-  fast.
-- No `dylink` feature gate exists; release builds link the `rlib` statically rather than shipping
-  a shared decoder library or `libstd.so`.
-
-## Research recommendation vs current trade-offs
-
-Earlier research advised adopting a dylib facade only once real editor rebuilds felt slow, behind
-an off-by-default `dylink` feature, with **one shared wrapper for all heavy dependencies** and
-**static release/CI builds**. The static-release rule is already satisfied; the single-wrapper
-ceiling still governs Charter's tested stack:
-
-- **One wrapper on Charter's stack:** under Rust's diamond-dependency limitation
-  (`rust-lang/rust#34909`),[^rust-34909] a two-wrapper experiment over Charter's overlapping
-  transitive dependencies produced 22 compiler errors. While disjoint Rust dylibs are not
-  categorically impossible in general, expanding Charter's facade to GUI or other overlapping
-  dependencies would have to stay in one wrapper (making the `symphonia-wrap` name misleading).
-- **Optional `dylink` gate:** verifying final binary linkage directly matters more than assuming
-  `crate-type` dictates release linkage, though an explicit feature gate would make dev linkage
-  selectable.
+The experiment evaluated a development-time Rust `dylib` facade, following the
+`bevy_dylib` pattern.[^bevy-dylib] It concerns incremental linking, not runtime plugins or a
+portable release ABI. [Packaging](../../packaging.md#what-a-package-holds)
+owns the development/release boundary; manifests own the selected profiles.
 
 ## Synthetic-stack measurements
 
@@ -69,24 +37,24 @@ The recorded gain is in **incremental linking**: compiling Symphonia still costs
 either way. `cargo check` and `rust-analyzer` do not link the application; the experiment did
 not establish a cold-build improvement.
 
-## Open questions
+Later, [reducing development debug information](https://github.com/cN3rd/charter/commit/319d288c59224c99afe1635b271bbee0fe6e8554)
+was measured on the actual workspace: the dev binary went from 1.6 GB to 470 MB and a rebuild
+after touching `charter-app` from about 8 s to 2 s. That result supports the debug-information
+change; it does not isolate the facade's contribution or replace the synthetic comparison above.
 
-- Whether measured incremental link savings on the actual Charter workspace across Linux, macOS
-  and Windows justify keeping the `dylib` facade (especially now that `debug = "line-tables-only"`
-  already cuts debug link time)
-- Whether to rename `symphonia-wrap` if other dependencies ever join it
-- Whether to gate `dylib` behind an explicit dev feature
-- Keeping the `[profile.dev]` `opt-level = 3` block regardless, since it solves debug-mode audio
-  crackling and decode speed independently of linking
+## Overlapping-wrapper experiment
 
-## Evidence
+Splitting Charter's overlapping transitive dependencies across two Rust `dylib` wrappers
+produced 22 compiler errors, consistent with Rust's diamond-dependency limitation
+(`rust-lang/rust#34909`).[^rust-34909] That result constrains the tested dependency graph; it
+does not prove disjoint Rust dylibs impossible.
 
-Grade: **measured**, narrowly — one OS (Linux), one linker pair (`rust-lld` / GNU `bfd`), `glow`
-rather than `wgpu`, and a synthetic crate rather than Charter itself (~300 ms with `rust-lld`,
-characterised by the author as a second-order optimisation). Windows MSVC, macOS linkers,
-`cargo test` and Cranelift were not measured.
+## Limits
 
-Full caveat list: [toolchain and packaging](../constraints/toolchain-and-packaging.md).
+The facade's isolated benefit on the actual workspace with reduced debug information has
+not been measured. The synthetic comparison covers Linux, `rust-lld` and GNU `bfd`, with
+`glow` rather than `wgpu`; it does not establish Windows MSVC, macOS, `cargo test` or
+Cranelift results. Hardware and a reproducible synthetic fixture were not recorded here.
 
 [^bevy-dylib]: [bevy_dylib documentation](https://docs.rs/bevy_dylib/latest/bevy_dylib/)
 [^rust-34909]: [rust-lang/rust#34909](https://github.com/rust-lang/rust/issues/34909)

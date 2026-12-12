@@ -37,9 +37,10 @@ ways to fix that, easiest first.
 
 ### Let charter listen
 
-**Timing > Find timing with Beat This!…** reads the audio and works out a tempo map. The first
-run downloads an 81 MB model; the song itself is never sent anywhere. The status bar shows how
-it is going, and you can carry on editing while it thinks.
+**Timing > Find timing with Beat This!…** reads the audio and works out a tempo map. Charter
+asks before downloading its 81 MB model and offers to install the tracker if it is missing.
+The song itself is never sent anywhere. The status bar shows how it is going, and you can
+carry on editing while it thinks.
 
 ![The status bar reading "Finding the timing... (Shift+Esc to stop waiting)"](images/status-finding.png)
 
@@ -143,8 +144,9 @@ the cursor, which then moves on one snap, ready for the next:
 
 You can also chart by ear while the song plays. Lane keys pressed during playback land on the
 snap line nearest the moment you heard, corrected for your
-[input latency](listening.md#latency), and a key held past 200 ms grows into a hold. Then press
-G to tidy the result onto the nearest snap lines.
+[input latency](listening.md#latency). A key held across at least 200 ms of the original audio
+can grow into a hold. To requantise the result on a different grid, select the notes, choose
+another snap and press G.
 
 Every edit is checked against the game's rules as you make it. An edit the game could not play —
 a Tap Tap Revenge shake outside the lane of its direction, say — is refused, a message says why,

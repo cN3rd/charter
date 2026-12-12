@@ -26,7 +26,7 @@ outside.
 | Keys | Action |
 |---|---|
 | 1 to 9, 0 | Place or remove a tap; while playing, record on the nearest snap |
-| Hold 1 to 0, move | Draw a hold; while playing, hold past 200 ms to grow it |
+| Hold 1 to 0, move | Draw a hold; while playing, grow it after 200 ms of the original audio |
 | Shift+1 to 0 | Place or remove a mine |
 | Ctrl+Click | Place or remove a tap |
 | Ctrl+Shift+Click | Place or remove a mine |

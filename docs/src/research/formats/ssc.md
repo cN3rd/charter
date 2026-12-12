@@ -29,13 +29,14 @@ Among the surveyed formats, `.ssc` has the broadest timing-segment vocabulary. S
 requires handling non-bijective timing: warps skip beat spans instantaneously, while stops and
 delays pause time (see [audio timing physics](../constraints/audio-timing-physics.md)).
 
-## Current Charter support
+<a id="current-charter-support"></a>
 
-Charter's core format models per-chart timing, stops, delays, warps, time signatures and labels,
-and `charter-stepmania` models SM5 segments (`tickcount`, `combo`, `speed`, `scroll`) in its
-typed song view (`plugins/stepmania/src/lib.rs`). File import/export for `.ssc` and UI editing
-for gimmick segments remain unimplemented; see [gimmick coverage](../topics/gimmick-coverage.md)
-and [Ruleset plugins](../../rulesets.md).
+## Conversion limit
+
+Preserving segment data is distinct from editing it and from supporting `.ssc` file interchange.
+Preservation does not require the core to interpret every event; see
+[the format's timing vocabulary](../../format.md#kinds).
+See [Ruleset plugins](../../rulesets.md) for current adapter support.
 
 [^ssc-spec]: [ssc_msd5.txt](https://raw.githubusercontent.com/stepmania/stepmania/5_1-new/Docs/SimfileFormats/ssc_msd5.txt)
 [^ssc-changelog]: [SSC format changelog](https://raw.githubusercontent.com/stepmania/stepmania/5_1-new/Docs/Changelog_SSCformat.txt)

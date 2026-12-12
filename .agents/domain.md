@@ -13,10 +13,11 @@ glossary and the ADRs live inside the book rather than in a parallel tree.
 
 - **`docs/src/glossary.md`**: the project vocabulary.
 - **`docs/src/adr/`**: read ADRs that touch the area you're about to work in.
-- **`docs/src/research/topics/`**: the pre-existing decision write-ups. These predate the ADR
-  directory and cover much of the same ground (note model, undo model, primary format, timing).
-  Read the relevant topic before proposing a decision, and prefer extending a topic page over
+- **`docs/src/architecture.md` and the design/specification chapters it links**: read the relevant
+  chapter for existing rationale before proposing a decision; extend that owner rather than
   writing an ADR that restates it.
+- **`docs/src/research/index.md`**: consult external format references for adapter work and recorded
+  evaluations when reconsidering a measured trade-off. This is not a second decision registry.
 
 If any of these don't exist, **proceed silently**. Don't flag their absence; don't suggest creating
 them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and
@@ -33,7 +34,8 @@ docs/
     ├── adr/
     │   ├── 0001-<slug>.md
     │   └── 0002-<slug>.md
-    └── research/topics/      ← existing decision write-ups
+    ├── architecture.md      ← entry to design/specification chapters
+    └── research/            ← format references, constraints and evaluations
 ```
 
 Anything added under `docs/src/` must also get a line in `docs/src/SUMMARY.md`, or mdbook will not

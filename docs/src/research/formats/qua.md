@@ -9,8 +9,8 @@ status: draft
 
 # .qua
 
-Profiled from `Quaver.API/Maps/Qua.cs`. Charter does not currently implement a `.qua` plugin or
-converter.
+Profiled from `Quaver.API/Maps/Qua.cs`. For current adapter availability see
+[Ruleset plugins](../../rulesets.md).
 
 ## Structure
 

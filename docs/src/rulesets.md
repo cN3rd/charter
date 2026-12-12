@@ -1,381 +1,180 @@
 ---
 type: Design Note
 title: Ruleset plugins
-description: The RulesetPlugin contract, how charter checks edits through it, how plugins import and export songs and report losses, and what each built-in ruleset owns.
+description: Why game semantics stay behind one plugin boundary and what validation, preservation and conversion require of an adapter.
 tags: [plugins, rulesets, format, draft]
 status: draft
 ---
 
 # Ruleset plugins
 
-A ruleset plugin teaches charter one game. It is a crate under `plugins/` that turns a
-`ValidDocument` into the game's typed model and back, and implements `charter-plugin`'s
-`RulesetPlugin` trait so the editor can ask it questions. Plugins depend only on
-`charter-document` and `charter-plugin`, the same public surface a third-party plugin would use.
-
-**Every plugin is compiled in.** `charter-app` registers the built-in plugins as
-`&'static dyn RulesetPlugin` values; nothing loads a plugin at runtime. How a separately built
-plugin would load is [open](research/topics/plugins.md). The trait is not a stable ABI.
-
-## Shipped rulesets
-
-| Game | Namespace | Charts | Notes |
-|---|---|---|---|
-| StepMania | `sm` | Its styles, such as dance-single and pump-double | Taps, holds, rolls, mines, lifts, fakes, auto keysounds |
-| Tap Tap Revenge | `ttr` | 3, 4 or 5 lanes, in levels from Easy to Extreme | Taps, holds, shakes, slices, mega taps |
-| osu!mania | `osu_mania` | 1 to 10 keys, or an even count up to 20 | Taps, holds |
-
-What each reads and writes is under [Built-in rulesets](#built-in-rulesets).
+A ruleset plugin teaches Charter what one game means by a chart. The document, editor and UI
+must not grow special cases for a game's lanes, notes or timing: if the shared vocabulary
+cannot express a game operation safely, the plugin interface needs work. Built-in rulesets
+depend on the same public `charter-document` and `charter-plugin` surface available to an
+independent author. The [format specification](format.md) defines the document on that
+boundary; the [games guide](guide/games.md) covers the games people can use now.
 
 ## The contract
 
-`RulesetPlugin: Debug` has two required methods. Everything else has a default, so a plugin opts
-into each capability.
+Plugins in this repository are compiled into the application. Using a Rust trait does **not**
+promise a stable binary interface or runtime loading for separately built plugins. An
+independent plugin author can build against the public crates without the core knowing the
+game's rules, but must arrange integration with a compatible application build. The same validation and conversion
+obligations apply to built-in and third-party plugins.
 
-| Method | Answers | Default |
-|---|---|---|
-| `id` | The ruleset id its documents carry in `ruleset.id` | Required |
-| `check(DocumentView)` | Whether the game can represent this document | Required |
-| `name` | The game's name | The `id` |
-| `layout_kind` | What the game calls a layout, such as "Style" | "Lanes" |
-| `layouts` | Lane layouts a new song can have, the usual one first | None, so it cannot start songs |
-| `difficulties` | Standard levels and presets of chart names | None |
-| `text_settings` | Settings the editor shows as text fields | None |
-| `note_changes` | Changes it offers for selected notes | None |
-| `note_glyph(object, lanes)` | A short glyph to draw on a note head | None |
-| `new_song(&NewSong)` | A song with no notes | Error: "… cannot start songs" |
-| `demo_song` | A ready-to-edit example | None |
-| `timing_format` | A timing format it reads | None |
-| `import_timing(text, into)` | Timing for a song from text in that format | Error: "… imports no timing" |
-| `song_formats` | Song formats it imports and exports | None |
-| `import_song(format, bytes, companions)` | A song from another program's files | Error: "… imports no songs" |
-| `export_song(format, song, audio)` | Another program's files from a song | Error: "… exports no songs" |
-
-Errors cross the boundary as `Box<dyn Error + Send + Sync>`, and the editor shows their text.
+Plugin authors also remain responsible for third-party material they include. Supporting a
+game's format does not supply rights to bundle someone else's code or assets; the
+[contribution policy](contributing.md#review-and-licensing) and
+[licensing research](research/constraints/licensing.md) describe Charter's constraints.
 
 <a id="read-only-songs"></a>
 
 ## Checking songs and edits
 
-`check` reads a document as the game's song and keeps only whether that worked. The editor
-calls it at two points:
+A valid Charter document is not necessarily a song its named game can play. The ruleset must
+refuse a document it cannot represent, with a reason an author can act on. If its plugin is
+missing or refuses the document, Charter can show and play the song read-only rather than
+guessing how to edit it. Format validation and the matching plugin both check an attempted
+change before it commits; undo, redo and plugin-proposed edits cannot bypass that boundary
+([editing transactions](editing.md#transactions)). A refusal leaves the song unchanged.
 
-- **Opening.** A song opens for editing only when a registered plugin's `id` matches its
-  `ruleset.id` and `check` accepts it. Otherwise the song opens **read-only**, with
-  `ReadOnly::NoPlugin` ("charter has no … plugin") or `ReadOnly::Refused` ("the … plugin cannot
-  read this song: …"). A read-only song can be viewed and played, but every edit, undo and redo
-  is refused with `Refusal::ReadOnly` ("the song is read only").
-- **Every edit, undo and redo.** The editor applies the change to the document, runs format
-  validation and then the plugin's `check` on the result, and commits only if both pass. An edit
-  the game cannot represent is refused with the plugin's reason and the song stays as it was.
-  [Editing](editing.md#transactions) describes the transaction.
-
-Every plugin-supplied change, whether a text setting, a note change or imported timing, goes
-through the same check. Plugins return proposed values; the editor applies them to the live song.
+This makes the plugin a semantic authority, not a way to smuggle an edit past core rules.
+Mirroring lane positions, for example, is structural; reversing a direction encoded in a
+game-specific gesture is semantic. Today a structural mirror is checked afterward, but there
+is no general hook to transform that gesture correctly. Rather than silently inventing one in
+the editor, that limitation remains [open](format.md#transforms-that-need-the-plugin).
 
 ## Typed song models
 
-Each built-in plugin's `Song` type is the game's model over a document. The built-in plugins
-follow these rules, which a third-party plugin is free to follow too:
-
-- Reading fails on anything the game cannot represent, such as a stop in osu!mania, a keysound
-  in Tap Tap Revenge, or a key in the ruleset's own namespace that it does not define.
-- Data other plugins left behind is skipped, since their keys and `other` events are theirs to
-  read.
-- Writing produces a validated document holding the ruleset's own data. The typed model is a
-  view, so reading and writing back drops other plugins' data. The editor never writes a song
-  through the typed model: it edits the document and asks `check`, so other plugins' data
-  survives editing.
-- Every ruleset keeps the song's markers of the shared kinds, `section` and `bookmark`, and none
-  defines a kind of its own. StepMania's `#LABELS` are section markers.
-- A song is checked when built, by reading or by `Song::new`, against the ruleset and every
-  document rule, and cannot change after. Writing one therefore cannot fail.
-- Each built-in ruleset writes its crate version as `ruleset.version` and does not yet compare
-  the version when reading.
+A plugin may use a typed model to enforce the game's own constraints. It should reject unknown
+data *in its own namespace* that it cannot interpret, while leaving another plugin's namespace
+alone. A typed read followed by a typed write can drop foreign data. Charter therefore edits
+the shared document and asks the matching plugin to check the result, rather than rewriting the
+song through the typed model on every edit. This protects foreign extensions while keeping
+game-specific validation in the game crate
+([identifiers](format.md#identifiers), [extensibility](format.md#extensibility)).
 
 ## Plugin vocabulary
 
-Each plugin's vocabulary is an enum in Rust and text only in the document: StepMania's styles and
-difficulties, Tap Tap Revenge's lane counts, levels and note kinds, and osu!mania's key counts.
+The shared format owns structure; each ruleset owns the meaning of its layouts, note kinds,
+settings and timing events. A foreign namespaced value is not evidence that a song is invalid
+for this game, but an unfamiliar value in the game's own namespace must not be silently treated
+as a known one. That distinction lets another plugin's data survive ordinary editing without
+claiming Charter knows how to convert it. See [extension preservation](format.md#extensions).
 
-`charter_plugin::vocabulary!` declares a plugin's words in its namespace once, as a closed enum
-implementing `Vocabulary`. Parsing a [key](format.md#identifiers) gives `Spelled::Known(word)`,
-`Spelled::Unknown` for a word in the plugin's namespace that it does not define, which the plugin
-rejects, or `Spelled::Foreign` for another namespace's word, which it leaves alone. Where a plugin
-defines no words at all, such as among properties, `first_owned` finds the least key of its
-namespace, which its check then refuses as unknown. Parsing scans the word list linearly, as a
-plugin owns a handful of words.
+<a id="starting-songs"></a>
 
-## Starting songs
+<a id="difficulties"></a>
 
-- `name` is the game's name.
-- `layouts` lists the lane layouts a new song can have, each a name and a lane count, the usual
-  one first. A plugin without layouts cannot start songs.
-- `layout_kind` says what the game calls a layout.
-- `demo_song` optionally supplies a ready-to-edit example; StepMania owns the built-in demo, a
-  song with two difficulties over varied timing.
+For starting a song, the game supplies the choices the generic editor cannot infer: layouts,
+chart levels and any names it uses for them. A named difficulty need not be the same thing as
+the chart's visible name; Tap Tap Revenge variants reuse levels under different labels. This
+belongs in the plugin, rather than in a generic “lane count means difficulty” rule.
 
-`new_song` makes a song with no notes from a `NewSong`: metadata, a layout index and a list of
-`NewChart`s, each a name and an optional level index into `difficulties`. Every chart sits on that
-layout, at 120 BPM in 4/4 from an anchor at tick 0 on second 0.
+<a id="text-settings"></a>
 
-- StepMania's layouts are its styles, and a chart whose name spells a difficulty, such as `Hard`,
-  gets it; others are `edit`, all at meter 1.
-- osu!mania's are its key counts, 4K first, with HP and OD 5.
-- Tap Tap Revenge's are its 3, 4 and 5 lanes.
+Game settings exposed as text are still game data. The editor can present them without knowing
+their significance, but the plugin must check a changed value before it enters the song.
 
-## Difficulties
+<a id="note-changes"></a>
 
-A game whose charts come in standard levels says so with `difficulties`. It holds the levels,
-easiest first, alongside presets that each pick some of them and name their charts. A new song's
-chart then carries its level by index beside its name, so the name can be what the game calls it
-while the level stays known.
+Likewise, a game-aware note change belongs to its plugin. A Tap Tap Revenge gesture's
+direction and lane are linked, so a change between a tap, slice or shake cannot be a generic
+note-kind substitution. Such changes pass through the same all-or-nothing edit check as a
+core operation; the [editing chapter](editing.md#note-edits) covers the transaction.
 
-Tap Tap Revenge's levels are Easy, Medium, Hard and Extreme, kept as a chart's `difficulty`
-setting (`easy` to `extreme`). Its presets are the two shapes custom charts take, standard Extreme
-alone or every level, and the renamings of two of its games: Tap Tap Reloaded calls Medium, Hard
-and Extreme `Metallica`, `Downloads` and `Customs` and has no Easy, and Tap Tap Hardcore calls the
-four `Extreme`, `Intense`, `Severe` and `Customs`.
+<a id="note-glyphs"></a>
 
-## Text settings
-
-A plugin names the settings it reads as text with `text_settings`: each a key, a name, what it
-does, and whether it sits on the song or on each chart (`SettingScope`). The song panel shows a
-field for each, the song's under the song's facts and a chart's under the chart list. The editor
-writes the text as a JSON string under that key in `settings`, and clearing the field removes the
-key. Every change goes through the plugin's check like any edit.
-
-Tap Tap Revenge has one of each, `theme`: the song's names the theme every level plays in, such as
-`DeltaHeavyTheme`, and a chart's names the theme of that level alone. A new song, and each level it
-starts with, plays in `TTRDJ`, the game's own theme; a song read without a theme keeps none.
-
-## Note changes
-
-A plugin offers changes for the selected notes with `note_changes`, each a name, what it does and
-the function that makes it: `fn(&Object, LaneCount) -> Option<Object>`, which turns one note of a
-chart so many lanes wide into another, or leaves it alone by returning `None`. There is no id to
-match: the plugin hands over the behaviour itself, so a change the plugin does not offer cannot be
-asked for. The editor addresses a change by its place in the list (`ChangeIndex`).
-
-The editor lists them in the notefield's right-click menu and applies one to the whole selection
-as one undo step, checking the result as it checks any edit. Notes a change makes the same merge
-into one, and the changed notes stay selected. Tap Tap Revenge offers four:
-
-- Arrow, a shake: left on the first lane, right on the last, down between.
-- Slice: left on the left half of the lanes, right on the right.
-- Big tap: a mega tap across every lane.
-- Tap: back to a tap on the note's first lane.
-
-The editor's mirror is not a note change. It flips lane positions structurally and relies on the
-check; no hook yet lets a plugin invert a direction stored in a kind or `ext` during a mirror. See
-[Extensibility](format.md#transforms-that-need-the-plugin).
-
-## Note glyphs
-
-A plugin can supply a short `note_glyph` for a custom note without depending on the drawing
-framework. Tap Tap Revenge uses directional arrows for shakes, `L` and `R` for slices, and `M`
-for a mega tap. The shared notefield draws that glyph on the note head.
+A short plugin-supplied glyph can identify a custom note in shared lanes. That is a limited
+presentation hook, not permission for game-specific egui drawing in core; games requiring a
+different spatial view need an explicit plugin interface
+([view boundaries](ui.md#boundaries)).
 
 ## Timing import
 
-A plugin can read another program's timing. `timing_format` supplies a `TimingFormat`: the
-format's name, file extensions, and example text for the chooser and paste field. `import_timing`
-turns text in it into an `ImportedTiming` for a given song: a `Timing` at that song's resolution
-and a `left_out` list of what it could not carry.
-
-Any song can take timing from any plugin's format, so a plugin keeps its own timing events, such
-as osu!mania's scroll speeds, only for songs of its game. The import timing window reads the text
-as it changes, shows what it holds and what it leaves out, and on confirmation replaces the whole
-timing the open chart edits as one undo step: the chart's own timing when it has one, the song's
-shared timing otherwise. Anchors, the closing tempo and every timing event come from the import,
-so stops, delays, warps and plugin timing events it does not carry are gone. The window's own note
-names only the tempo, meters and offset. Notes keep their ticks, so they move
-with the new tempo. osu!mania reads osu!'s `[TimingPoints]`, pasted alone or in a whole `.osu`
-file.
+Timing from another game can help start a chart without converting its notes. Importing it
+replaces the timing the open chart uses, whether chart-local or shared, while notes keep their
+ticks; stops, warps or plugin events absent from the source can therefore disappear. The
+current timing-import window parses the chosen text, shows its summary and the importer's
+known omissions, then offers *Replace the timing*. That preview is specific to timing import,
+not a promise of pre-write consent for song exports. Game-specific timing events are retained
+only when importing into a game that understands them. The [timing guide](guide/timing.md)
+explains the workflow and
+[per-chart timing](format.md#per-chart-timing) defines the scope of replacement.
 
 ## Song import and export
 
-A plugin can read and write whole songs in other programs' formats. `song_formats` lists them,
-each a `SongFormat`: a name, its extensions, and `companions`, files it keeps beside the song's
-main file. `import_song` and `export_song` convert bytes to a song of the plugin's game and back.
+Foreign formats are conversions, not alternate native saves. A plugin reads untrusted bytes
+and may need companion files beside the chosen song. If several games use the same extension,
+the author must choose the interpretation; an extension alone does not establish a game's
+semantics. The resulting imported song is a new unsaved Charter song, while an export writes a
+game file without changing the open native song
+([file guide](guide/files.md), [session export](session.md#export)).
 
-**Import.** The bytes are untrusted. Charter offers every plugin's formats, matches the chosen
-file's extension case-insensitively, and reads each companion named by any format from the same
-folder, handing them to `import_song` by name. Formats may share an extension, as one file read the
-ways different games play it; when more than one matches, the editor asks which format the file is.
-The result is an `ImportedSong`: the document and its `left_out` list. The imported song opens as
-an unsaved new song, after the usual question about unsaved changes.
-
-**Export.** Only the open song's own plugin exports it. The chosen path's extension picks the
-format, with the same question when several match; when none matches, the first format is used and
-the path takes its first extension. `export_song` receives the validated document and how long the
-audio lasts, when it has loaded. It returns an `ExportedSong`:
-
-- `bytes`, the main file;
-- `file_name`, a name for the main file that replaces the chosen one, as a format that keeps a
-  song as a folder needs;
-- `beside`, generated files to write next to it;
-- `copies`, the song's own resources to copy in under names of the plugin's choosing, each a
-  `SongResource`;
-- `left_out`, what the export could not carry.
-
-| `SongResource` | What the host writes |
-|---|---|
-| `Audio` | The song's audio file, copied |
-| `M4aAudio` | The song's audio as M4A: AAC in MP4 copied; AAC or MP3 in another container remuxed without re-encoding; any other codec encoded as AAC at 320 kbps |
-| `Artwork` | The song's artwork file, copied |
-| `SquareArtwork { side }` | The artwork, PNG or JPEG, fitted inside a transparent `side`×`side` PNG, centred with padding rather than cropped |
-
-Names in `SongFormat::companions`, `ExportedSong::file_name`, `beside` and `copies`, and the keys
-handed to `import_song`, are `FileName`s. A `FileName` refuses empty names, `.` or `..`,
-separators, NUL and `:`, so the host joins only one component onto the chosen folder.
-
-The host writes the files and answers when they are written; one export runs at a time. See
-[Sessions](session.md#export).
+Resource names supplied by a format or plugin are untrusted too. Names for companions, generated
+files and copied audio or artwork must be validated as single filename components before the
+host joins them to a chosen folder; a plugin must not use a relative path to escape it
+([resource paths](format.md#resource-paths)). Conversion of audio or artwork may need the host's
+tools, and unavailable source resources must not be reported as successfully copied.
 
 ### Loss reports
 
-Every import and export returns `left_out`, a list of plain-language descriptions of what the
-conversion dropped or changed. Charter shows it in the message that announces the result:
-"Imported … as a … song, leaving out …" or "Exported … to …, leaving out …". An export adds its
-own entries for resources it could not copy because the song has no audio or artwork file chosen.
+Converters return known losses, which Charter currently reports **after** song import or
+export, without a pre-write consent step. The requirement for a **same-format round trip** is
+preservation by value with an empty loss report. This is a
+requirement, **not a guarantee that every current adapter achieves it**: tests pin down known
+losses, and an unreported loss is a bug. A post-conversion report is not proof that a foreign
+export is a backup of the native chart
+([format interoperability](research/formats/interoperability.md)).
 
-The requirement is that a same-format round trip preserves the format's data by value and produces
-an empty loss report. Same-format fidelity and complete loss reports are requirements, not
-guarantees of every current adapter: each adapter's tests pin down the losses it reports, and an
-unreported loss is a bug in that adapter. See
-[export loss reporting](research/topics/export-loss-reporting.md).
+<a id="shipped-rulesets"></a>
 
 ## Built-in rulesets
 
-| Ruleset | Namespace | Kinds | Timing | Chart settings |
-|---|---|---|---|---|
-| StepMania | `sm` | `tap`, `hold`, `roll`, `mine`, `lift`, `fake`, `sm.auto_keysound` | Anchors, tempo, every core event kind, `sm.tickcount`, `sm.combo`, `sm.speed`, `sm.scroll`, `sm.fake` | `style`, `difficulty`, `meter`, `description` |
-| Tap Tap Revenge | `ttr` | `tap`, `hold`, `ttr.shake`, `ttr.slice`, `ttr.mega_tap` | Anchors, tempo, `time_signature` | `difficulty` and `theme`, optional |
-| osu!mania | `osu_mania` | `tap`, `hold` | Anchors, tempo, `time_signature` over 4, `osu_mania.scroll_speed` | `hp`, `od` |
+These games need different interpretations of the same shared document. The
+[games guide](guide/games.md) records current availability; their adapters and tests are the
+source for exhaustive conversion behavior.
 
 ### StepMania
 
-A chart's style fixes its lane count, taken from StepMania's own steps-type table. Routine styles,
-where two players share the panels, get a full set per player, player 1 first. Timing covers
-everything StepMania 5 interprets, with its scroll and combo segments carried as `sm.*` events.
-`sm.tickcount` accepts 0 through 48 hold ticks per beat; a song with another count is refused when
-read.
-
-StepMania offers no difficulties, text settings, note changes, timing format or song formats yet.
-Charter neither imports nor exports `.sm` or `.ssc` files; the [format](format.md#numbers)
-records how such an adapter is to treat StepMania's negative and zero values.
+A StepMania style determines its lanes; a routine style assigns full panels to each player.
+Scroll and combo events are not generic tempo. Treating every chart as the same lane layout or
+flattening those events into core timing would lose game meaning. The plugin does not yet
+convert `.sm` or `.ssc` songs; [the format's number rules](format.md#numbers) record constraints
+a future converter must respect.
 
 ### Tap Tap Revenge
 
-A Tap Tap Revenge chart has 3, 4 or 5 lanes, and the charts of one song may differ, as the game's
-`columnCountPerLevel` lets each level have its own. A shake or slice sits in the lane of its
-direction: left is lane 0 and right the last lane, and a down shake takes the middle lane, or both
-middle lanes with four. Slices go left or right only. A mega tap covers every lane. Shakes, slices
-and mega taps are gestures that take no column, so each may share its lane with a tap or hold at
-one instant, as the format leaves a ruleset's own kinds to it; two of them on one lane at once are
-refused. Notes scroll at a constant speed, so a tempo change moves only the beat grid; stops,
-delays and warps have no meaning here.
+Tap Tap Revenge levels may have different lane counts. A directional shake or slice must be on
+the corresponding lane, yet can share it with a tap or hold. Ordinary core overlap and lane
+moves would either reject legal notes or admit illegal gestures. Stops and warps have no
+meaning for its constant-speed notes.
 
-The plugin reads and writes the game's [`.ttr2_track`](research/formats/ttr2_track.md) and the
-Editor on Fire MIDI files MidiToTTR converts, both through one model of the game's files: each
-level's notes switched on and off at moments of the audio. Moments, not beats, carry over. What a
-key means is the theme's choice, so each format is offered once for each game:
+The [track format](research/formats/ttr2_track.md) and Editor on Fire MIDI locate notes in
+audio time, not beats. A track key's meaning varies by game and theme, so its extension cannot
+select the interpretation. The importer uses one short-holds interpretation even where a
+theme plays holds differently. Depending on the format, conversion can lose levels, gestures,
+timing, metadata or layer organisation, or produce holds the game plays as taps. The
+[games guide](guide/games.md) and adapter tests cover availability and full reports.
 
-| Format | 61 and 63 | 65 |
-|---|---|---|
-| Tap Tap Revenge track | Left and right shakes | Down shake |
-| Tap Tap Revenge: Tour track | Left and right slices | Mega tap, the big note |
-| Tap Tap Revenge track, custom tap theme | Taps in the left and right columns | Tap in the middle column |
-| Editor on Fire MIDI | Left and right shakes | Down shake |
-| Tap Tap Reloaded MIDI | None | Mega tap, on the level's key 4 |
-
-The track formats take the extension `ttr2_track` and the companion `info.plist`; the MIDI formats
-take `mid` and `midi`. An imported track's audio is `audio.m4a` and a MIDI song's `guitar.ogg`, as
-the game and Editor on Fire keep them beside the chart.
-
-**Import.** A level becomes a chart of its difficulty with the columns `info.plist` gives it, three
-without one. Three lanes take keys 60, 62 and 64 as taps, or holds when held over 0.15 seconds,
-and 61, 63 and 65 as the table says; four or five take keys from 60 up, left to right. A note goes
-to the tick nearest its moment, the earlier on a tie. A track's import takes the title, artist,
-genre and themes from its `info.plist` too, as the game shows them. The import leaves out, saying
-so, notes landing on a lane and tick a note of the same kind already takes, levels other than the
-four or a second of one, keys a level has no place for, tempo changes after the last note or on
-the tick of a later one, and an `info.plist` column count other than 3, 4 or 5. A file is read
-with a cap of 2<sup>20</sup> notes across its levels, so a hostile file whose lists share entries
-cannot make reading take unbounded time. A file with none of the four levels is refused.
-
-The hold threshold is the themes' `tapAndHoldThresholdDuration` with the game's short-holds option
-on. With it off, most themes hold from 1 second, and the TTRDJ and Tour themes set none; charter
-uses 0.15 seconds throughout.
-
-**Track export.** A track export writes `taptrack.ttr2_track` directly in the selected file's
-parent folder, ignoring its selected filename, and an `info.plist` beside it with the title,
-artist, genre, levels, their columns and themes and how long the audio lasts. The audio goes in as
-`audio.m4a` (`M4aAudio`). PNG or JPEG artwork becomes `artwork.png` on an 80×80 transparent canvas
-and `artwork@2x.png` on a 160×160 canvas (`SquareArtwork`).
-
-Charter probes the source codec rather than trusting its extension. ffmpeg runs from the path
-chosen under Settings > Sounds or from the `PATH`. If conversion needs ffmpeg and neither runs, the
-export says so; Settings offers installation help, including verified downloads on Windows and
-macOS. The host does not create a named track folder and can replace files under the fixed export
-names, so the user must choose a file inside a separate, empty track folder. Imported back with
-that `info.plist`, the supported game data returns, subject to conversion losses. A theme
-dependency uses the fixed `Themes/` folder; export refuses a theme whose `{theme}.ttrTheme` file
-name has a separator.
-
-**What export leaves out.** Export fails with no chart that is Easy, Medium, Hard or Extreme.
-Otherwise it writes a kind the chosen game plays as another, such as a slice in a Tap Tap Revenge
-track, as that one, and says so. The main losses it reports are:
-
-- charts of no level, and a second chart of one level;
-- shakes, slices and mega taps in four or five lanes, whose levels have keys for their columns
-  alone;
-- section and bookmark markers;
-- the preview;
-- holds of 0.15 seconds or less, which the game plays as taps;
-- time signatures over other than a quarter note;
-- artwork that is neither PNG nor JPEG;
-- in a track, a meter other than 4, which a `.ttr2_track` does not hold, and how long the audio
-  lasts, when the audio has not loaded;
-- layer names, order, colours, visibility and locks, counted as "(N layers across M charts)".
-
-In MIDI it also leaves out the artist, genre, artwork and themes, and levels of four or five
-lanes, which this adapter's MIDI layout does not represent. The report names each kind of loss
-once, with "(N times)" when it happened more than once. The adapter's tests pin down the full
-list.
-
-Layers are merged: every note exports whatever its layer, view or lock. As
-[Layers](layers.md#in-the-file) explains, a game export is not a complete backup of the charter
-document.
-
-`plist` reads and writes the property list and `midly` the MIDI file; the plugin walks the
-archive's fixed shape itself, since the keyed-archive crates decode by unbounded recursion and none
-writes custom classes. A MIDI file has one tempo map, the first level's, and starts at the audio's
-start, so export leads in with a tempo that puts the song's first beat on a whole MIDI beat;
-imported back, the song's grid starts at the audio's start.
+**A track export is not a native backup.** It uses fixed names in the selected path's folder,
+does not make a track folder, and can replace existing files under those names. Choose a file
+inside a separate, empty track folder; keep the native Charter file. MIDI export is not a
+native backup either.
 
 ### osu!mania
 
-A chart's lane count is its key count: 1 to 10, or an even count up to 20, which osu!lazer splits
-across two stages. HP and OD are decimals from 0 to 10, and new charts get 5 for both. A chart may
-carry its own timing, as osu! stores timing per beatmap. Timing keeps meters over 4 and osu!'s
-scroll speeds, multipliers above 0, as `osu_mania.scroll_speed` events.
+An osu!mania beatmap can own its timing independently of other charts. Red lines start tempo
+sections; green lines describe scroll speed, which resets at a new red line unless set again.
+Reading both as shared tempo would change their meaning. Timing import keeps scroll speed
+only for an osu!mania song and reports its omission elsewhere, along with source details it
+cannot represent, such as volume, hit sounds and kiai time. Charter does not yet import or
+export `.osu` notes
+([osu! format research](research/formats/osu.md)).
 
-osu!mania reads timing from osu!'s `[TimingPoints]`: each red line becomes a constant-tempo
-section starting at its moment, placed on the nearest tick (halves away from zero), and the
-sections become anchors with time signatures where the meter changes or a section starts partway
-through a bar. Green lines become scroll speeds, set to `-100 / beatLength` and reset to 1 at each
-red line without one, only when the song is an osu!mania song; any other song's import leaves them
-out and says so. The import also leaves out, saying so, red lines that land on the tick of a later
-one, and volumes, hit sounds and kiai time, which are not timing. A file with no red line is
-refused, as is a malformed line, by number. osu!mania offers no song
-formats: charter does not read or write `.osu` notes.
+## Compatibility limits
 
-## Open questions
-
-- How a separately built plugin would load, and what stability the trait would promise then.
-- A plugin hook for transforms whose meaning depends on the game, such as mirroring a flick.
-- Whether rulesets should compare `ruleset.version` and migrate their own data.
-- Whether importers should keep rounded originals in `ext`, as the [format](format.md#off-grid-sources)
-  intends.
+Rulesets do not yet compare and migrate their own recorded versions. Importers do not yet
+retain off-grid originals in extensions, as the [format](format.md#off-grid-sources) envisions;
+that preservation policy is not a current fidelity guarantee.

@@ -9,8 +9,8 @@ status: draft
 
 # .mc
 
-Malody's JSON chart format, profiled from `Quaver.API` converter fixtures. Charter does not
-currently implement a `.mc` plugin or converter.
+Malody's JSON chart format, profiled from `Quaver.API` converter fixtures. For current adapter
+availability see [Ruleset plugins](../../rulesets.md).
 
 ## Structure
 

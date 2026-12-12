@@ -32,22 +32,20 @@ converter can eliminate them without altering or dropping data.
 
 ## Demonstrated lossiness in shipped tools
 
-- [ArrowVortex](../editors/arrowvortex.md)'s `.sm` loader ignores keysounds while its saver can
-  still emit `#KEYSOUNDS`, losing data silently on a same-format round trip.
-- [Tempora](../editors/tempora.md)'s `.osu` export removes no-op points, inserts downbeat points,
-  resets unsupported signatures and adjusts BPMs without reporting those changes to the user.
+- [ArrowVortex](https://github.com/uvcat7/ArrowVortex)'s `.sm` loader ignores keysounds while its
+  saver can still emit `#KEYSOUNDS`, losing data silently on a same-format round trip.
+- [Tempora](https://github.com/teamkongehund/Tempora)'s `.osu` export removes no-op points, inserts
+  downbeat points, resets unsupported signatures and adjusts BPMs without reporting those
+  changes to the user.
 
-Charter's current policy on lossy conversions is to surface omitted features explicitly through
-plugin import/export reports (`left_out`); see
-[round-trip fidelity](../topics/round-trip-fidelity.md),
-[export loss reporting](../topics/export-loss-reporting.md) and
-[Ruleset plugins](../../rulesets.md).
+These failures motivate explicit conversion-loss reporting rather than an assumed lossless round
+trip; see the [loss-report contract](../../rulesets.md#loss-reports).
 
 ## Time bases across formats
 
 | Format | Time base |
 |---|---|
-| Charter `.json` | signed integer ticks (`ticks_per_beat`, default **960**); anchors in 6-place decimal seconds (see [Chart format](../../format.md)) |
+| Charter `.json` | integer ticks with audio-time anchors (see [Chart format](../../format.md)) |
 | `.sm` / `.ssc` | rows, `ROWS_PER_BEAT = 48` |
 | `.chart` | ticks, conventionally `192`/beat |
 | `.osu` | milliseconds |
@@ -56,5 +54,5 @@ plugin import/export reports (`left_out`); see
 | `.tmpr` | seconds paired with float measure positions |
 | `.ttr2_track` | seconds (authoritative playback time) plus quarter-note times |
 
-The mismatch between 48 rows/beat and 192 ticks/beat directly motivates Charter's default
-resolution; see [row resolution](../topics/row-resolution.md).
+The mismatch between 48 rows/beat and 192 ticks/beat motivates a grid able to represent both
+without rounding; see [Charter's time-base rationale](../../format.md#time-base).

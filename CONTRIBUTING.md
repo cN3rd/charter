@@ -44,7 +44,7 @@ just run
 Use `just check` while editing. To run a focused test, for example:
 
 ```sh
-just test -p charter-core format_chapter
+just test -p charter-document format_chapter
 ```
 
 Game-specific code belongs in `plugins/`; improve the plugin surface rather than adding a

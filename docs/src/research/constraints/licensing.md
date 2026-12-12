@@ -23,10 +23,10 @@ sources:
 
 ## Charter's licence and bundled assets
 
-Charter's first-party crates are dual-licensed under `MIT OR Apache-2.0` (`LICENSE-MIT` and
-`LICENSE-APACHE` at the repository root, inherited via `license.workspace = true`; see
-[Contributing](../../contributing.md)). Project policy keeps copyleft dependencies whose terms
-would bind the distributed application beyond `MIT OR Apache-2.0` out of the shipped link path.
+Charter's first-party work is dual-licensed under `MIT OR Apache-2.0`; contributors must
+preserve the recipient's choice of either licence (see [Contributing](../../contributing.md)).
+Project policy keeps copyleft dependencies whose terms would bind the distributed application
+beyond that choice out of the shipped link path.
 
 Bundled assets (Inter font under SIL OFL 1.1, Phosphor icons under MIT, and independently
 synthesised metronome and hit sounds under CC0-1.0) keep their own terms and ship with their
@@ -48,18 +48,15 @@ combination and aggregate boundaries depend on coupling, distribution and jurisd
 | Component | Recorded licence | Practical effect as recorded |
 |---|---|---|
 | aubio | GPL-3.0 | Would force a distributed binary to GPL. The `aubio-rs` bindings are MIT, which does not change the underlying library's terms |
-| `bliss-audio` | GPL-3.0 | Excluded from a shipped path |
-| `essentia` | AGPL or commercial | Excluded from a shipped path |
-| `soundtouch` core | LGPL-2.1 | Dynamic linking described as the cleaner route |
 | `symphonia` | MPL-2.0 | Weak copyleft applied per file; described as compatible with linking into a proprietary or permissive application |
 | Tempora source | CC BY-NC-ND 4.0[^cc-by-nc-nd][^cc-by-nc-nd-legal] | Permits noncommercial verbatim sharing and private noncommercial adaptation (§2(a)(1)(B)), but prohibits **sharing** Adapted Material |
-| Etterna | MIT per repository metadata | Licensing of every transitive dependency was not established |
 
 Two practical consequences follow directly:
 
 - **ArrowVortex's detection quality cannot be matched by linking the same library on the same
   terms.** ArrowVortex depends on GPL-3.0 aubio; a permissively licensed binary cannot link it.
-  See [beat detection](../topics/beat-detection.md).
+  See [ArrowVortex's source](https://github.com/uvcat7/ArrowVortex) for that dependency and
+  [Automatic timing](../../autotiming.md) for Charter's independent pipeline.
 - **Tempora's behaviour can inform independently written code, but adapted source cannot be
   redistributed as Charter code.** Under CC BY-NC-ND 4.0 §2(a)(1)(B),[^cc-by-nc-nd-legal]
   licensees may produce and reproduce Adapted Material for NonCommercial purposes only, and may

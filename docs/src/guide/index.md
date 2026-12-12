@@ -10,8 +10,9 @@ Making a chart is two jobs, and they go in this order:
    grid of beats lines up with the music.
 2. **Place the notes.** Put each note on the grid, on the sound you want the player to hit.
 
-The order matters. Notes sit on beats, so a grid corrected after the fact drags every note with
-it. Time first.
+The order saves rechecking notes later. Correcting a wrong grid can change which beats notes
+land on, or when they sound, depending on the [timing setting](timing.md#offset-and-timing-points).
+Time first.
 
 ## Words this guide uses
 

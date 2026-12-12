@@ -25,7 +25,7 @@ possible. It currently supports mostly Tap Tap Revenge and its variants, with mo
 > [!WARNING]
 > These are prereleases. Things can break, and the song format may change without notice.
 > Keep backups of your work. Keep the Charter `.json` song as your editable original;
-> game exports merge layers without warning.
+> game exports merge layers and do not preserve all native data.
 
 Report bugs on [GitHub Issues](https://github.com/cN3rd/charter/issues), with the version and
 commit from **Help > About charter**.

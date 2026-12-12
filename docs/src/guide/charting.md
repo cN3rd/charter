@@ -45,8 +45,9 @@ The number keys 1 to 9 and 0 are the lanes from left to right; each lane header 
 ![A tap in lane 3 lengthened into a hold, drawn as a bar running down the lane](images/hold.png)
 
 Lane keys work during playback too. Each note lands on the snap line nearest what you heard,
-allowing for the input latency you [calibrated](listening.md#latency), and a key held past
-200 ms grows into a hold until it comes up.
+allowing for the input latency you [calibrated](listening.md#latency). A held key can grow into
+a hold after 200 ms of the original audio have passed, and keeps growing until it comes up.
+At 50% playback speed, that threshold takes 400 ms of real time.
 
 Every edit is checked against the chart format and the game's rules. An edit the game could not
 play — a Tap Tap Revenge shake outside the lane of its direction, say — is refused: a message
@@ -67,8 +68,9 @@ says why, and the note in the way flashes.
   too, so another charter window can paste them. Ctrl+D duplicates the selection just after
   itself.
 - Ctrl+Left and Ctrl+Right move the selection a lane, Ctrl+Up and Ctrl+Down by one snap, Ctrl+M
-  mirrors it across the lanes, and G snaps it to the nearest snap lines — the one to reach for
-  after charting by ear.
+  mirrors it across the lanes, and G snaps it to the nearest lines of the current snap. Notes
+  entered during playback are already snapped; choose another snap before using G to requantise
+  them.
 
 Paste from a menu reads the system clipboard in the background and keeps the destination
 chosen when it was requested. If clipboard text is unavailable, it uses the notes copied last

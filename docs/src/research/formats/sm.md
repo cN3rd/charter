@@ -17,12 +17,15 @@ MSD-style tag format carrying metadata, assets, `#OFFSET`, `#BPMS`, stops/freeze
 fields, keysounds, attacks and one or more chart blocks.
 
 Notes are stored as track/row data (`ROWS_PER_BEAT = 48`) using StepMania's note symbols: `0`
-empty, `1` tap, `2` hold head, `4` roll head, `M` mine, `L` lift, `A` attack, `K` auto-keysound,
-`F` fake.
+empty, `1` tap, `2` hold head, `3` hold or roll tail, `4` roll head, `M` mine, `L` lift,
+`A` attack, `K` auto-keysound, `F` fake.
 
 Timing is song-level rather than per-chart — the main limitation that motivated [`.ssc`](ssc.md).
 
-## Current Charter support
+<a id="current-charter-support"></a>
 
-Charter's `charter-stepmania` plugin models StepMania styles, note types, keysounds and timing,
-but `.sm` file import and export are not yet implemented (see [Ruleset plugins](../../rulesets.md)).
+## Conversion limit
+
+Song-level timing cannot carry independent timing for each chart; that is one reason `.ssc`
+exists. Representing StepMania concepts in an internal model alone does not establish `.sm`
+file compatibility. See [Ruleset plugins](../../rulesets.md) for current adapter support.

@@ -1,36 +1,15 @@
 ---
-type: Design Topic
-title: Performance targets
-description: Proposed frame, latency and jitter budgets alongside repeatable headless CPU measurements from `just performance`.
-tags: [topic, ux, performance, open]
+type: Evaluation
+title: Editing and rendering evaluation
+description: Recorded headless CPU timings and a historical spectrogram-rendering result, with their conditions and limits.
+tags: [evaluation, performance, rendering]
 status: draft
 ---
 
-# Performance targets
+# Editing and rendering evaluation
 
-What frame-time, input-latency and playhead-jitter budgets should Charter target, and what has
-actually been measured so far?
-
-## Proposed budgets (unvalidated)
-
-Earlier research stated these figures from an internal design document:
-
-| Metric | Proposed target |
-|---|---|
-| Frame rate | 60 fps |
-| Frame time p95 | `<= 16.6 ms` |
-| Frame time p99 | `<= 24 ms` |
-| Input to visible highlight, p95 | `<= 50 ms` |
-| Playhead jitter | `<= 1` frame (roughly `16 ms`) |
-| Test chart | 5 minutes, 10,000 notes |
-| Acceptance span | 32 bars of playback and editing |
-| Hardware | low-end GPU |
-
-**Evidence caveat:** grade **asserted**. Whether these targets match the subjective feel charters
-need — and whether they act as hard release gates or aspirations — has never been user-tested.
-In particular, `50 ms` input-to-highlight is notably loose for a tool where users judge audio
-alignment in milliseconds; whether visual feedback delay and audio sync precision feel coupled is
-untested.
+These results can inform a performance comparison. They are observations, not acceptance
+gates, and neither evaluation establishes end-to-end editing latency.
 
 ## Repeatable CPU measurements (`just performance`)
 
@@ -62,10 +41,17 @@ One full analysis pass completed during the concurrent run's timed frames. The l
 times are **not** evidence that background analysis speeds up drawing: sequential runs do not pin
 CPU frequency, core placement or cache state, and sample counts differ.
 
-## What remains unmeasured
+## Historical spectrogram rendering
+
+An earlier implementation pass recorded whole-editor frame time falling from roughly
+**`1.6`–`1.9 ms`** to **`~0.6 ms`** after replacing per-run rectangle strips with tiled GPU
+textures, on one release build. This inherited observation has no reproducible setup recorded
+here and is not a fresh measurement or a low-end GPU guarantee. It concerns the spectrogram,
+not the waveform drawing path.
+
+## Limits
 
 These CPU timings are observations, not acceptance gates. They cover egui layout, painting and
 tessellation only — **not** GPU rendering or presentation, texture uploads, audio decoding, device
 playback, neural timing inference, input-to-photon latency, playhead jitter, or low-end GPU
-behaviour. The GPU rendering spike in [waveform rendering](waveform-rendering.md) and
-[GUI framework](gui-framework.md) remains open.
+behaviour. The historical spectrogram result does not fill those gaps.

@@ -13,13 +13,11 @@ sources:
 # .ttr2_track
 
 The chart file of a Tap Tap Revenge track, reverse-engineered from official apps, DLC, custom
-tracks, 127 examined themes, and `MidiToTaptrack`.[^midi-to-taptrack] Charter's `charter-ttr`
-plugin implements full import and export for both `.ttr2_track` and the EOF/Tap Tap Reloaded MIDI
-conventions below (see [Ruleset plugins](../../rulesets.md)).
+tracks, 127 examined themes, and `MidiToTaptrack`.[^midi-to-taptrack] See
+[Ruleset plugins](../../rulesets.md) for Charter's current adapter support.
 
 A `.ttr2_track` sits in a `.track` folder beside `info.plist` (title, levels, theme and column
-counts), `audio.m4a` and artwork. When exporting a song that has PNG or JPEG artwork, Charter
-writes both `artwork.png` and `artwork@2x.png`.
+counts), `audio.m4a` and artwork.
 
 ## Shape
 
@@ -80,8 +78,8 @@ Observed exceptions across tracks:
   one track shifts its columns up an octave to keys 96, 98 and 100.
 - **Hold threshold:** a note held longer than `tapAndHoldThresholdDuration` becomes a hold —
   `0.15` s with the game's short-holds option enabled, `1` s otherwise (and the game's own
-  default for TTRDJ and Tour themes, which omit the setting). Charter uses `0.15` s and reports
-  exported holds at or below `0.15` s in `left_out`.
+  default for TTRDJ and Tour themes, which omit the setting). This difference constrains
+  conversion: the same note length may be a tap in one setup and a hold in another.
 - **Coincident notes:** a tap and a same-side shake frequently share a moment (4,183 occurrences
   across 45 tracks) because shakes occupy no column. Some charts also repeat the same key at one
   moment (336 occurrences across 64 tracks).

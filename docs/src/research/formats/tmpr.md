@@ -8,8 +8,7 @@ status: draft
 
 # .tmpr
 
-[Tempora](../editors/tempora.md)'s sync project file. Charter does not currently import or
-export `.tmpr`.
+[Tempora](https://github.com/teamkongehund/Tempora)'s sync project file.
 
 ## Structure
 
@@ -22,4 +21,5 @@ Time;MeasurePosition;TimeSignatureUpper;TimeSignatureLower
 The final timing-point line additionally stores `MeasuresPerSecond`.
 
 Its design interest for Charter is that it is a pure sync artifact carrying an anchor-based
-audio-to-music mapping with no note data at all; see [sync anchors](../topics/sync-anchors.md).
+audio-to-music mapping with no note data at all; see
+[Charter's anchor rationale](../../format.md#timing).

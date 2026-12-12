@@ -31,13 +31,15 @@ unsaved work. The guide explains the controls and their limits.
 | Task | Start with |
 |---|---|
 | Use the editor | The [user guide](guide/index.md), beginning with [Getting started](guide/getting-started.md). |
-| Change the application | [Architecture and ownership](architecture.md), then the reference for the affected behavior and the [contribution policy](contributing.md). |
+| Change the application | [Architecture and ownership](architecture.md) for intent and constraints, the source for mechanics, and the [contribution policy](contributing.md) for the workflow. |
 | Read or write a native song | The [chart format](format.md), including validation and the complete example. |
-| Implement a game or an interchange format | [Ruleset plugins](rulesets.md) and [export-loss research](research/topics/export-loss-reporting.md). |
+| Implement a game or an interchange format | [Ruleset plugins](rulesets.md), particularly [loss reports](rulesets.md#loss-reports), and the [external format references](research/formats/index.md). |
 | Build or distribute Charter | [Packaging](packaging.md) and the recipes listed by `just`. |
-| Understand a design choice | The owning reference chapter, then the linked [research and rationale](research/index.md). |
+| Understand a design choice | The owning design or specification chapter, then the relevant [references and evaluations](research/index.md). |
 
-The reference chapters describe current contracts and identify remaining limits. Research
-preserves prior art, provisional choices and recorded observations. An implemented choice is
-not necessarily a settled design decision; a research proposal is not a promise that the
-feature ships.
+The design chapters explain constraints, reasons and trade-offs that reading the code alone
+cannot recover. An implemented choice is not necessarily a settled design decision.
+Types, algorithms and execution flow belong in the source, rustdoc and tests, not in a second
+implementation description. The chart-format specification defines the file contract; the guide
+explains usage. The reference library retains conversion constraints and recorded evaluations;
+older surveys and superseded proposals remain in Git history.

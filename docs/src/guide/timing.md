@@ -9,8 +9,8 @@ status: draft
 # Timing
 
 Charter draws a grid of beats and measures, and notes sit on that grid. Timing is the work of
-making the grid agree with the music. Do it before charting: notes placed on a wrong grid have
-to move when you fix it.
+making the grid agree with the music. Do it before charting to avoid rechecking notes after a
+timing correction.
 
 ## Offset and timing points
 
@@ -131,11 +131,11 @@ the song and offer what they find.
 |---|---|---|
 | Finds | beats and downbeats, which charter fits a tempo map to | osu! timing points directly |
 | Runs on | the processor | a graphics card, or the processor if you agree |
-| Downloads | 81 MB, once | 416 MB, once |
+| Model download | 81 MB, once | 416 MB, once |
 
-The first run of each asks before downloading its model into charter's data folder, and checks
-the download against its published SHA-256 before keeping it. The song itself is never sent
-anywhere.
+Each asks before downloading a missing model into charter's data folder, and checks the download
+against the SHA-256 pinned in Charter before keeping it. A missing tracker executable has its
+own installation offer. The song itself is never sent anywhere.
 When the song's audio is already loaded, the search uses that same decoded audio, unaffected by
 playback speed. A search started before loading finishes decodes the file separately.
 
@@ -148,8 +148,9 @@ you opened another song, or changed this song's audio, is thrown away.
 
 ![A dialog reading "Use the timing found? Found 3 tempo points, ending at 135 BPM", with Use it and Keep the current timing](images/found-timing.png)
 
-**Use it** replaces the open chart's timing as one undo step; **Keep the current timing** leaves
-it alone. Check an accepted timing in the timing window before charting on it.
+**Use it** replaces the timing the open chart uses as one undo step, leaving notes on their
+beats. If that is shared song timing, every chart using it is affected. **Keep the current
+timing** leaves it alone. Check an accepted timing in the timing window before charting on it.
 
 The menu says why a finder is disabled: `Open a song first`, `The song is read-only`,
 `Choose audio before finding timing`, or `A timing search is already running`. Without a
@@ -171,7 +172,8 @@ Red lines become BPM changes, with a meter wherever osu! starts a measure. Green
 scroll speeds in an osu!mania song and are left out of any other. The window names what it is
 leaving out, such as volumes, hit sounds and kiai time.
 
-**Timing > Reset timing…** puts 120 BPM in 4/4 from 0 ms in place of the chart's timing, after
-asking. The notes keep their beats.
+**Timing > Reset timing…** puts 120 BPM in 4/4 from 0 ms in place of the timing the open chart
+uses, after asking. This affects every chart using that timing if it is shared. The notes keep
+their beats.
 
 ![The Reset the timing? dialog, explaining that every BPM change, meter, stop and game timing event goes](images/reset-timing.png)
