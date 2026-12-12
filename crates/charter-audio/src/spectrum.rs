@@ -46,15 +46,13 @@ impl Spectrum {
         let rate = f64::from(track.rate().get());
         let mono = track.to_mono();
         let samples = mono.samples();
-        let window: Vec<f32> = (0..WINDOW)
-            .map(|n| {
-                let phase = std::f32::consts::TAU * cast::usize_f32(n) / cast::usize_f32(WINDOW);
-                0.5 - 0.5 * phase.cos()
-            })
-            .collect();
+        let window: [f32; WINDOW] = std::array::from_fn(|n| {
+            let phase = std::f32::consts::TAU * cast::usize_f32(n) / cast::usize_f32(WINDOW);
+            0.5 - 0.5 * phase.cos()
+        });
         let bands = bands(rate);
         let fft = FftPlanner::<f32>::new().plan_fft_forward(WINDOW);
-        let mut buffer = vec![Complex::new(0.0, 0.0); WINDOW];
+        let mut buffer = [Complex::new(0.0, 0.0); WINDOW];
         let mut scratch = vec![Complex::new(0.0, 0.0); fft.get_inplace_scratch_len()];
         let seconds = cast::usize_f64(samples.len()) / rate;
         let frames = cast::f64_usize((seconds * PER_SECOND).ceil());
@@ -131,21 +129,19 @@ impl Spectrum {
     clippy::expect_used,
     reason = "the fixed band count and its indexes fit their exponent types"
 )]
-fn bands(rate: f64) -> Vec<(usize, usize)> {
+fn bands(rate: f64) -> [(usize, usize); Spectrum::BANDS] {
     let per_bin = rate / cast::usize_f64(WINDOW);
     let nyquist = WINDOW.div_euclid(2);
     let ratio = (HIGHEST / LOWEST)
         .powf(1.0 / f64::from(u16::try_from(Spectrum::BANDS).expect("band count fits u16")));
-    (0..Spectrum::BANDS)
-        .map(|band| {
-            let low = LOWEST * ratio.powi(i32::try_from(band).expect("band index fits i32"));
-            let high = low * ratio;
-            let from = cast::f64_usize((low / per_bin).floor()).min(nyquist);
-            let to = cast::f64_usize((high / per_bin).ceil())
-                .clamp(from.saturating_add(1), nyquist.saturating_add(1));
-            (from, to)
-        })
-        .collect()
+    std::array::from_fn(|band| {
+        let low = LOWEST * ratio.powi(i32::try_from(band).expect("band index fits i32"));
+        let high = low * ratio;
+        let from = cast::f64_usize((low / per_bin).floor()).min(nyquist);
+        let to = cast::f64_usize((high / per_bin).ceil())
+            .clamp(from.saturating_add(1), nyquist.saturating_add(1));
+        (from, to)
+    })
 }
 
 #[cfg(test)]

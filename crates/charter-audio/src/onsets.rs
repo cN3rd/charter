@@ -129,15 +129,12 @@ pub fn onsets(track: &Track) -> Vec<Onset> {
 /// since the frame before, on compressed magnitudes.
 fn flux(mono: &[f32]) -> Vec<f32> {
     let fft = FftPlanner::<f32>::new().plan_fft_forward(FRAME);
-    let window: Vec<f32> = (0..FRAME)
-        .map(|n| {
-            let phase = std::f32::consts::TAU * cast::usize_f32(n) / cast::usize_f32(FRAME);
-            0.5 - 0.5 * phase.cos()
-        })
-        .collect();
-    let bins = FRAME.div_euclid(2).saturating_add(1);
-    let mut previous = vec![0.0_f32; bins];
-    let mut buffer = vec![Complex::new(0.0, 0.0); FRAME];
+    let window: [f32; FRAME] = std::array::from_fn(|n| {
+        let phase = std::f32::consts::TAU * cast::usize_f32(n) / cast::usize_f32(FRAME);
+        0.5 - 0.5 * phase.cos()
+    });
+    let mut previous = [0.0_f32; FRAME.div_euclid(2).saturating_add(1)];
+    let mut buffer = [Complex::new(0.0, 0.0); FRAME];
     let mut scratch = vec![Complex::new(0.0, 0.0); fft.get_inplace_scratch_len()];
     // Each frame is centred on its hop, with silence before the track, so a hit on the first
     // sample sits in the middle of a frame rather than at the edge of its window. None reaches
@@ -166,7 +163,7 @@ fn flux(mono: &[f32]) -> Vec<f32> {
         }
         fft.process_with_scratch(&mut buffer, &mut scratch);
         let mut sum = 0.0;
-        for (bin, old) in buffer.iter().take(bins).zip(previous.iter_mut()) {
+        for (bin, old) in buffer.iter().zip(previous.iter_mut()) {
             let magnitude = (COMPRESSION * bin.norm()).ln_1p();
             sum += (magnitude - *old).max(0.0);
             *old = magnitude;
