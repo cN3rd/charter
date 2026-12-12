@@ -66,7 +66,7 @@ pub fn onsets(track: &Track) -> Vec<Onset> {
     };
     let (apart, before, after) = (frames_per(APART), frames_per(BEFORE), frames_per(AFTER));
     let loudest = flux.iter().copied().fold(0.0, f32::max);
-    if loudest <= f32::EPSILON {
+    if loudest < FLOOR {
         return Vec::new();
     }
     let mut peaks: Vec<(f64, f32)> = Vec::new();
@@ -388,6 +388,12 @@ mod tests {
         assert!(found[1].strength < found[0].strength);
         assert!((found[0].strength - 1.0).abs() < f32::EPSILON);
         assert!(onsets(&Track::silence(RATE, 44_100)).is_empty());
+    }
+
+    #[test]
+    fn hits_below_the_detection_floor_are_not_onsets() {
+        let track = clicks(&[(0.5, 1e-6), (1.0, 1e-6)], 1.5);
+        assert!(onsets(&track).is_empty());
     }
 
     #[test]
