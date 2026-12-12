@@ -164,16 +164,18 @@ impl Peaks {
             return Extent::default();
         }
         let end = end.max(start.saturating_add(1));
-        // The coarsest level that still gives the stretch a few blocks.
+        // Four blocks fit when 2^level <= span / FINEST / 4.
         let span = end.saturating_sub(start);
-        let level = (0..self.levels.len())
-            .rev()
-            .find(|&level| {
-                FINEST
-                    .checked_shl(u32::try_from(level).unwrap_or(u32::MAX))
-                    .is_some_and(|block| block != 0 && span.div_euclid(block) >= 4)
-            })
+        let level = span
+            .div_euclid(FINEST)
+            .div_euclid(4)
+            .checked_ilog2()
             .unwrap_or(0);
+        #[expect(
+            clippy::as_conversions,
+            reason = "a usize logarithm is at most usize::BITS and fits usize"
+        )]
+        let level = (level as usize).min(self.levels.len().saturating_sub(1));
         let block = FINEST
             .checked_shl(u32::try_from(level).unwrap_or(u32::MAX))
             .unwrap_or(FINEST);
@@ -304,6 +306,23 @@ mod tests {
         let peaks = Peaks::of(&burst(0.5));
         let brief = peaks.between(1.5, 1.5001);
         assert!(near(brief.high, 0.5), "{brief:?}");
+    }
+
+    #[test]
+    fn wide_queries_keep_the_existing_edge_block_coverage() {
+        let mut frames = vec![[0.0; 2]; 2048];
+        frames[0] = [0.75; 2];
+        frames[600] = [-0.25; 2];
+        frames[1200] = [-0.5; 2];
+        let peaks = Peaks::of(&Track::from_frames(1, frames));
+        for (from, to, low, high) in [
+            (64.0, 575.0, 0.0, 0.0),
+            (64.0, 576.0, -0.25, 0.75),
+            (128.0, 1151.0, -0.25, 0.0),
+            (128.0, 1152.0, -0.5, 0.75),
+        ] {
+            assert_eq!(peaks.between(from, to), Extent { low, high });
+        }
     }
 
     proptest! {
