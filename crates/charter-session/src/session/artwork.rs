@@ -111,7 +111,7 @@ impl Session {
             .metadata
             .artwork
             .as_ref()
-            .map(ToString::to_string);
+            .map(charter_document::ResourcePath::as_str);
         let file = open.editing.artwork_file();
         let mark = open.editing.song.history_mark();
         let old_mark = open
@@ -121,11 +121,7 @@ impl Session {
             .as_ref()
             .filter(|picture| picture.unsaved().is_some())
             .map(Artwork::mark);
-        if !open
-            .editing
-            .artwork
-            .follow(named.as_deref(), file.clone(), mark)
-        {
+        if !open.editing.artwork.follow(named, file.clone(), mark) {
             return;
         }
         if let Some(previous_mark) = old_mark
@@ -170,10 +166,11 @@ impl Session {
             && let Some(artwork) = open.editing.artwork.current.as_mut()
             && artwork.unsaved().is_none()
         {
-            artwork.read(picture.as_ref().map(|(bytes, _)| bytes.clone()));
-            self.show_artwork(picture.map_or(
+            let (bytes, preview) = picture.unzip();
+            artwork.read(bytes);
+            self.show_artwork(preview.map_or(
                 Display::Missing("Not a picture beside the song"),
-                |(_, preview)| Display::Picture(preview),
+                Display::Picture,
             ));
         }
     }
@@ -305,8 +302,46 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Answer;
     use crate::test_support::{four_taps, opened, picture};
+    use crate::{Action, Answer};
+
+    #[test]
+    fn artwork_reads_keep_the_preview_and_save_bytes_in_sync_without_rereading() {
+        let mut session = opened(Path::new("/songs/four.json"), four_taps());
+        let metadata = charter_document::Metadata {
+            artwork: Some(charter_document::ResourcePath::new("cover.png").unwrap()),
+            ..session.song().unwrap().document().metadata.clone()
+        };
+        session.update(Action::SetMetadata(Box::new(metadata)));
+        assert!(matches!(
+            session.take_requests().as_slice(),
+            [Request::ReadArtwork { file }] if file == Path::new("/songs/cover.png")
+        ));
+        for (decoded, expected_bytes) in [
+            (Some(picture(b"original")), Some(b"original".to_vec())),
+            (None, None),
+        ] {
+            session.answer(Answer::ArtworkRead {
+                file: "/songs/cover.png".into(),
+                picture: decoded,
+            });
+            session.answer(Answer::ArtworkRead {
+                file: "/songs/unrelated.png".into(),
+                picture: None,
+            });
+            assert_eq!(
+                session.artwork_preview().is_some(),
+                expected_bytes.is_some()
+            );
+            assert_eq!(
+                session
+                    .artwork_write_for(Path::new("/elsewhere/four.json"))
+                    .map(|(_, bytes)| bytes),
+                expected_bytes
+            );
+            assert!(session.take_requests().is_empty());
+        }
+    }
 
     #[test]
     fn an_audio_file_chosen_as_artwork_gives_its_cover_saved_beside_the_song() {
