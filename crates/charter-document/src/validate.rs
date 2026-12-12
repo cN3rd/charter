@@ -14,13 +14,6 @@ use crate::unit::{LaneSpan, Tick, TicksPerBeat};
 
 /// First cross-field violation in `doc`, or success when every format rule holds.
 pub(crate) fn validate(doc: &Document) -> Result<(), Violation> {
-    structure(doc)?;
-    let used = used_namespaces(doc);
-    check_namespaces(doc, &used).map_err(at(Location::Plugins))
-}
-
-/// Cross-field rules independent of key representation.
-fn structure(doc: &Document) -> Result<(), Violation> {
     let tpb = doc.ticks_per_beat;
     check_timing(&doc.timing, tpb).map_err(at(Location::Timing(Stream::Song)))?;
     check_markers(&doc.markers)?;
@@ -43,13 +36,10 @@ fn structure(doc: &Document) -> Result<(), Violation> {
         }
         check_objects(doc, c, chart)?;
         if let Some(timing) = &chart.timing {
-            check_timing(timing, tpb).map_err(|rule| Violation {
-                at: Location::Timing(Stream::Chart(c)),
-                rule,
-            })?;
+            check_timing(timing, tpb).map_err(at(Location::Timing(Stream::Chart(c))))?;
         }
     }
-    Ok(())
+    check_namespaces(doc, &used_namespaces(doc)).map_err(at(Location::Plugins))
 }
 
 /// Markers are sorted by tick, and at most one of each kind sits on a tick.
@@ -829,6 +819,20 @@ mod tests {
             broken_rule(&value),
             Rule::UnusedPlugin(Namespace::new("swing").unwrap())
         );
+    }
+
+    #[test]
+    fn chart_timing_breaks_report_the_chart_and_outrank_namespace_breaks() {
+        let mut value = chart_of(json!([]));
+        value["charts"][0]["timing"] = json!({ "anchors": [], "tempo": 120.0, "events": [] });
+        value["plugins"] = json!({ "swing": { "version": "0.2.0" } });
+        let error = check(&value).unwrap_err();
+        assert_eq!(
+            (error.at.to_string(), error.rule),
+            ("charts[0].timing".to_owned(), Rule::NoAnchor)
+        );
+        value["charts"][0].as_object_mut().unwrap().remove("timing");
+        assert_eq!(check(&value).unwrap_err().at.to_string(), "plugins");
     }
 
     #[test]
