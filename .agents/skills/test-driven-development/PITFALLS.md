@@ -1,7 +1,7 @@
-# Pitfalls
+# Historical pitfalls
 
-Append-only. Each entry: trigger, wrong behavior, right behavior. Charter's local rules for this
-vendored skill and the mistakes it has caused here.
+Append-only lesson log, not current instructions. Active rules live in [SKILL.md](SKILL.md)
+and [writing-good-tests.md](writing-good-tests.md); entries describe their historical context.
 
 - Trigger: the red step in Rust, for a function that doesn't exist yet. Wrong: counting the
   compile error as the failing test; the skill wants a failure, not an error. Right: add the
@@ -11,3 +11,6 @@ vendored skill and the mistakes it has caused here.
   Wrong: asserting its exact last bit, which pins an accident of the arithmetic that a correct
   change can break. Right: assert what the code promises: the value after the rounding the format
   applies, or a stated tolerance.
+- Trigger: a behavior-preserving refactor. Wrong: manufacturing a failing test or treating a
+  passing characterization as invalid. Right: establish a passing baseline before refactoring;
+  reserve verified red tests for new or changed behavior.

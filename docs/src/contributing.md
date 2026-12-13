@@ -68,9 +68,11 @@ checks do not replace the full `just ci` commit gate.
 When asked to prepare or create commits:
 
 1. Read this policy, `AGENTS.md` and the
-   [atomic commit instructions](https://github.com/cN3rd/charter/blob/main/.agents/skills/commit/SKILL.md),
-   including the skill's local pitfalls. Record the baseline commit and inspect both the
-   working tree and index, including untracked files. Preserve work outside the request.
+   [atomic commit instructions](https://github.com/cN3rd/charter/blob/main/.agents/skills/commit/SKILL.md).
+   Agents read those files from the local checkout (`.agents/skills/commit/SKILL.md`), not
+   remote `blob/main` content. Historical PITFALLS logs do not override the active procedure.
+   Record the baseline commit and inspect both the working tree and index, including untracked
+   files. Preserve work outside the request.
 2. Plan single-concern commits in dependency order. Stage named paths or hunks, not the whole
    working tree; each staged tree must be independently usable.
 3. Isolate that staged state and run `just ci`. Preserve the other work until the commit is
@@ -88,8 +90,8 @@ When asked to prepare or create commits:
 
 ## Finding and fixing bugs with AI
 
-1. Read [AGENTS.md](https://github.com/cN3rd/charter/blob/main/AGENTS.md) in full, the applicable
-   scoped instructions and every document named in the request. Keyword matches do not
+1. Read the checked-out [AGENTS.md](https://github.com/cN3rd/charter/blob/main/AGENTS.md) in full,
+   the applicable scoped instructions and every document named in the request. Keyword matches do not
    replace reading the relevant process.
 2. Record the baseline commit and trace the behavior through the affected callers.
 3. Attempt a reproducer or failing regression test for a non-trivial suspected bug before
@@ -104,6 +106,7 @@ When asked to prepare or create commits:
 7. Report successful checks and gaps, including missing reproduction, build or test results.
    Potential security implications need human review; an automated finding is not a
    confirmed vulnerability.
-8. Leave external reporting and submission to the human. Identify the reporting route without
-   autonomously opening issues or pull requests, contacting maintainers or publishing reports.
-   A human must review the disclosure route before suspected vulnerabilities become public.
+8. Prepare external reports for the human unless they explicitly request a tracker change or
+   directly invoke a publishing/triage workflow. Automatic skill matching and analysis alone
+   do not authorize writes. A human must review the disclosure route before suspected
+   vulnerabilities become public.

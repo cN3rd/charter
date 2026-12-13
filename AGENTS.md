@@ -24,17 +24,25 @@ Ask before any action that can't be undone and isn't covered above.
 
 Before changing files or investigating bugs, read the
 [contribution policy](docs/src/contributing.md) in full. For commit requests, follow its
-[agent commit workflow](docs/src/contributing.md#agent-commit-workflow).
+[agent commit workflow](docs/src/contributing.md#agent-commit-workflow) and read the checked-out
+`.agents/skills/commit/SKILL.md` directly; `/commit` is also available for user invocation.
+
+Read the matching `.github/instructions/*.instructions.md` before editing the files covered by
+their `applyTo` patterns, including in harnesses that do not load scoped instructions automatically.
 
 ## Commands
 
-`just` lists every recipe; run `git submodule update --init` once after cloning. **`just ci`** is
-the pre-commit gate: fmt-check, clippy with `-D warnings`, the tests, and the book and its checks.
+`just` lists the recipes. **`just ci`** is the pre-commit gate, run against each isolated staged
+tree: formatting, dependency layers, strict Clippy, tests, book build and metadata checks.
 
 - `just check` is the fast loop; `just test -p charter-document format_chapter` runs a subset.
 - `just run [song]` starts the editor; `just dist` writes reproducible packages into `dist/`.
 - `just kani` runs the Kani proofs, minus `charter-app` (whose `backtrace` dependency Kani can't
   build). It needs `cargo install --locked kani-verifier && cargo kani setup` once.
+
+For an uncommitted deliverable, run the complete relevant tests and applicable formatting/lint
+checks. Broaden for failures or unresolved risk; repeat passed checks when new changes warrant it.
+Report the commands actually run and any gaps.
 
 ## Correctness
 
@@ -52,6 +60,9 @@ crates opt in with `[lints] workspace = true`.
 Every file with logic tests itself in a trailing `#[cfg(test)] mod tests`. **No `tests/`
 directories**: unit tests reach private items, so a rule is tested where it lives.
 
+Before production changes, use `/test-driven-development`: a pure refactor starts from passing
+baseline/characterization tests; new or changed behavior requires a verified red test.
+
 Tests are sans-io: inputs built in memory, never files, network or clock. Format tests
 `include_str!` the book's format chapter example. Property tests use proptest with the crate's
 `proptest_config()` (fixed seed, no regression files).
@@ -63,8 +74,8 @@ floats, and one proof mixing division, multiplication and rounding never finishe
 
 - **Newtype anything with a unit**: ticks, beats, measures, seconds, samples, pixels, scroll
   offsets. Swapping two silently is the classic charting-tool bug. See
-  `crates/charter-document/src/unit.rs`, where each rejected mix-up is a `compile_fail` doctest beside
-  a passing twin one line apart (stable rustdoc doesn't check *which* error fires).
+  `crates/charter-document/src/unit.rs`, where each rejected mix-up is a `compile_fail` doctest
+  beside a passing twin one line apart (stable rustdoc doesn't check *which* error fires).
 - **Chart files are untrusted.** Format crates parse bytes into already-valid domain types; no
   downstream code handles a possibly-malformed `Chart`, and no parser panics on hostile input.
 - Make illegal states unrepresentable (enums over bool pairs, `NonZero*`) before adding runtime
@@ -73,6 +84,8 @@ floats, and one proof mixing division, multiplication and rounding never finishe
   Use payload-bearing enums for exclusive phases and explicit activity owners for concurrent
   work. The parent coordinates those owners through their interfaces, including prompt priority
   and keyboard ownership; lifecycle tests cover cancellation, late answers and coexistence.
+  Check reply identity and phase before taking owned payloads; unrelated or late answers must
+  not consume active work.
 - Keep presence-only state in `Option<T>`. Add state-machine tooling only when it removes
   demonstrated orchestration; uniform wrappers, nullable payload initialization and parallel
   phase/payload fields are not simplifications.
@@ -83,43 +96,42 @@ floats, and one proof mixing division, multiplication and rounding never finishe
 
 ## Layout
 
-| Path | Role |
-|---|---|
-| `crates/charter-primitives` | generic exact decimals, decimal errors and validated-string representation; domain predicates and errors belong in the consuming crate |
-| `crates/charter-document` | the chart format: data model, JSON I/O, validation, tick↔time, identifiers, grid and sections |
-| `crates/charter-plugin` | `RulesetPlugin` and the import/export and editing vocabulary plugins implement |
-| `crates/charter-editor` | editing a song without drawing it: cursor, snaps, plugin-checked note edits and playback placement, selection, undo, playback modes, speed and file identity decisions, automatic timing search state, unsaved-change file flow, recent-file decisions, import/export format choices and plans, song-file and artwork-byte/history bookkeeping and autosave format. `song/` is one file per concern |
-| `crates/charter-audio` | DSP and audio results: decode via `symphonia-wrap`, waveform peaks, onsets, spectrum, resampling, tags, metronome clicks, per-file analysis and loading status. No device |
-| `crates/charter-session` | the model: a headless `Session` holding the open song, file flows, playback, analysis, timing search, artwork, clipboard, settings and pending host requests. `update(Action)` and `answer(Answer)` apply commands and return a typed `Outcome` for the view; request draining flushes staged work and recovery planning advances deadlines without exposing mutable song access. No egui |
-| `crates/charter-autotiming` | DSP: tempo map from beats and onsets, as constant-tempo sections; back end of automatic timing, fed by any tracker |
-| `crates/charter-style` | shared look: colour tokens, Inter and Phosphor fonts, widgets |
-| `crates/charter-timing` | the timing window in egui: audio a measure per row, anchors pinning beats to audio; returns session timing edits as commands |
-| `crates/charter-ui` | the view in egui: `Window` borrows the `Session` to draw, turns input into actions, and keeps only drawing state (notefield, drafts, textures, held keys, open windows); hosts the timing window |
-| `crates/charter-app` | thin host binary: owns `Session` beside `Window`, registers plugins, serves requests (`std::fs`, rfd, kira, time-stretch, ffmpeg, external `beatthis-cli` and `timingator-cli` subprocesses & release installs, recovery writes) and dispatches their `Answer`s; settings in eframe storage, autosave deadlines, crash reports (color-eyre). File I/O behind a `Disk` trait, tested in memory |
-| `plugins/{stepmania,ttr,osu-mania}` | ruleset plugins: typed game models over `charter-document`, implementing `charter-plugin` |
-| `third-party/symphonia-wrap` | build-time facade over `symphonia`, `dylib` + `rlib` |
+Keep dependency direction one-way: **primitives -> document -> plugin -> editor -> session ->
+UI -> app**. The executable boundary map is
+[check-layers.py](.github/check-layers.py); the [architecture chapter](docs/src/architecture.md)
+records rationale. Ask before inventing a crate boundary.
 
-Keep dependency direction one-way: **primitives → document → plugin → editor → session → UI → app** (the session vocabulary
-depends on data and audio, while timing/UI depend on session), with plugins written against the same
-public surface a third-party plugin would use. Ask before inventing a crate boundary.
+- `charter-primitives` owns generic representation; consuming crates own domain predicates and
+  errors. `charter-document` owns the validated chart model; `charter-plugin` owns the public
+  plugin vocabulary; `charter-editor` owns headless edits.
+- `charter-audio` and `charter-autotiming` own DSP, not devices. Inference runs in external
+  `beatthis-cli` and `timingator-cli` processes, not in-process model crates.
+- `charter-session` owns the headless model and activity coordination, with no egui.
+  `charter-ui` keeps drawing state; it and `charter-timing` emit commands rather than owning
+  model behavior. `charter-style` supplies the shared look.
+- `charter-app` owns host I/O, including devices and external tools. File I/O goes behind
+  `Disk`, tested in memory. Plugins use the same public surface as third-party plugins.
 
 ## Documentation
 
-mdbook under `docs/`, published to <https://cn3rd.github.io/charter/>. Design, formats and
-workflows go in the book; READMEs stay short and point into it. Keep `docs/src/guide/` in step
-with user-visible changes, and `docs/src/packaging.md` with packaging changes.
+The [book contents](docs/src/SUMMARY.md) route to contracts, rationale and qualified evidence;
+code and tests own derivable implementation details. Read the chapter relevant to the task,
+not the whole book. Research is evidence, not an instruction to implement an old proposal.
 
-New chapters, frontmatter and OKF errors use `/okf-generate`; answers from the book use
-`/okf-consume`.
+Design, formats and workflows go in the book; READMEs stay short and point into it. Keep
+`docs/src/guide/` in step with user-visible changes and `docs/src/packaging.md` with packaging
+changes. New chapters, frontmatter and OKF errors use `/okf-generate`; answers from the book
+use `/okf-consume`.
 
 ## Tooling
 
-`.agents/skills/README.md` lists every skill and where it comes from: `/rust-skills` (a
-submodule, fetched by `git submodule update --init`), `/test-driven-development` before writing
-production code, `/commit` to split work into atomic commits. A skill's `PITFALLS.md` holds charter's local rules
-for it; when a skill leads you wrong, append a trigger, wrong, right entry there.
-`.github/lsp.json` registers rust-analyzer for code intelligence. Rules for one area sit in
-`.github/instructions/` and load with the files they cover.
+Use `/rust-best-practices` for Rust writing, refactoring, debugging and explanations, and
+`/rust-review` for read-only Rust review. They select relevant pinned references, not a full
+generic guide. [Skill maintenance](.agents/skills/README.md) owns provenance and refresh rules.
+If a skill misleads, correct its active rule and append a Trigger/Wrong/Right lesson to its
+historical `PITFALLS.md`; the log does not override live policy.
+
+`.github/lsp.json` registers rust-analyzer for code intelligence.
 
 CI (`.github/workflows/ci.yml`) runs the `just ci` pieces, Kani, and packages both platforms on
 push, publishing a `ci-<run>` prerelease and the book to GitHub Pages.

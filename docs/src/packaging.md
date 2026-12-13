@@ -19,8 +19,7 @@ distribution choices. Compiler flags and archive commands belong in the recipe.
 
 ## Building from source
 
-The workspace requires Rust 1.95 or later and the `just` command runner. Initialize the
-checkout's submodules with `git submodule update --init`. Linux CI also installs
+The workspace requires Rust 1.95 or later and the `just` command runner. Linux CI also installs
 `libasound2-dev` and `pkg-config`; the Linux linker configuration uses Clang and mold.
 Windows recipes run under Git's Bash, with `7z` available for packaging.
 

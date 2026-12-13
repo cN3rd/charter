@@ -1,4 +1,0 @@
-[submodule ".github/skills/rust-skills"]
-	path = .agents/skills/rust-skills
-	url = https://github.com/leonardomso/rust-skills.git
-	branch = master

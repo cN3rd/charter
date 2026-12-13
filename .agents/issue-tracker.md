@@ -2,6 +2,14 @@
 
 Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
 
+## Authorization
+
+Read-only investigation is the default. An explicit request to create/change an issue, or direct
+user invocation of a publishing/triage workflow, authorizes its documented writes within the
+requested scope. Automatic skill matching and analysis-only requests do not authorize writes;
+prepare a draft instead. Protected actions and human review before vulnerability disclosure
+still apply.
+
 ## Conventions
 
 - **Create an issue**: `gh issue create --title "..." --body "..."`. Use a heredoc for multi-line bodies.
@@ -28,7 +36,8 @@ GitHub shares one number space across issues and PRs, so a bare `#42` may be eit
 
 ## When a skill says "publish to the issue tracker"
 
-Create a GitHub issue.
+With the authorization above, create a GitHub issue. Otherwise return the proposed issue
+without publishing it.
 
 ## When a skill says "fetch the relevant ticket"
 

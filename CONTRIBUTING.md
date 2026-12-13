@@ -37,7 +37,6 @@ On Linux, also install clang, mold, pkg-config and the ALSA development headers
 Fork and clone the repository, and use a branch for your change. From the checkout:
 
 ```sh
-git submodule update --init
 just run
 ```
 

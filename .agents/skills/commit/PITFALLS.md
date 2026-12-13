@@ -1,7 +1,8 @@
-# Pitfalls
+# Historical pitfalls
 
-Append-only. Each entry: trigger, wrong behavior, right behavior. Charter's local rules for this
-vendored skill and the mistakes it has caused here.
+Append-only lesson log, not current instructions. The active procedure is
+[SKILL.md](SKILL.md), governed by the contribution policy. Entries below describe the procedure
+at the time; even a historical "Right" may now be obsolete.
 
 - Trigger: a staged state that obviously builds. Wrong: skipping step 5, so a commit passes only
   because of code still unstaged. Right: in charter step 5 always runs: `just clippy` and
@@ -26,3 +27,7 @@ vendored skill and the mistakes it has caused here.
 - Trigger: committing a subagent's work. Wrong: trusting each of its commits to hold one concern;
   one bundled an unrelated change. Right: read each with `git show --stat` and split it before
   pushing.
+- Trigger: following this log instead of the active workflow. Wrong: reviving cheap-only checks,
+  automatic amendments or broad stash-conflict recovery. Right: use the live recipe's full
+  isolated staged `just ci`, preserve the exact saved work and shared stash identities, and
+  require an explicit request to amend.
