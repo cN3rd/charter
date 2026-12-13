@@ -54,7 +54,7 @@ docs-serve:
 _okf-frontmatter *args:
     @{{ python }} docs/okf-frontmatter.py {{ args }}
 
-# Check the book is an OKF bundle (SUMMARY.md's one E1 is expected) and its preprocessor works
+# Check OKF v0.3 and the preprocessor (only SUMMARY.md's non-concept warning is expected)
 docs-check:
     {{ python }} docs/okf-frontmatter.py selftest
     {{ python }} docs/okf-frontmatter.py check docs/src

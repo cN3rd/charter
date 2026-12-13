@@ -1,7 +1,7 @@
 ---
 type: Guide
 title: Your first chart
-description: One song from an audio file to a saved chart: timing it, placing notes, naming its sections and saving it.
+description: "One song from an audio file to a saved chart: timing it, placing notes, naming its sections and saving it."
 tags: [guide, tutorial]
 status: draft
 ---

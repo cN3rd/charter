@@ -109,6 +109,9 @@ mdbook under `docs/`, published to <https://cn3rd.github.io/charter/>. Design, f
 workflows go in the book; READMEs stay short and point into it. Keep `docs/src/guide/` in step
 with user-visible changes, and `docs/src/packaging.md` with packaging changes.
 
+New chapters, frontmatter and OKF errors use `/okf-generate`; answers from the book use
+`/okf-consume`.
+
 ## Tooling
 
 `.agents/skills/README.md` lists every skill and where it comes from: `/rust-skills` (a

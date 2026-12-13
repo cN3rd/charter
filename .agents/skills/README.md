@@ -10,16 +10,22 @@ It holds 265 Rust rules across 26 categories in `rules/`, each file prefixed by 
 `/rust-skills`; check the relevant prefix before writing non-trivial ownership, error-handling,
 async or `unsafe` code.
 
-## okf-open-knowledge-format
+## okf-generate and okf-consume
 
-Vendored from [fabricioctelles/skills](https://github.com/fabricioctelles/skills) at commit
-`3b8da2c`, Apache-2.0, license retained in the skill directory. It is a copy rather than a
-submodule because upstream ships many unrelated skills in one repo. Refresh it by copying
-`skills/okf-open-knowledge-format/` from upstream again and updating the commit above.
+Vendored from [open-knowledge-format/open-knowledge-format](https://github.com/open-knowledge-format/open-knowledge-format/tree/dfef2d1572aba0f9a1b7d305f6cf02836b62cce1/skills)
+at commit `dfef2d1572aba0f9a1b7d305f6cf02836b62cce1`, Apache-2.0, with the licence retained
+in both directories and its final blank line normalized. Official procedures, references and
+Python scripts are unchanged; discovery descriptions are shortened with modification notices.
 
-Covers the Open Knowledge Format spec for markdown-plus-YAML knowledge bundles. Invoke with
-`/okf-open-knowledge-format`. Its description is cut to three sentences naming charter's
-triggers, since every turn pays for it; keep that after a refresh.
+Use `/okf-generate` for book chapters/metadata and OKF creation, updates, migration, repair,
+validation or verification. Use `/okf-consume` for answers from an OKF bundle, including
+provenance, trust, freshness and attestation.
+
+Refresh explicitly by copying the two official skill directories and Apache licence. Review
+specification, reference and script changes together with `docs/okf-frontmatter.py` and
+`docs/requirements.txt`; retain trigger-only descriptions and record modifications.
+Charter's scoped book instructions own its stricter chapter policy and sole `SUMMARY.md`
+warning exception. Run `just docs-check` and `just docs`.
 
 ## test-driven-development
 

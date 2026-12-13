@@ -29,7 +29,7 @@ reviewed, as described in the [contribution policy](docs/src/contributing.md#fin
 ## Working on the code
 
 Install [Rust](https://rustup.rs/) 1.95 or newer with `rustfmt` and `clippy`,
-[just](https://github.com/casey/just), [mdbook](https://rust-lang.github.io/mdBook/), and Python 3.
+[just](https://github.com/casey/just), [mdbook](https://rust-lang.github.io/mdBook/), and Python 3.9 or later.
 The recipes use Bash. On Windows, use Git Bash and the MSVC Rust toolchain.
 On Linux, also install clang, mold, pkg-config and the ALSA development headers
 (`libasound2-dev` on Debian and Ubuntu).
@@ -56,6 +56,15 @@ in-memory inputs. [AGENTS.md](AGENTS.md) holds the shared coding rules and crate
 The book's sources are in [`docs/src/`](docs/src/). Use `just docs-serve` to preview changes.
 If a change affects how someone uses Charter, update the matching
 [user guide chapter](docs/src/guide/index.md) along with it.
+
+Install the book-check dependencies into your Python environment before running `just ci`
+or `just docs-check`:
+
+```sh
+python -m pip install -r docs/requirements.txt
+```
+
+Use `python3` if that is your platform's Python command.
 
 ## Before committing
 

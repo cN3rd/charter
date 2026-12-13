@@ -4,6 +4,7 @@ title: Packaging
 description: Building and reproducing native packages, their distribution obligations, and optional runtime downloads.
 tags: [build, packaging, release, licensing]
 status: draft
+generated: { by: "copilot/gpt-6.1-sol", at: "2026-12-12T21:42:37Z" }
 ---
 
 # Packaging
@@ -31,7 +32,8 @@ just dist
 
 These are a fast workspace check, an example of a focused test selector, and the package
 build, respectively. They are not substitutes for the full contribution gate in
-[Contributing](contributing.md). Book checks additionally use mdbook and Python.
+[Contributing](contributing.md). Book checks additionally use mdbook, Python 3.9 or later and
+the dependencies in `docs/requirements.txt`.
 
 ## What a package holds
 
