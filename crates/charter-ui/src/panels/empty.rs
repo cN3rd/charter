@@ -330,7 +330,7 @@ fn row(ui: &mut Ui, row: Row<'_>) -> egui::Response {
     let size = egui::vec2(ui.available_width(), ROW_H);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let enabled = ui.is_enabled();
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, row.name));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, row.name));
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_description(row.said.to_owned());
         if let Some(keys) = &row.keys {
@@ -473,6 +473,7 @@ mod tests {
         recent: Vec<PathBuf>,
     ) -> Harness<'static, (Vec<PathBuf>, Vec<Action>)> {
         let mut harness = Harness::builder()
+            .allow_missing_glyphs()
             .with_size(egui::vec2(width, 720.0))
             .build_ui_state(
                 move |ui, (recent, actions): &mut (Vec<PathBuf>, Vec<Action>)| {

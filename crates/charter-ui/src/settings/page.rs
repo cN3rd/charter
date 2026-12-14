@@ -73,7 +73,7 @@ pub(crate) fn show(
     data_folder: Option<&std::path::Path>,
     tools: &ToolsStatus,
 ) -> Option<Asked> {
-    let page_id = egui::Id::new("settings page");
+    let page_id = egui::Id::unique("settings page");
     let mut page: Page = ctx.data(|data| data.get_temp(page_id)).unwrap_or_default();
     if !*open {
         return None;
@@ -247,12 +247,7 @@ fn sidebar(ui: &mut egui::Ui, page: &mut Page) {
                     .min_size(egui::vec2(130.0, 30.0));
                     let response = ui.add(item);
                     response.widget_info(|| {
-                        egui::WidgetInfo::selected(
-                            egui::WidgetType::SelectableLabel,
-                            true,
-                            chosen,
-                            name,
-                        )
+                        egui::WidgetInfo::selected(egui::Role::Button, true, chosen, name)
                     });
                     if response.clicked() {
                         *page = choice;
@@ -835,6 +830,7 @@ mod tests {
     #[test]
     fn dragging_the_settings_windows_corner_resizes_it() {
         let mut harness = Harness::builder()
+            .allow_missing_glyphs()
             .with_size(egui::vec2(1000.0, 700.0))
             .build_ui_state(
                 |ui, (settings, open): &mut (Settings, bool)| {
@@ -887,6 +883,7 @@ mod tests {
     #[test]
     fn settings_pages_and_controls_fit_a_narrow_window() {
         let mut harness = Harness::builder()
+            .allow_missing_glyphs()
             .with_size(egui::vec2(400.0, 300.0))
             .build_ui_state(
                 |ui, (settings, open): &mut (Settings, bool)| {
@@ -908,7 +905,7 @@ mod tests {
     }
 
     fn settings_window() -> Harness<'static, (Settings, bool)> {
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, (settings, open): &mut (Settings, bool)| {
                 show(ui.ctx(), settings, open, None, &ToolsStatus::default());
             },
@@ -1030,7 +1027,7 @@ mod tests {
 
     #[test]
     fn choosing_an_ffmpeg_binary_asks_the_host_for_a_file() {
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, (settings, open, asked): &mut (Settings, bool, Option<Asked>)| {
                 *asked = show(ui.ctx(), settings, open, None, &ToolsStatus::default()).or(*asked);
             },
@@ -1048,7 +1045,7 @@ mod tests {
 
     #[test]
     fn snapshots_show_the_chosen_folder_and_default_restores_the_data_folder() {
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, (settings, open, asked): &mut (Settings, bool, Option<Asked>)| {
                 *asked = show(
                     ui.ctx(),
@@ -1079,7 +1076,7 @@ mod tests {
         reason = "the test finds the calibration button by its displayed ellipsis"
     )]
     fn sound_preview_and_calibration_buttons_ask_for_their_distinct_actions() {
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, (settings, open, asked): &mut (Settings, bool, Option<Asked>)| {
                 *asked = show(ui.ctx(), settings, open, None, &ToolsStatus::default()).or(*asked);
             },
@@ -1117,7 +1114,7 @@ mod tests {
             ffmpeg_offered: true,
             ..Settings::default()
         };
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, (settings, open): &mut (Settings, bool)| {
                 show(ui.ctx(), settings, open, None, &ToolsStatus::default());
             },
@@ -1183,7 +1180,7 @@ mod tests {
 
     #[test]
     fn restoring_defaults_keeps_the_two_calibrations() {
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, (settings, open): &mut (Settings, bool)| {
                 show(ui.ctx(), settings, open, None, &ToolsStatus::default());
             },
@@ -1213,7 +1210,7 @@ mod tests {
 
     #[test]
     fn restoring_defaults_does_not_repeat_the_first_startup_ffmpeg_offer() {
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, (settings, open): &mut (Settings, bool)| {
                 show(ui.ctx(), settings, open, None, &ToolsStatus::default());
             },
@@ -1242,19 +1239,29 @@ mod tests {
     #[test]
     fn zoom_speed_and_each_volume_slider_change_their_own_setting() {
         let mut harness = settings_window();
-        harness.get_by_label("Default zoom").click();
+        harness
+            .get_by_role_and_label(Role::Slider, "Default zoom")
+            .click();
         harness.run();
         assert!((harness.state().0.zoom.percent() - 100.0).abs() > 1.0);
 
         page(&mut harness, "Sounds");
-        harness.get_by_label("Alternate speed").scroll_to_me();
+        harness
+            .get_by_role_and_label(Role::Slider, "Alternate speed")
+            .scroll_to_me();
         harness.run();
-        harness.get_by_label("Alternate speed").click();
+        harness
+            .get_by_role_and_label(Role::Slider, "Alternate speed")
+            .click();
         harness.run();
         assert!((harness.state().0.rate_b.factor() - 0.6).abs() > 0.01);
-        harness.get_by_label("Snippet length").scroll_to_me();
+        harness
+            .get_by_role_and_label(Role::Slider, "Snippet length")
+            .scroll_to_me();
         harness.run();
-        harness.get_by_label("Snippet length").click();
+        harness
+            .get_by_role_and_label(Role::Slider, "Snippet length")
+            .click();
         harness.run();
         assert_ne!(harness.state().0.snippet_ms.get(), 200);
         harness.state_mut().0.volumes.subdivision = Gain::from(0.0);
@@ -1271,9 +1278,11 @@ mod tests {
                 "Metronome volume" => harness.state().0.volumes.metronome,
                 _ => harness.state().0.volumes.subdivision,
             };
-            harness.get_by_label(label).scroll_to_me();
+            harness
+                .get_by_role_and_label(Role::Slider, label)
+                .scroll_to_me();
             harness.run();
-            harness.get_by_label(label).click();
+            harness.get_by_role_and_label(Role::Slider, label).click();
             harness.run();
             let after = match label {
                 "Music volume" => harness.state().0.volumes.music,

@@ -524,6 +524,7 @@ pub(crate) mod test_support {
 
     pub(crate) fn window(app: Editor) -> Harness<'static, Editor> {
         let mut harness = Harness::builder()
+            .allow_missing_glyphs()
             .with_size(egui::vec2(1280.0, 800.0))
             .build_ui_state(|ui, app: &mut Editor| app.ui(ui), app);
         harness.run();

@@ -22,6 +22,7 @@ charter-ui.workspace = true
 color-eyre.workspace = true
 eframe = { workspace = true, features = ["persistence"] }
 egui-winit.workspace = true
+egui-winit-clipboard = { path = "../../third-party/egui-winit-clipboard" }
 flate2.workspace = true
 image.workspace = true
 kira.workspace = true

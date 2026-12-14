@@ -53,7 +53,7 @@ pub(crate) fn song_panel(
                 })
                 .response
                 .widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Layer actions")
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Layer actions")
                 });
                 if ui
                     .add_enabled_ui(read_only.is_none(), |ui| {
@@ -448,6 +448,7 @@ mod tests {
     #[test]
     fn shortcuts_filter_stays_visible_in_a_narrow_window() {
         let mut harness = Harness::builder()
+            .allow_missing_glyphs()
             .with_size(egui::vec2(400.0, 300.0))
             .build_ui_state(
                 |ui, (open, filter): &mut (bool, String)| {
@@ -478,7 +479,7 @@ mod tests {
             .unwrap()
             .replace("demo.ogg", crate::new_song::NO_AUDIO);
         let song = Song::open(bytes.as_bytes(), &[]).unwrap();
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, song: &mut Song| {
                 song_panel(
                     ui,
@@ -501,8 +502,9 @@ mod tests {
         document["charts"][0]["settings"] = serde_json::json!({"level": 7});
         document["samples"]["drum"] = serde_json::json!("kick.wav");
         let song = Song::open(&serde_json::to_vec(&document).unwrap(), &[]).unwrap();
-        let mut harness =
-            Harness::builder().build_ui_state(|ui, song: &mut Song| details(ui, song), song);
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .build_ui_state(|ui, song: &mut Song| details(ui, song), song);
         harness.run();
         harness.get_by_label("Chart settings").click();
         harness.run();
@@ -529,7 +531,7 @@ mod tests {
 
     #[test]
     fn a_click_on_a_section_title_folds_it_and_screen_readers_hear_whether_it_is_open() {
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, song: &mut Song| {
                 song_panel(
                     ui,
@@ -565,7 +567,7 @@ mod tests {
 
     #[test]
     fn chart_settings_and_samples_are_headed_as_the_other_sections_are_and_start_folded() {
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, song: &mut Song| {
                 song_panel(
                     ui,
@@ -593,7 +595,7 @@ mod tests {
 
     #[test]
     fn chart_settings_leave_out_those_the_charts_section_has_fields_for() {
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, song: &mut Song| details(ui, song),
             ttr_song("Extreme", Some(3)),
         );
@@ -606,7 +608,7 @@ mod tests {
 
     #[test]
     fn a_chart_with_a_field_for_each_of_its_settings_has_no_chart_settings_section() {
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, song: &mut Song| details(ui, song),
             ttr_song("Mine", None),
         );
@@ -617,7 +619,7 @@ mod tests {
 
     #[test]
     fn a_recent_path_without_a_filename_is_shown_as_its_full_path() {
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, actions: &mut Vec<Action>| {
                 open_recent(ui, &[std::path::PathBuf::from("/")], actions);
             },
@@ -636,7 +638,7 @@ mod tests {
 
     #[test]
     fn the_welcome_page_can_open_a_recent_path_without_a_filename() {
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, actions: &mut Vec<Action>| {
                 style::apply(ui.ctx(), &[]);
                 empty(ui, (false, &[], &[std::path::PathBuf::from("/")]), actions);
@@ -659,7 +661,7 @@ mod tests {
         document["charts"][0]["lanes"] = Value::Null;
         document["charts"][0]["objects"] = serde_json::json!([]);
         let song = Song::open(&serde_json::to_vec(&document).unwrap(), &[]).unwrap();
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, song: &mut Song| {
                 song_panel(
                     ui,
@@ -696,6 +698,7 @@ mod tests {
             bytes: song.to_json().unwrap(),
         });
         let mut harness = Harness::builder()
+            .allow_missing_glyphs()
             .with_size(egui::vec2(800.0, 600.0))
             .build_ui_state(
                 |ui, app: &mut crate::window::test_support::Editor| app.ui(ui),
@@ -713,7 +716,7 @@ mod tests {
 
     #[test]
     fn an_unmatched_help_filter_hides_shortcuts_without_losing_the_filter() {
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, (open, filter): &mut (bool, String)| shortcuts(ui.ctx(), open, filter),
             (true, "no such shortcut xyz".to_owned()),
         );
@@ -740,6 +743,7 @@ mod tests {
         )
         .unwrap();
         let mut harness = Harness::builder()
+            .allow_missing_glyphs()
             .with_size(egui::vec2(650.0, 900.0))
             .build_ui_state(
                 |ui,
@@ -763,7 +767,7 @@ mod tests {
         let song = Song::new(charter_stepmania::demo::song(), &[]);
         assert!(song.read_only().is_some());
         assert!(song.chart().is_some());
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, (song, drafts, actions): &mut (Song, SongDrafts, Vec<Action>)| {
                 song_panel(ui, song, (drafts, None), actions);
             },
@@ -1154,7 +1158,7 @@ mod tests {
             &[&charter_stepmania::Plugin],
         );
         song.add_layer().unwrap();
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, (song, actions): &mut (Song, Vec<Action>)| {
                 status_bar(ui, Some(song), ("Ready", false), None, actions);
             },
@@ -1179,7 +1183,7 @@ mod tests {
             charter_stepmania::demo::song(),
             &[&charter_stepmania::Plugin],
         );
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, (song, actions): &mut (Song, Vec<Action>)| {
                 status_bar(ui, Some(song), ("Ready", false), None, actions);
             },
@@ -1333,6 +1337,7 @@ mod tests {
         )
         .unwrap();
         let mut harness = Harness::builder()
+            .allow_missing_glyphs()
             .with_size(egui::vec2(700.0, 500.0))
             .build_ui_state(
                 |ui, (song, actions): &mut (Song, Vec<Action>)| {
@@ -1364,6 +1369,7 @@ mod tests {
             )
             .unwrap();
             let mut harness = Harness::builder()
+                .allow_missing_glyphs()
                 .with_size(egui::vec2(1280.0, 200.0))
                 .build_ui_state(
                     move |ui, (song, actions): &mut (Song, Vec<Action>)| {
@@ -1411,7 +1417,7 @@ mod tests {
             &[&charter_stepmania::Plugin],
         )
         .unwrap();
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, (song, actions): &mut (Song, Vec<Action>)| {
                 song_panel(
                     ui,
@@ -1434,7 +1440,7 @@ mod tests {
             &[&charter_stepmania::Plugin],
         )
         .unwrap();
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, (song, actions): &mut (Song, Vec<Action>)| {
                 markers(ui, song, &mut None, actions);
             },
@@ -1482,7 +1488,7 @@ mod tests {
                 &[&charter_stepmania::Plugin],
             )
             .unwrap();
-            let mut harness = Harness::builder().build_ui_state(
+            let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
                 |ui, (song, actions): &mut (Song, Vec<Action>)| {
                     menu_bar(
                         ui,
@@ -1517,7 +1523,7 @@ mod tests {
                 })
                 .unwrap();
             let song = Song::open(&document.to_json().unwrap(), &[&charter_ttr::Plugin]).unwrap();
-            let mut harness = Harness::builder().build_ui_state(
+            let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
                 |ui, (song, drafts, actions): &mut (Song, SongDrafts, Vec<Action>)| {
                     song_panel(ui, song, (drafts, None), actions);
                 },
@@ -1546,7 +1552,7 @@ mod tests {
     #[test]
     fn status_distinguishes_no_song_playback_and_read_only_charts() {
         let plugin: &dyn RulesetPlugin = &charter_stepmania::Plugin;
-        let mut empty = Harness::builder().build_ui_state(
+        let mut empty = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, (): &mut ()| status_bar(ui, None, ("", false), None, &mut Vec::new()),
             (),
         );
@@ -1559,7 +1565,7 @@ mod tests {
         ] {
             let song =
                 Song::open(&charter_stepmania::demo::song().to_json().unwrap(), plugins).unwrap();
-            let mut harness = Harness::builder().build_ui_state(
+            let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
                 move |ui, song: &mut Song| {
                     status_bar(
                         ui,

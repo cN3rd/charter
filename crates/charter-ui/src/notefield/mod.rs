@@ -379,10 +379,11 @@ pub(crate) fn show(
     let (_, allocated_area) = ui.allocate_space(ui.available_size());
     let response = ui.interact(
         allocated_area,
-        ui.id().with("notefield"),
+        ui.scope_id().with("notefield"),
         Sense::click_and_drag(),
     );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Notefield"));
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::GenericContainer, true, "Notefield"));
     if response.hovered() {
         let (steps, measures, zoom_delta) = ui.input(|input| {
             let [steps_left, measures_left] = scrolled;

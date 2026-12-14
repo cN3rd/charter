@@ -1025,6 +1025,7 @@ pub(crate) mod test_support {
             onsets: Vec::new(),
         };
         let mut harness = Harness::builder()
+            .allow_missing_glyphs()
             .with_size(vec2(1280.0, 800.0))
             .build_ui_state(|ui, state: &mut WindowTest| state.ui(ui), state);
         harness.run();
@@ -1057,6 +1058,7 @@ pub(crate) mod test_support {
         harness.event(egui::Event::ModifiersChanged(modifiers));
         pointer(harness, pos, true, modifiers);
         pointer(harness, pos, false, modifiers);
+        harness.step();
         harness.event(egui::Event::ModifiersChanged(Modifiers::NONE));
         harness.step();
     }
@@ -1067,10 +1069,20 @@ pub(crate) mod test_support {
         to: Pos2,
         modifiers: Modifiers,
     ) {
+        let initial_row = harness.get_by_label("Measure 0").rect();
+        let across = (to.x - initial_row.left()) / initial_row.width();
         harness.hover_at(from);
         harness.event(egui::Event::ModifiersChanged(modifiers));
         pointer(harness, from, true, modifiers);
-        for step in 1..=4 {
+        harness.run();
+        harness.hover_at(from.lerp(to, 0.5));
+        harness.run_steps(4);
+        let row_after_drag_start = harness.get_by_label("Measure 0").rect();
+        let to = egui::pos2(
+            row_after_drag_start.left() + across * row_after_drag_start.width(),
+            to.y,
+        );
+        for step in 3..=4 {
             harness.hover_at(from.lerp(to, rows::float_to_f32(f64::from(step)) / 4.0));
         }
         pointer(harness, to, false, modifiers);

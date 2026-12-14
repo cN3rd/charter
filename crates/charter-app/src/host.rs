@@ -205,10 +205,7 @@ impl ClipboardActivity {
 
 /// Read text on the worker from a live window's display, or permit local-copy fallback.
 fn native_clipboard_text(window: &egui_winit::winit::window::Window) -> Option<String> {
-    use egui_winit::winit::raw_window_handle::HasDisplayHandle as _;
-
-    let display = window.display_handle().ok()?.as_raw();
-    egui_winit::clipboard::Clipboard::new(Some(display)).get()
+    egui_winit_clipboard::text(window)
 }
 
 /// Files to publish for a single export, with the main file published last.

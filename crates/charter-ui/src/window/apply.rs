@@ -560,6 +560,7 @@ mod tests {
             delta: egui::vec2(0.0, -1.0),
             modifiers: egui::Modifiers::SHIFT,
             phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
         });
         harness.run();
         let moved_cursor = harness.state().song().unwrap().cursor();

@@ -607,9 +607,9 @@ mod tests {
         space(&mut harness);
         assert!(harness.state().is_playing());
         let width = |shown: &Harness<'_, Editor>| {
-            egui::containers::panel::PanelState::load(&shown.ctx, egui::Id::new("song"))
-                .unwrap()
-                .outer_rect
+            shown
+                .get_by_label_contains("Layer row Layer 0")
+                .rect()
                 .width()
         };
         let before = width(&harness);

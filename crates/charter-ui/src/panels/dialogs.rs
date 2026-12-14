@@ -90,7 +90,7 @@ pub(crate) enum FoundTiming {
 /// click outside cancels.
 pub(crate) fn ask_to_save(ui: &Ui, name: &str) -> Option<SaveChanges> {
     let mut answer = None;
-    let modal = egui::Modal::new(egui::Id::new("save changes")).show(ui.ctx(), |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("save changes")).show(ui.ctx(), |ui| {
         ui.set_max_width(380.0);
         ui.label(style::dialog_title(ui, &format!("Save changes to {name}?")));
         ui.add_space(4.0);
@@ -115,7 +115,7 @@ pub(crate) fn ask_to_save(ui: &Ui, name: &str) -> Option<SaveChanges> {
 /// Only an answer closes it.
 pub(crate) fn offer_tags(ui: &Ui, title: Option<&str>, artist: Option<&str>) -> Option<OfferTags> {
     let mut answer = None;
-    egui::Modal::new(egui::Id::new("offer tags")).show(ui.ctx(), |ui| {
+    egui::Modal::new(egui::Id::unique("offer tags")).show(ui.ctx(), |ui| {
         ui.set_max_width(380.0);
         let heading = style::dialog_title(ui, "Import song metadata?");
         ui.label(heading);
@@ -144,7 +144,7 @@ pub(crate) fn offer_tags(ui: &Ui, title: Option<&str>, artist: Option<&str>) -> 
 /// Only an answer closes it.
 pub(crate) fn ask_to_restore(ui: &Ui, name: &str) -> Option<Restore> {
     let mut answer = None;
-    egui::Modal::new(egui::Id::new("restore changes")).show(ui.ctx(), |ui| {
+    egui::Modal::new(egui::Id::unique("restore changes")).show(ui.ctx(), |ui| {
         ui.set_max_width(380.0);
         let question = format!("Restore unsaved changes to {name}?");
         ui.label(style::dialog_title(ui, &question));
@@ -170,7 +170,7 @@ pub(crate) fn ask_to_download_weights(
     assets: charter_session::TimingAssets,
 ) -> Option<DownloadWeights> {
     let mut answer = None;
-    egui::Modal::new(egui::Id::new("download weights")).show(ui.ctx(), |ui| {
+    egui::Modal::new(egui::Id::unique("download weights")).show(ui.ctx(), |ui| {
         ui.set_max_width(420.0);
         let question = "Download the beat tracker?";
         ui.label(style::dialog_title(ui, question));
@@ -241,7 +241,7 @@ pub(crate) fn ask_to_install_tracker(
         charter_session::Tracker::Mapperatorinator => "Install timingator-cli?",
     };
     let modal =
-        egui::Modal::new(egui::Id::new(("install tracker", tracker))).show(ui.ctx(), |ui| {
+        egui::Modal::new(egui::Id::unique(("install tracker", tracker))).show(ui.ctx(), |ui| {
             ui.set_max_width(420.0);
             ui.label(style::dialog_title(ui, title));
             ui.add_space(4.0);
@@ -265,7 +265,7 @@ pub(crate) fn ask_to_install_ffmpeg(
     help: &charter_session::FfmpegHelp,
 ) -> Option<FfmpegAnswer> {
     let mut answer = None;
-    let modal = egui::Modal::new(egui::Id::new("install ffmpeg")).show(ui.ctx(), |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("install ffmpeg")).show(ui.ctx(), |ui| {
         ui.set_max_width(420.0);
         ui.label(style::dialog_title(ui, "Install ffmpeg?"));
         ui.add_space(4.0);
@@ -300,7 +300,7 @@ pub(crate) fn ask_to_install_ffmpeg(
 /// Asks whether to find the timing on the CPU when there is no graphics card.
 pub(crate) fn ask_to_run_on_cpu(ui: &Ui) -> Option<RunOnCpu> {
     let mut answer = None;
-    egui::Modal::new(egui::Id::new("run on cpu")).show(ui.ctx(), |ui| {
+    egui::Modal::new(egui::Id::unique("run on cpu")).show(ui.ctx(), |ui| {
         ui.set_max_width(420.0);
         let question = "No graphics card found";
         ui.label(style::dialog_title(ui, question));
@@ -326,7 +326,7 @@ pub(crate) fn ask_to_run_on_cpu(ui: &Ui) -> Option<RunOnCpu> {
 /// Asks whether to replace the current timing with the one found. Only an answer closes it.
 pub(crate) fn ask_to_use_timing(ui: &Ui, summary: &str) -> Option<FoundTiming> {
     let mut answer = None;
-    egui::Modal::new(egui::Id::new("use found timing")).show(ui.ctx(), |ui| {
+    egui::Modal::new(egui::Id::unique("use found timing")).show(ui.ctx(), |ui| {
         ui.set_max_width(420.0);
         ui.label(style::dialog_title(ui, "Use the timing found?"));
         ui.add_space(4.0);
@@ -356,7 +356,7 @@ pub(crate) fn choose_format<'a>(
     chosen: &mut usize,
 ) -> Option<ChooseFormat> {
     let mut answer = None;
-    egui::Modal::new(egui::Id::new("choose format")).show(ui.ctx(), |ui| {
+    egui::Modal::new(egui::Id::unique("choose format")).show(ui.ctx(), |ui| {
         ui.set_max_width(420.0);
         let question = "Which game is the file for?";
         ui.label(style::dialog_title(ui, question));
@@ -382,7 +382,7 @@ pub(crate) fn choose_format<'a>(
 /// Asks whether to reset the open chart's timing.
 pub(crate) fn ask_to_reset_timing(ui: &Ui) -> Option<ResetTiming> {
     let mut answer = None;
-    egui::Modal::new(egui::Id::new("reset timing")).show(ui.ctx(), |ui| {
+    egui::Modal::new(egui::Id::unique("reset timing")).show(ui.ctx(), |ui| {
         ui.set_max_width(400.0);
         let question = "Reset the timing?";
         ui.label(style::dialog_title(ui, question));
@@ -414,7 +414,7 @@ pub(crate) fn ask_to_reset_timing(ui: &Ui) -> Option<ResetTiming> {
 pub(crate) fn toast(ui: &Ui, message: &str) -> bool {
     let area = ui.max_rect();
     let width = (area.width() - 32.0).clamp(160.0, 640.0);
-    egui::Area::new(ui.id().with("toast"))
+    egui::Area::new(ui.scope_id().with("toast"))
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::CENTER_BOTTOM)
         .fixed_pos(area.center_bottom() - egui::vec2(0.0, 16.0))
@@ -473,7 +473,7 @@ mod tests {
         button: &str,
         expected: T,
     ) {
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             move |ui, result: &mut Option<T>| *result = dialog(ui).or(*result),
             None,
         );
@@ -564,7 +564,7 @@ mod tests {
             ("Import", ChooseFormat::Choose),
             ("Cancel", ChooseFormat::Cancel),
         ] {
-            let mut harness = Harness::builder().build_ui_state(
+            let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
                 |ui, (chosen, answer): &mut (usize, Option<ChooseFormat>)| {
                     *answer = choose_format(ui, "Import", ["First", "Second"], chosen).or(*answer);
                 },
@@ -584,7 +584,7 @@ mod tests {
             text: "The host's help".to_owned(),
             offer,
         };
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             move |ui, answer: &mut Option<FfmpegAnswer>| {
                 *answer = ask_to_install_ffmpeg(ui, &help).or(*answer);
             },
@@ -627,7 +627,7 @@ mod tests {
     #[test]
     fn a_failure_toast_is_an_alert_so_a_screen_reader_reads_it_out() {
         let message = "Could not save: the disk is full";
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, dismissed: &mut bool| *dismissed |= toast(ui, message),
             false,
         );

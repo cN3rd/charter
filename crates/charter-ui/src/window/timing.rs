@@ -64,6 +64,8 @@ mod tests {
                 .accesskit_node()
                 .is_disabled()
         );
+        harness.get_by_label("File").click();
+        harness.run();
         harness
             .get_by_role_and_label(Role::Button, "Timing")
             .click();
@@ -1156,6 +1158,7 @@ mod tests {
             delta: egui::vec2(0.0, 1.0),
             modifiers: egui::Modifiers::COMMAND,
             phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
         });
         harness.run();
         assert!((seconds_at(&harness, 960) - 0.501).abs() < 1e-6);

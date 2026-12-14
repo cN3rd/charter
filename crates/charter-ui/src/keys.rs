@@ -494,7 +494,7 @@ mod tests {
 
     #[test]
     fn physical_digit_keys_place_mines_even_when_shift_changes_the_symbol() {
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, (keys, actions): &mut (LaneKeys, Vec<Action>)| {
                 actions.extend(ui.input(|input| key_actions(input, 10, keys)));
             },
@@ -540,7 +540,7 @@ mod tests {
 
     #[test]
     fn focus_loss_releases_a_chord_and_clipboard_events_keep_their_payload() {
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, (keys, actions): &mut (LaneKeys, Vec<Action>)| {
                 actions.extend(ui.input(|input| key_actions(input, 4, keys)));
             },

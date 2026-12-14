@@ -16,6 +16,7 @@ members = [
     "plugins/osu-mania",
     "third-party/symphonia-wrap"
 ]
+exclude = ["third-party/egui-winit-clipboard"]
 # Plain `cargo build` and `cargo run` build the editor.
 default-members = ["crates/charter-app"]
 resolver = "3"
@@ -67,24 +68,24 @@ plist = { version = "1.10", default-features = false }
 # ponytail: Standard MIDI Files in and out; the rayon-backed parallel track parsing is off, as a
 # chart's MIDI is small.
 midly = { version = "0.5", default-features = false, features = ["std"] }
-egui = "0.36"
-eframe = "0.36"
+egui = "0.38"
+eframe = "0.38"
 # Already linked by eframe; reuse its native clipboard adapter for request-tagged replies.
-egui-winit = "0.36"
-rfd = "0.17"
+egui-winit = "0.38"
+rfd = "0.18"
 # ponytail: panic reports with the location and backtrace, coloured on a terminal and plain in a
 # crash file; span traces are off, as nothing here uses tracing.
 color-eyre = { version = "0.6", default-features = false, features = ["track-caller"] }
 # ponytail: kira's own symphonia is off; charter-audio decodes through symphonia-wrap and hands
 # kira frames.
 kira = { version = "0.12", default-features = false, features = ["cpal"] }
-egui-phosphor = "0.14"
+egui-phosphor = "0.15"
 # Already linked through eframe; charter adds JPEG, how most embedded covers are encoded.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # ponytail: finds installed fonts by family for CJK song titles; egui-system-fonts wraps it but
 # writes into the egui context, which the window's own font setup would then replace.
 system-fonts = "0.1"
-egui_kittest = "0.36"
+egui_kittest = "0.38"
 # ponytail: std only; the fork and timeout features pull in a temp-file runner the sans-io tests
 # do not need.
 proptest = { version = "1.11", default-features = false, features = ["std"] }

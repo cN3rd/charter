@@ -119,9 +119,8 @@ fn body(
         return false;
     };
     ui.horizontal(|ui| {
-        ui.label("From");
         if formats.len() > 1 {
-            egui::ComboBox::from_id_salt("timing format")
+            egui::ComboBox::from_label("From")
                 .selected_text(shown_format.name)
                 .show_ui(ui, |ui| {
                     for (index, (candidate, _)) in formats.iter().enumerate() {
@@ -129,6 +128,7 @@ fn body(
                     }
                 });
         } else {
+            ui.label("From");
             ui.strong(shown_format.name);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -379,7 +379,7 @@ mod tests {
             charter_stepmania::demo::song(),
             if editable { PLUGINS } else { &[] },
         );
-        Harness::builder().build_ui_state(
+        Harness::builder().allow_missing_glyphs().build_ui_state(
             move |ui, (import, actions): &mut (Import, Vec<Action>)| {
                 show(ui.ctx(), Some(&song), plugins, import, actions);
             },
@@ -504,6 +504,7 @@ mod tests {
         let song =
             Song::open(&charter_stepmania::demo::song().to_json().unwrap(), plugins).unwrap();
         let mut harness = Harness::builder()
+            .allow_missing_glyphs()
             .with_size(egui::vec2(400.0, 300.0))
             .build_ui_state(
                 move |ui, (import, actions): &mut (Import, Vec<Action>)| {

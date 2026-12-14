@@ -396,7 +396,7 @@ mod tests {
     }
 
     fn calibrating() -> Harness<'static, (Calibration, Settings, f64, Option<Clicks>)> {
-        Harness::builder().build_ui_state(
+        Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui,
              (calibration, settings, now, preview): &mut (
                 Calibration,

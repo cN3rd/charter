@@ -228,7 +228,7 @@ pub(crate) fn menu_bar(
             // The tick is for the eye; a screen reader needs the state and one steady name.
             colours.widget_info(|| {
                 egui::WidgetInfo::selected(
-                    egui::WidgetType::Button,
+                    egui::Role::Button,
                     true,
                     colour_notes_by_layer,
                     "Colour notes by layer",
@@ -374,7 +374,7 @@ mod tests {
             "/home/someone/charter-charts/fly to night, tonight (Insomnia C(o)urse Vocal \
              Refined)/fly to night, tonight (Insomnia C(o)urse Vocal Refined).json",
         );
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             move |ui, actions: &mut Vec<Action>| {
                 open_recent(ui, std::slice::from_ref(&path), actions);
             },
@@ -396,7 +396,7 @@ mod tests {
     fn read_only_song_offers_edit_copy() {
         let song = Song::open(&charter_stepmania::demo::song().to_json().unwrap(), &[]).unwrap();
         assert!(song.read_only().is_some());
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, (song, actions): &mut (Song, Vec<Action>)| {
                 menu_bar(
                     ui,

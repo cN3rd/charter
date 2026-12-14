@@ -54,6 +54,8 @@ pub(super) fn measure_steps(events: &[egui::Event], remainder: &mut f32) -> i32 
             egui::Event::Copy
             | egui::Event::Cut
             | egui::Event::Paste(_)
+            | egui::Event::PasteImage(_)
+            | egui::Event::MiddleClickPaste { .. }
             | egui::Event::Text(_)
             | egui::Event::Key { .. }
             | egui::Event::ModifiersChanged(_)
@@ -67,8 +69,7 @@ pub(super) fn measure_steps(events: &[egui::Event], remainder: &mut f32) -> i32 
             | egui::Event::Touch { .. }
             | egui::Event::MouseWheel { .. }
             | egui::Event::WindowFocused(_)
-            | egui::Event::AccessKitActionRequest(_)
-            | egui::Event::Screenshot { .. } => None,
+            | egui::Event::AccessKitActionRequest(_) => None,
         })
         .sum();
     *remainder += notches;

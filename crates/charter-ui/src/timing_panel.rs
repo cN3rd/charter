@@ -264,12 +264,7 @@ fn list(
                         let name = format!("Timing point at {at}");
                         let response = ui.add(row).on_hover_text(text);
                         response.widget_info(|| {
-                            egui::WidgetInfo::selected(
-                                egui::WidgetType::Button,
-                                true,
-                                selected,
-                                &name,
-                            )
+                            egui::WidgetInfo::selected(egui::Role::Button, true, selected, &name)
                         });
                         if response.clicked() {
                             actions.push(Action::JumpTo(point.tick));
@@ -500,7 +495,7 @@ fn stepper(ui: &mut Ui, symbol: &str, name: &str, key: &str) -> bool {
     let button = egui::Button::new(symbol).min_size(egui::vec2(20.0, 0.0));
     let response = ui.add(button).on_hover_text(format!("{name} ({key})"));
     let clicked = response.clicked();
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     clicked
 }
 
@@ -581,6 +576,7 @@ mod tests {
     fn a_stop_point_fits_on_one_row_in_the_song_panel() {
         let document = charter_stepmania::demo::song();
         let mut harness = Harness::builder()
+            .allow_missing_glyphs()
             .with_size(egui::vec2(310.0, 250.0))
             .build_ui_state(
                 |ui, document: &mut charter_document::ValidDocument| {
@@ -631,7 +627,7 @@ mod tests {
     fn the_editable_timing_section_opens_the_timing_window_on_request() {
         const PLUGINS: &[&dyn charter_plugin::RulesetPlugin] = &[&charter_stepmania::Plugin];
         let song = Song::new(charter_stepmania::demo::song(), PLUGINS);
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, (song, drafts, actions): &mut (Song, Drafts, Vec<Action>)| {
                 style::apply(ui.ctx(), &[]);
                 section(ui, song, drafts, actions);
@@ -661,7 +657,7 @@ mod tests {
         const PLUGINS: &[&dyn charter_plugin::RulesetPlugin] = &[&charter_stepmania::Plugin];
         let song = Song::new(charter_stepmania::demo::song(), PLUGINS);
         let mut harness =
-            Harness::builder().build_ui_state(
+            Harness::builder().allow_missing_glyphs().build_ui_state(
                 |ui,
                  (song, drafts, actions, refused): &mut (
                     Song,
@@ -691,7 +687,7 @@ mod tests {
     fn lowering_a_timing_points_bpm_requests_a_one_bpm_change() {
         const PLUGINS: &[&dyn charter_plugin::RulesetPlugin] = &[&charter_stepmania::Plugin];
         let song = Song::new(charter_stepmania::demo::song(), PLUGINS);
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, (song, drafts, actions): &mut (Song, Drafts, Vec<Action>)| {
                 point_fields(ui, song, Tick::new(0), drafts, actions);
             },

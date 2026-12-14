@@ -212,11 +212,7 @@ fn readout(ui: &mut Ui, song: &Song) {
                     .color(style::ACCENT);
                 let cursor = ui.label(big);
                 cursor.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::WidgetType::Label,
-                        true,
-                        format!("Cursor at {at}"),
-                    )
+                    egui::WidgetInfo::labeled(egui::Role::Label, true, format!("Cursor at {at}"))
                 });
                 let time = style::clock(timing.time_at(song.cursor()).seconds());
                 ui.label(
@@ -292,7 +288,7 @@ pub(crate) fn status_bar(
                 menu.response
                     .on_hover_text(format!("Active layer: {}; click to switch", row.name))
                     .widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, row.name.as_str())
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, row.name.as_str())
                     });
             }
             let selected = song.selection().count();
@@ -345,6 +341,7 @@ mod tests {
         .unwrap();
         song.rename_layer(LayerIndex::new(0), layer_name).unwrap();
         let mut harness = Harness::builder()
+            .allow_missing_glyphs()
             .with_size(egui::vec2(427.0, 180.0))
             .build_ui_state(
                 |ui, song: &mut Song| {

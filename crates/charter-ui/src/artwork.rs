@@ -61,9 +61,9 @@ mod tests {
             size: [1, 1],
             rgba: vec![255, 0, 0, 128],
         });
-        assert_eq!(image.size, [1, 1]);
+        assert_eq!(image.resolution(), [1, 1]);
         assert_eq!(
-            image.pixels[0],
+            image.pixels()[0],
             egui::Color32::from_rgba_unmultiplied(255, 0, 0, 128)
         );
     }

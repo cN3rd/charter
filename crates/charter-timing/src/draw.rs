@@ -90,10 +90,11 @@ pub(crate) fn rows(
                 ),
             };
             let key = rows::float_to_i64((span.start * 100.0).round());
-            let id = ui.id().with(("timing row", key));
+            let id = ui.scope_id().with(("timing row", key));
             let response = ui.interact(rect, id, Sense::click_and_drag());
-            response
-                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, &label));
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::GenericContainer, true, &label)
+            });
             let painter = ui.painter_at(whole);
             let off = frame.issues.iter().find_map(|issue| match *issue {
                 Issue::Bar {

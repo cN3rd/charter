@@ -664,6 +664,7 @@ mod tests {
             unit,
             delta: Vec2::new(0.0, -down),
             phase: TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
             modifiers,
         }
     }
@@ -1012,7 +1013,7 @@ mod tests {
             }],
             Selecting::Replace,
         );
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, (song, actions): &mut (Song, Vec<Action>)| {
                 menu_items(ui, song, (Some(LaneIndex::new(0)), Tick::new(0)), actions);
             },
@@ -1064,6 +1065,7 @@ mod tests {
             delta: vec2(0.0, -10.0),
             modifiers: Modifiers::SHIFT,
             phase: TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
         };
         let mut remainder = 0.0;
         let steps: Vec<i32> =
@@ -1199,16 +1201,20 @@ mod tests {
         // A short sound in one frame and one band.
         frames[3][5] = 255;
         let image = tile_image(&frames, 0, 0).unwrap();
-        assert_eq!(image.size, [Spectrum::BANDS, TILE]);
-        assert_eq!(image.pixels[3 * Spectrum::BANDS + 5], heat(255));
+        assert_eq!(image.resolution(), [Spectrum::BANDS, TILE]);
+        assert_eq!(image.pixels()[3 * Spectrum::BANDS + 5], heat(255));
         assert_eq!(
-            tile_image(&frames, 0, 1).unwrap().size,
+            tile_image(&frames, 0, 1).unwrap().resolution(),
             [Spectrum::BANDS, 10]
         );
         assert!(tile_image(&frames, 0, 2).is_none());
         let coarse = tile_image(&frames, 2, 0).unwrap();
-        assert_eq!(coarse.size[1], (TILE + 10).div_ceil(4));
-        assert_eq!(coarse.pixels[5], heat(255), "the loudest of frames 0 to 3");
+        assert_eq!(coarse.resolution()[1], (TILE + 10).div_ceil(4));
+        assert_eq!(
+            coarse.pixels()[5],
+            heat(255),
+            "the loudest of frames 0 to 3"
+        );
     }
 
     #[test]
@@ -1840,6 +1846,7 @@ mod tests {
             delta: vec2(-20.0, 0.0),
             modifiers: Modifiers::SHIFT,
             phase: TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
         };
         let mut measures = 0.0;
         let mut steps = 0.0;
@@ -1911,6 +1918,8 @@ mod tests {
                     Some(rect.rect)
                 }
                 egui::Shape::Noop
+                | egui::Shape::Band(_)
+                | egui::Shape::Clear(_)
                 | egui::Shape::Vec(_)
                 | egui::Shape::Circle(_)
                 | egui::Shape::Ellipse(_)
@@ -1958,6 +1967,8 @@ mod tests {
                     path.points.first().map(|point| point.y)
                 }
                 egui::Shape::Noop
+                | egui::Shape::Band(_)
+                | egui::Shape::Clear(_)
                 | egui::Shape::Vec(_)
                 | egui::Shape::Circle(_)
                 | egui::Shape::Ellipse(_)
@@ -2041,7 +2052,7 @@ mod tests {
     fn read_only_menu_disables_edits_but_keeps_selection_commands() {
         let mut song = song();
         song.select_all();
-        let mut harness = Harness::builder().build_ui(|ui| {
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
             let mut actions = Vec::new();
             menu_items(
                 ui,
@@ -2114,7 +2125,7 @@ mod tests {
                 .unwrap();
         let mut song = Song::new(document, &[game]);
         song.select_all();
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             move |ui, actions: &mut Vec<Action>| {
                 menu_items(ui, &song, (Some(LaneIndex::new(0)), Tick::new(0)), actions);
             },
@@ -2133,7 +2144,7 @@ mod tests {
 
     #[test]
     fn the_pattern_menu_uses_its_clicked_lane_tick_steps_and_spacing() {
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, actions: &mut Vec<Action>| {
                 patterns(ui, (LaneIndex::new(2), Tick::new(960)), actions);
             },
@@ -2170,6 +2181,7 @@ mod tests {
             actions: Vec<Action>,
         }
         let mut harness = Harness::builder()
+            .allow_missing_glyphs()
             .with_size(vec2(800.0, 600.0))
             .build_ui_state(
                 |ui, state: &mut Drag| {

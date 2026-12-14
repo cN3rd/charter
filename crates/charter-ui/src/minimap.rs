@@ -81,9 +81,10 @@ pub(crate) fn show(
     actions: &mut Vec<Action>,
 ) {
     let response = ui
-        .interact(rect, ui.id().with("minimap"), Sense::click_and_drag())
+        .interact(rect, ui.scope_id().with("minimap"), Sense::click_and_drag())
         .on_hover_text("The whole chart. Click or drag to move the cursor there.");
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Minimap"));
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::GenericContainer, true, "Minimap"));
     let map = Map::of(song, rect, length, reversed);
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, style::LANES_BG);
@@ -289,6 +290,7 @@ mod tests {
         let mut song = song();
         song.jump_to(Tick::new(960));
         let mut harness = Harness::builder()
+            .allow_missing_glyphs()
             .with_size(egui::vec2(200.0, 400.0))
             .build_ui_state(
                 |ui, (song, actions): &mut (Song, Vec<Action>)| {

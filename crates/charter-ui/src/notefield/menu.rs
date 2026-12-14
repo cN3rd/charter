@@ -22,7 +22,7 @@ pub(super) fn menu(
     (field, flip, visible): (&Field, Flip, (Tick, Tick)),
     actions: &mut Vec<Action>,
 ) {
-    let spot_id = ui.id().with("menu spot");
+    let spot_id = ui.scope_id().with("menu spot");
     if response.secondary_clicked()
         && let Some(pos) = ui.input(|input| input.pointer.latest_pos().map(|at| flip.back(at)))
     {
@@ -271,7 +271,7 @@ mod tests {
                 let at = flip.pos(pos2(columns[column].center(), field.view.now_y));
                 let lane = field.lane_at(flip.back(at).x);
                 assert_eq!(lane, None, "{direction:?} {name} must not hit a lane");
-                let mut harness = Harness::builder().build_ui(|ui| {
+                let mut harness = Harness::builder().allow_missing_glyphs().build_ui(|ui| {
                     menu_items(ui, &song, (lane, Tick::new(960)), &mut Vec::new());
                 });
                 harness.run();

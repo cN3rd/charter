@@ -478,8 +478,8 @@ mod tests {
     fn selecting_two_anchors_loops_their_span_and_layout_switch_keeps_the_focus() {
         let mut harness = timing_harness();
         let first = row_point(&harness, 0);
-        let last = row_point(&harness, 1920);
         click(&mut harness, first, Modifiers::NONE);
+        let last = row_point(&harness, 1920);
         click(&mut harness, last, Modifiers::SHIFT);
         harness.key_press_modifiers(Modifiers::SHIFT, Key::L);
         harness.step();
@@ -601,6 +601,7 @@ mod tests {
             delta: vec2(0.0, up),
             modifiers,
             phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
         };
         let ctrl = Modifiers::COMMAND;
         assert_eq!(nudge_notches(&[wheel(1.0, Modifiers::NONE)]), None);

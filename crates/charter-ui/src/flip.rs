@@ -477,6 +477,8 @@ mod tests {
             let circle = output.shapes.iter().find_map(|shape| match &shape.shape {
                 Shape::Circle(circle) => Some(circle),
                 Shape::Noop
+                | Shape::Band(_)
+                | Shape::Clear(_)
                 | Shape::Vec(_)
                 | Shape::Ellipse(_)
                 | Shape::LineSegment { .. }

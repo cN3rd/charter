@@ -153,7 +153,7 @@ pub(super) fn frequencies(
             .tex_manager()
             .read()
             .meta(texture)
-            .map_or(TILE, |meta| meta.size[1]);
+            .map_or(TILE, |meta| meta.resolution[1]);
         let (start, end) = tile_span(level, index, rows_held);
         let rect = Rect::from_x_y_ranges(strip, view.y_of(start)..=view.y_of(end));
         painter.image(texture, rect);

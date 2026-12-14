@@ -274,7 +274,7 @@ fn status_bar(ui: &mut Ui) {
 )]
 fn play_button(ui: &mut Ui) {
     let (rect, response) = ui.allocate_exact_size(vec2(24.0, 20.0), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Play"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Play"));
     let look = ui.style().interact(&response);
     ui.painter()
         .rect_filled(rect, look.corner_radius, look.weak_bg_fill);

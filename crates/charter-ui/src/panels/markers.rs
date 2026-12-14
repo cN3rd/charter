@@ -109,6 +109,7 @@ mod tests {
             &[&charter_stepmania::Plugin],
         );
         let mut harness = Harness::builder()
+            .allow_missing_glyphs()
             .with_size(egui::vec2(650.0, 900.0))
             .build_ui_state(
                 |ui, (song, draft, actions): &mut (Song, Option<String>, Vec<Action>)| {

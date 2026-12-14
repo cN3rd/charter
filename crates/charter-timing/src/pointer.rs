@@ -605,7 +605,11 @@ mod tests {
             panic!("expected audio nudge: {:?}", harness.state().commands);
         };
         assert_eq!(ticks, &[Tick::new(960)]);
-        assert!((by.seconds() - 0.125).abs() < 1e-4);
+        assert!(
+            (by.seconds() - 0.125).abs() < 1e-4,
+            "nudge was {} seconds",
+            by.seconds()
+        );
         assert!(!merge);
         assert_eq!(harness.state().window.focus, Some(Tick::new(960)));
     }
@@ -614,8 +618,8 @@ mod tests {
     fn shift_click_selects_the_run_and_delete_emits_one_unsync() {
         let mut harness = timing_harness();
         let first = row_point(&harness, 0);
-        let last = row_point(&harness, 1920);
         click(&mut harness, first, Modifiers::NONE);
+        let last = row_point(&harness, 1920);
         click(&mut harness, last, Modifiers::SHIFT);
         assert_eq!(
             harness.state().window.selection,
@@ -828,9 +832,9 @@ mod tests {
                 modifiers: Modifiers::NONE,
             });
         }
-        harness.step();
+        harness.run();
         harness.get_by_label("Double tempo").click();
-        harness.step();
+        harness.run();
         assert_eq!(
             harness.state().commands,
             [Command::Edit(Edit::Scale {
@@ -876,9 +880,9 @@ mod tests {
                 modifiers: Modifiers::NONE,
             });
         }
-        harness.step();
+        harness.run();
         harness.get_by_label("Select to the end").click();
-        harness.step();
+        harness.run();
         assert_eq!(
             harness.state().window.selection,
             [Tick::new(960), Tick::new(1920)]
@@ -892,9 +896,9 @@ mod tests {
                 modifiers: Modifiers::NONE,
             });
         }
-        harness.step();
+        harness.run();
         harness.get_by_label("Remove").click();
-        harness.step();
+        harness.run();
         assert_eq!(
             harness.state().commands,
             [Command::Edit(Edit::Unsync(vec![
@@ -985,9 +989,9 @@ mod tests {
                 modifiers: Modifiers::NONE,
             });
         }
-        harness.step();
+        harness.run();
         harness.get_by_label("Play from a beat before").click();
-        harness.step();
+        harness.run();
         assert_eq!(
             harness.state().commands,
             [Command::Audition(ResolvedTime::from_seconds(0.0).unwrap())]
@@ -1007,9 +1011,9 @@ mod tests {
                 modifiers: Modifiers::NONE,
             });
         }
-        harness.step();
+        harness.run();
         harness.get_by_label("Select to the start").click();
-        harness.step();
+        harness.run();
         assert_eq!(
             harness.state().window.selection,
             [Tick::new(0), Tick::new(960)]

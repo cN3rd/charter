@@ -223,7 +223,7 @@ pub(crate) fn show(
 ) -> Option<Answer> {
     let games = games(plugins);
     let mut answer = None;
-    let id = egui::Id::new("new song");
+    let id = egui::Id::unique("new song");
     // Pinned from the top, so the dialog stays put as a game's fields change its height.
     let top = ((ui.ctx().content_rect().height() - TALLEST) / 2.0).max(24.0);
     let area = egui::Modal::default_area(id).anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, top));
@@ -582,7 +582,7 @@ fn levels(ui: &mut Ui, draft: &mut Draft, difficulties: &Difficulties) {
                     .desired_width(ui.available_width());
                 ui.add_enabled(on, field).widget_info(|| {
                     egui::WidgetInfo::labeled(
-                        egui::WidgetType::TextEdit,
+                        egui::Role::TextInput,
                         on,
                         format!("{level} chart name"),
                     )
@@ -602,6 +602,7 @@ mod tests {
     fn a_new_song_can_be_created_in_a_narrow_window() {
         let plugins: &[&dyn RulesetPlugin] = &[&charter_stepmania::Plugin];
         let mut harness = Harness::builder()
+            .allow_missing_glyphs()
             .with_size(egui::vec2(400.0, 300.0))
             .build_ui_state(
                 move |ui, draft: &mut Draft| {
@@ -627,6 +628,7 @@ mod tests {
         };
         let plugins: &[&dyn RulesetPlugin] = &[&charter_stepmania::Plugin];
         let mut harness = Harness::builder()
+            .allow_missing_glyphs()
             .with_size(egui::vec2(800.0, 600.0))
             .build_ui_state(
                 move |ui, draft: &mut Draft| {
@@ -800,7 +802,7 @@ mod tests {
 
     #[test]
     fn a_dialog_without_a_game_explains_why_it_cannot_create_a_song() {
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, draft: &mut Draft| {
                 show(ui, &[], draft, false);
             },
@@ -820,7 +822,7 @@ mod tests {
     #[test]
     fn removing_the_chosen_audio_restores_the_placeholder_on_creation() {
         let plugins: &[&dyn RulesetPlugin] = &[&charter_stepmania::Plugin];
-        let mut harness = Harness::builder().build_ui_state(
+        let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             move |ui, draft: &mut Draft| {
                 show(ui, plugins, draft, false);
             },

@@ -350,7 +350,7 @@ pub fn primary(text: &str) -> egui::Button<'_> {
 fn named(ui: &Ui, response: egui::Response, name: &str, on: Option<bool>) -> egui::Response {
     let enabled = ui.is_enabled();
     response.widget_info(|| {
-        let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name);
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Button, enabled, name);
         info.selected = on;
         info
     });
@@ -402,9 +402,7 @@ pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> egui::Response {
     }
     let state = *on;
     let enabled = ui.is_enabled();
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, state, name)
-    });
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, state, name));
     if ui.is_rect_visible(rect) {
         let lit = ui.ctx().animate_bool_responsive(response.id, *on);
         // Off is a dark well like an empty checkbox, outlined at 3:1 against the panels so it can
@@ -530,9 +528,7 @@ pub fn check(ui: &mut Ui, on: &mut bool, text: &str) -> egui::Response {
         response.mark_changed();
     }
     let (state, enabled) = (*on, ui.is_enabled());
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, state, text)
-    });
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, state, text));
     if ui.is_rect_visible(rect) {
         let square = egui::Rect::from_min_size(
             egui::pos2(rect.left(), rect.center().y - square_w / 2.0),
@@ -650,7 +646,7 @@ fn fold_header(
         }
         let enabled = ui.is_enabled();
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, enabled, text)
+            egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, enabled, text)
         });
         let expanded = fold.is_open();
         // A disclosure, as screen readers announce folds, rather than egui's plain button, and

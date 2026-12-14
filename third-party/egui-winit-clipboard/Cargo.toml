@@ -1,0 +1,12 @@
+[package]
+name = "egui-winit-clipboard"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.95"
+
+[lints.rust]
+unsafe_code = "warn"
+
+[dependencies]
+egui-winit = "0.38"

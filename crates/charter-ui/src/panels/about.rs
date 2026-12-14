@@ -111,8 +111,9 @@ mod tests {
 
     #[test]
     fn the_window_shows_the_commit_version_licence_and_credits_and_closes() {
-        let mut harness =
-            Harness::builder().build_ui_state(|ui, open: &mut bool| about(ui.ctx(), open), true);
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .build_ui_state(|ui, open: &mut bool| about(ui.ctx(), open), true);
         harness.run();
         let Some(commit) = option_env!("CHARTER_COMMIT") else {
             panic!("Cargo builds must identify their commit, or mark it unknown");

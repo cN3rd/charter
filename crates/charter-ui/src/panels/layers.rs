@@ -22,7 +22,7 @@ pub(super) fn layers(ui: &mut Ui, song: &Song, drafts: &mut SongDrafts, actions:
         );
         let row_response = ui.interact(
             hover_rect,
-            ui.id().with(("layer row", index.get())),
+            ui.scope_id().with(("layer row", index.get())),
             egui::Sense::click(),
         );
         let hovered = ui.rect_contains_pointer(hover_rect);
@@ -43,7 +43,7 @@ pub(super) fn layers(ui: &mut Ui, song: &Song, drafts: &mut SongDrafts, actions:
                         let handle = ui
                             .add_enabled_ui(editable, |ui| {
                                 ui.dnd_drag_source(
-                                    ui.id().with(("layer", index.get())),
+                                    ui.scope_id().with(("layer", index.get())),
                                     index,
                                     |ui| {
                                         ui.label(
@@ -62,7 +62,7 @@ pub(super) fn layers(ui: &mut Ui, song: &Song, drafts: &mut SongDrafts, actions:
                             .on_disabled_hover_text(why);
                         handle.response.widget_info(|| {
                             egui::WidgetInfo::labeled(
-                                egui::WidgetType::Button,
+                                egui::Role::Button,
                                 true,
                                 format!("Reorder {}", row.name),
                             )
@@ -94,7 +94,7 @@ pub(super) fn layers(ui: &mut Ui, song: &Song, drafts: &mut SongDrafts, actions:
                             .on_disabled_hover_text(why);
                         view.widget_info(|| {
                             egui::WidgetInfo::labeled(
-                                egui::WidgetType::Button,
+                                egui::Role::Button,
                                 true,
                                 format!("Cycle visibility of {}", row.name),
                             )
@@ -133,7 +133,7 @@ pub(super) fn layers(ui: &mut Ui, song: &Song, drafts: &mut SongDrafts, actions:
                             .on_disabled_hover_text(why);
                         lock.widget_info(|| {
                             egui::WidgetInfo::selected(
-                                egui::WidgetType::Button,
+                                egui::Role::Button,
                                 editable,
                                 row.locked,
                                 format!("Lock {}", row.name),
@@ -155,7 +155,7 @@ pub(super) fn layers(ui: &mut Ui, song: &Song, drafts: &mut SongDrafts, actions:
                         palette.response.clone().on_disabled_hover_text(why);
                         palette.response.widget_info(|| {
                             egui::WidgetInfo::labeled(
-                                egui::WidgetType::Button,
+                                egui::Role::Button,
                                 true,
                                 format!("Colour of {}", row.name),
                             )
@@ -175,7 +175,7 @@ pub(super) fn layers(ui: &mut Ui, song: &Song, drafts: &mut SongDrafts, actions:
                                         .on_disabled_hover_text(why);
                                     edit.widget_info(|| {
                                         egui::WidgetInfo::labeled(
-                                            egui::WidgetType::TextEdit,
+                                            egui::Role::TextInput,
                                             true,
                                             format!("Rename {}", row.name),
                                         )
@@ -211,7 +211,7 @@ pub(super) fn layers(ui: &mut Ui, song: &Song, drafts: &mut SongDrafts, actions:
                                         ui.add(egui::Label::new(text).sense(egui::Sense::click()));
                                     label.widget_info(|| {
                                         egui::WidgetInfo::labeled(
-                                            egui::WidgetType::Button,
+                                            egui::Role::Button,
                                             true,
                                             format!("Layer {}", row.name),
                                         )
@@ -243,11 +243,7 @@ pub(super) fn layers(ui: &mut Ui, song: &Song, drafts: &mut SongDrafts, actions:
             })
             .inner;
         drag.response.widget_info(|| {
-            egui::WidgetInfo::labeled(
-                egui::WidgetType::Button,
-                true,
-                format!("Layer row {}", row.name),
-            )
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Layer row {}", row.name))
         });
         row_response.clone().on_hover_text(format!(
             "{} · {} notes{}{}{}",
@@ -290,8 +286,9 @@ pub(super) fn layers(ui: &mut Ui, song: &Song, drafts: &mut SongDrafts, actions:
             .find(|(_, row)| row.name == name.as_str())
         {
             let index = LayerIndex::new(index);
-            let modal =
-                egui::Modal::new(egui::Id::new("delete layer notes")).show(ui.ctx(), |modal_ui| {
+            let modal = egui::Modal::new(egui::Id::unique("delete layer notes")).show(
+                ui.ctx(),
+                |modal_ui| {
                     modal_ui.heading(format!("Delete {}?", row.name));
                     modal_ui.label(format!("This layer has {} notes.", row.notes));
                     modal_ui.horizontal(|buttons| {
@@ -316,7 +313,8 @@ pub(super) fn layers(ui: &mut Ui, song: &Song, drafts: &mut SongDrafts, actions:
                             drafts.deleting_layer = None;
                         }
                     });
-                });
+                },
+            );
             if modal.should_close() {
                 drafts.deleting_layer = None;
             }
@@ -367,9 +365,7 @@ fn layer_palette(ui: &mut Ui, index: LayerIndex, current: LayerColour, actions: 
                 let name = format!("{colour:?}");
                 let response = ui.add(egui::Button::new(" ").min_size(egui::vec2(24.0, 24.0)));
                 paint_swatch(ui, response.rect.center(), colour, colour == current);
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name)
-                });
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
                 if response.on_hover_text(&name).clicked() {
                     actions.push(Action::RecolourLayer(index, colour));
                     ui.close();
@@ -502,6 +498,7 @@ mod tests {
             &[&charter_stepmania::Plugin],
         );
         let mut harness = Harness::builder()
+            .allow_missing_glyphs()
             .with_size(egui::vec2(650.0, 900.0))
             .build_ui_state(
                 |ui, (song, drafts, actions): &mut (Song, SongDrafts, Vec<Action>)| {
