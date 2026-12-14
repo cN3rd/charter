@@ -51,14 +51,14 @@ symphonia-wrap = { path = "third-party/symphonia-wrap" }
 rustfft = "6"
 rubato = "5"
 # Pure Rust, no unsafe; its wide-range keylock keeps pitch from a quarter to twice the speed.
-timestretch = "0.15"
+timestretch = "0.17"
 # ponytail: blocking, rustls; model weights download once per tracker, with no runtime needed.
 ureq = "3"
-sha2 = "0.10.9"
+sha2 = "0.11.3"
 # The version and features burn's PyTorch reader already builds, so the binary has one zip.
 # ponytail: FFmpeg release ZIPs use stored or deflated entries; enable another codec only if a
 # release needs one.
-zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # Already pulled in by `zip` above; used directly to decompress Linux/macOS `.tar.gz` tool releases.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 audioadapter-buffers = "5"
@@ -88,7 +88,7 @@ system-fonts = "0.1"
 egui_kittest = "0.38"
 # ponytail: std only; the fork and timeout features pull in a temp-file runner the sans-io tests
 # do not need.
-proptest = { version = "1.11", default-features = false, features = ["std"] }
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 symphonia = { version = "0.6", default-features = false, features = [
     "opt-simd",
     "all-meta",

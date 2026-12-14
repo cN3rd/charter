@@ -12,6 +12,18 @@ use std::time::{Duration, Instant};
 use charter_session::Ticket;
 use sha2::{Digest, Sha256};
 
+/// Lowercase hexadecimal representation of a digest.
+#[expect(clippy::expect_used, reason = "formatting into a String cannot fail")]
+pub(crate) fn sha256_hex(digest: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    let mut hex = String::with_capacity(digest.len().saturating_mul(2));
+    for byte in digest {
+        write!(&mut hex, "{byte:02x}").expect("formatting into a String cannot fail");
+    }
+    hex
+}
+
 /// The operating system families charter knows how to install external tools on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Platform {
@@ -419,7 +431,7 @@ pub(crate) fn copy_verified(
     if length.is_some_and(|length| length > 0 && read != length) {
         return Err(format!("incomplete {label} download"));
     }
-    if format!("{:x}", hash.finalize()) != expected_sha256 {
+    if sha256_hex(&hash.finalize()) != expected_sha256 {
         return Err(format!(
             "the {label} download checksum does not match the published value"
         ));
@@ -453,7 +465,10 @@ pub(crate) fn extract_zip_binary(
         let entry = zip
             .by_index(index)
             .map_err(|why| format!("cannot read the {label} ZIP: {why}"))?;
-        if match_entry(entry.name()) {
+        let name = entry
+            .name()
+            .map_err(|why| format!("cannot read the {label} ZIP entry name: {why}"))?;
+        if match_entry(&name) {
             found = Some(index);
             break;
         }
@@ -869,6 +884,45 @@ mod tests {
         let mut gz = GzEncoder::new(Vec::new(), Compression::default());
         gz.write_all(&raw).unwrap();
         gz.finish().unwrap()
+    }
+
+    #[test]
+    fn verified_copy_accepts_the_published_lowercase_sha256() {
+        let mut output = Vec::new();
+        copy_verified(
+            &mut Cursor::new(b"weights"),
+            &mut output,
+            "9a129038d9a00aed0cf6a7ea059ca50a813449061ab87848cf1a13eafdf33b2c",
+            Some(7),
+            7,
+            "weights",
+            || true,
+            |_| true,
+        )
+        .unwrap();
+        assert_eq!(output, b"weights");
+    }
+
+    #[test]
+    fn zip_extracts_the_matching_binary_entry() {
+        let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        archive
+            .start_file("release/tool", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(b"binary").unwrap();
+        let archive = archive.finish().unwrap();
+
+        let mut output = Vec::new();
+        extract_zip_binary(
+            archive,
+            &mut output,
+            |name| name == "release/tool",
+            1024,
+            "tool",
+            "tool",
+        )
+        .unwrap();
+        assert_eq!(output, b"binary");
     }
 
     #[test]

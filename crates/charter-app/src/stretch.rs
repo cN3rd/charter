@@ -1,58 +1,45 @@
 //! Slowed or sped-up playback: the song's audio stretched in time as kira plays it, keeping its
-//! pitch by timestretch's wide-range keylock, a phase vocoder locked across the whole spectrum,
-//! or letting it follow the speed like tape. The metronome and note ticks are mixed in after, at
-//! their own speed and pitch. kira pulls the frames from [`Stretched`] on its decoding thread, so
-//! the stretching runs ahead of playback rather than before it.
+//! pitch by timestretch's keylock, or letting it follow the speed like tape. The metronome and
+//! note ticks are mixed in after, at their own speed and pitch. kira pulls the frames from
+//! [`Stretched`] on its decoding thread, so the stretching runs ahead of playback rather than
+//! before it.
 
-use std::convert::Infallible;
 use std::sync::Arc;
 
 use charter_audio::{Clicks, Gain, Track};
 use kira::Frame;
 use kira::sound::streaming::Decoder;
-use timestretch::engine::{Engine, EngineConfig, EngineHandles, EngineProfile};
+use timestretch::{
+    Parameters, PreparedSession, ProcessStatus, SessionConfig, SessionError, SourceAccess,
+    StreamSession, TempoRate, Transport,
+};
 
 /// The slowest and fastest the stretcher keeps the pitch at; past them, pitch follows speed.
 const SLOWEST: f64 = 0.1;
 /// Fastest playback rate that the pitch-preserving stretcher supports.
 const FASTEST: f64 = 2.0;
+/// Frames each call to [`Decoder::decode`] makes.
+const CHUNK: usize = 1024;
+/// Processing stages each [`StreamSession::advance`] may run before the host checks for output.
+const WORK_QUOTA: usize = 4;
+/// Where the first calibration click sits in its otherwise silent source, in frames.
+const CLICK_AT: usize = 4096;
+/// Source frames between calibration clicks: a few more each time, so they land at different
+/// places in the stretcher's hops and their mean is not one hop's.
+const CLICK_SPACING: usize = 4096;
+/// How many calibration clicks the lead is measured from.
+const CLICKS: usize = 16;
+/// How long a calibration click lasts, in frames.
+const CLICK_LENGTH: usize = 256;
+
 /// Whether stretched audio keeps its pitch or lets it follow its speed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pitch {
-    /// The song sounds at its own pitch, by the wide-range keylock.
+    /// The song sounds at its own pitch, by timestretch's keylock.
     Kept,
     /// The song's pitch rises and falls with its speed, like tape.
     FollowsSpeed,
 }
-
-impl Pitch {
-    /// The engine profile playing it.
-    const fn profile(self) -> EngineProfile {
-        match self {
-            Self::Kept => EngineProfile::WideKeylock,
-            Self::FollowsSpeed => EngineProfile::Tape,
-        }
-    }
-
-    /// The slowest and fastest one engine plays. timestretch's wide head clamps its ratio at 2
-    /// whatever rate it is asked for, so slower rates chain engines, each playing the last one's
-    /// output; tape reaches the engine's own range.
-    const fn stage_range(self) -> (f64, f64) {
-        match self {
-            Self::Kept => (0.5, 2.0),
-            Self::FollowsSpeed => (0.25, 4.0),
-        }
-    }
-}
-/// Frames each call to [`Decoder::decode`] makes, and each stage renders at a time.
-const CHUNK: usize = 1024;
-/// Source frames handed to the first stage at a time.
-const FEED: usize = 4096;
-/// Where the calibration click sits in its otherwise silent source, in frames: past the
-/// stretcher's lookahead, so the click is heard whole.
-const CLICK_AT: usize = 4096;
-/// How long the calibration click lasts, in frames.
-const CLICK_LENGTH: usize = 256;
 
 /// Whether playing at `rate` times the audio's speed can keep its pitch: at any other speed than
 /// its own, within what the stretcher reaches.
@@ -61,268 +48,256 @@ pub(crate) fn keeps_pitch(rate: f64) -> bool {
     (rate - 1.0).abs() > 1e-9 && (SLOWEST..=FASTEST).contains(&rate)
 }
 
-/// The rates of the engines that play at `rate` between them, each within an engine's reach.
-fn stage_rates(rate: f64, pitch: Pitch) -> Vec<f64> {
-    let (slowest, fastest) = pitch.stage_range();
-    let mut rates = Vec::new();
-    let mut left = rate;
-    while left < slowest - 1e-9 && rates.len() < 8 {
-        rates.push(slowest);
-        left /= slowest;
-    }
-    while left > fastest + 1e-9 && rates.len() < 8 {
-        rates.push(fastest);
-        left /= fastest;
-    }
-    rates.push(left);
-    rates
-}
+/// A measured lead and the speed and sample rate used to measure it.
+type CachedLead = ((u64, u32), f64);
 
-/// The first engine's source cursor and end-of-stream phase.
-enum SourceFeed {
-    /// Next unread source frame.
-    Feeding(usize),
-    /// The source has accepted its end-of-stream marker.
-    Finished,
-}
-
-/// Engines in a row, the first fed source frames and each later one fed the one before's output.
-struct Chain {
-    /// The engines, first to last.
-    stages: Vec<EngineHandles>,
-    /// The tempo rate each engine plays at.
-    rates: Vec<f64>,
-    /// Output of each engine but the last, rendered and not yet taken by the next.
-    carried: Vec<Vec<f32>>,
-    /// Cursor and end-of-stream state for the first engine's source.
-    feed: SourceFeed,
-}
-
-impl Chain {
-    /// Engines playing `rates` in turn at `sample_rate` with `pitch`, unless an engine cannot
-    /// take it.
-    fn new(rates: &[f64], sample_rate: u32, pitch: Pitch) -> Option<Self> {
-        let stages = rates
-            .iter()
-            .map(|&rate| {
-                let mut handles = Engine::build(EngineConfig {
-                    sample_rate,
-                    channels: 2,
-                    profile: pitch.profile(),
-                    initial_tempo_rate: rate,
-                    ..EngineConfig::default()
-                })
-                .ok()?;
-                handles.source.set_track_position(0);
-                Some(handles)
-            })
-            .collect::<Option<Vec<_>>>()?;
-        Some(Self {
-            carried: vec![Vec::new(); stages.len()],
-            stages,
-            rates: rates.to_vec(),
-            feed: SourceFeed::Feeding(0),
-        })
-    }
-
-    /// Restart the first source at the chosen source frame.
-    fn start(&mut self, at: usize) {
-        self.feed = SourceFeed::Feeding(at);
-        if let Some(first) = self.stages.first_mut() {
-            first
-                .source
-                .set_track_position(u64::try_from(at).unwrap_or(u64::MAX));
-        }
-    }
-
-    /// Renders the next [`CHUNK`] frames, interleaved, into `out`, taking source frames from
-    /// `frames`, and closing the first source once all frames have been handed off.
-    fn render(&mut self, frames: &[[f32; 2]], out: &mut [f32]) {
-        let last = self.stages.len().saturating_sub(1);
-        self.fill(last, frames);
-        if let Some(stage) = self.stages.get_mut(last) {
-            stage.processor.process(out);
-        }
-    }
-
-    /// Gives engine `index` what its next chunk needs: source frames for the first, the output
-    /// of the one before for the rest.
-    fn fill(&mut self, index: usize, frames: &[[f32; 2]]) {
-        let Some(&rate) = self.rates.get(index) else {
-            return;
-        };
-        if index == 0 {
-            let Some(stage) = self.stages.first_mut() else {
-                return;
-            };
-            let source = &mut stage.source;
-            if let SourceFeed::Feeding(mut at) = self.feed {
-                while at < frames.len()
-                    && source.occupied_frames() < source.demand_hint(CHUNK, rate)
-                {
-                    let end = at.saturating_add(FEED).min(frames.len());
-                    let taken = source.push(frames.get(at..end).unwrap_or_default().as_flattened());
-                    if taken == 0 {
-                        break;
-                    }
-                    at = at.saturating_add(taken);
-                }
-                self.feed = if at >= frames.len() && source.finish() {
-                    SourceFeed::Finished
-                } else {
-                    SourceFeed::Feeding(at)
-                };
-            }
-            return;
-        }
-        let before = index.saturating_sub(1);
-        loop {
-            let (Some(downstream), Some(waiting)) =
-                (self.stages.get(index), self.carried.get(index))
-            else {
-                return;
-            };
-            if downstream.source.occupied_frames() >= downstream.source.demand_hint(CHUNK, rate) {
-                return;
-            }
-            if waiting.is_empty() {
-                self.fill(before, frames);
-                let mut chunk = [0.0; CHUNK * 2];
-                if let Some(upstream) = self.stages.get_mut(before) {
-                    upstream.processor.process(&mut chunk);
-                }
-                if let Some(rendered) = self.carried.get_mut(index) {
-                    rendered.extend_from_slice(&chunk);
-                }
-            }
-            let (Some(stage), Some(carried)) =
-                (self.stages.get_mut(index), self.carried.get_mut(index))
-            else {
-                return;
-            };
-            let taken = stage.source.push(carried);
-            if taken == 0 {
-                return;
-            }
-            carried.drain(..taken.saturating_mul(2).min(carried.len()));
-        }
-    }
-}
-
-/// A measured lead and the speed, sample rate, and pitch used to measure it.
-type CachedLead = ((u64, u32, Pitch), f64);
 /// Calibration measurements kept by one player across plays.
 #[derive(Default)]
 pub(crate) struct LeadCache {
     // ponytail: one entry per speed and sample rate played, a handful a session; bound it if
     // speeds ever become continuous.
-    /// The leads measured for each speed, sample rate and pitch.
+    /// The leads measured for each speed and sample rate.
     leads: Vec<CachedLead>,
 }
 
 impl LeadCache {
-    /// Reuse a previous calibration for this engine configuration.
-    fn known_lead(&mut self, rate: f64, sample_rate: u32, pitch: Pitch) -> Option<f64> {
-        let key = (rate.to_bits(), sample_rate, pitch);
+    /// How far ahead of its output the keylock at `rate` and `sample_rate` sounds, measured on
+    /// first use.
+    fn known_lead(&mut self, rate: f64, sample_rate: u32) -> Option<f64> {
+        let key = (rate.to_bits(), sample_rate);
         if let Some((_, known)) = self.leads.iter().find(|(found, _)| *found == key) {
             return Some(*known);
         }
-        let measured = lead(&stage_rates(rate, pitch), sample_rate, pitch)?;
+        let measured = lead(rate, sample_rate)?;
         self.leads.push((key, measured));
         Some(measured)
     }
 }
 
-/// How far ahead of where its output says the stretcher at `rates` plays, in source frames:
-/// found by playing a click through a fresh chain like it and hearing where it lands, since the
-/// phase vocoder's window and the chaining move the audio by an amount timestretch does not
-/// report.
-fn lead(rates: &[f64], sample_rate: u32, pitch: Pitch) -> Option<f64> {
-    let mut chain = Chain::new(rates, sample_rate, pitch)?;
-    let rate: f64 = rates.iter().product();
-    let mut click = vec![[0.0; 2]; CLICK_AT.saturating_mul(2)];
-    // A burst of 2 kHz, where transients are heard: the vocoder moves the lowest band apart.
+/// How far ahead of where its output says the keylock at `rate` plays, in source frames: found
+/// by playing clicks through a keylock like it and hearing where they land. timestretch reports
+/// its startup and seek latency, but its phase vocoder still moves a transient by an amount that
+/// depends on the speed, which it does not.
+fn lead(rate: f64, sample_rate: u32) -> Option<f64> {
+    let starts: Vec<usize> = (0..CLICKS)
+        .map(|n| {
+            CLICK_AT.saturating_add(
+                n.saturating_mul(CLICK_SPACING.saturating_add(n.saturating_mul(97))),
+            )
+        })
+        .collect();
+    let mut source = vec![[0.0; 2]; starts.last()?.saturating_add(CLICK_SPACING)];
+    // Hard-edged bursts of 2 kHz, like a struck drum: the vocoder smears a soft onset otherwise.
     let hertz = 2000.0 / f64::from(sample_rate);
-    for (offset, frame) in click
-        .iter_mut()
-        .skip(CLICK_AT)
-        .take(CLICK_LENGTH)
-        .enumerate()
-    {
-        let at = frame_index_as_f64(offset);
-        let envelope =
-            0.5 - 0.5 * (at / frame_index_as_f64(CLICK_LENGTH) * std::f64::consts::TAU).cos();
-        *frame = [narrow(envelope * (at * hertz * std::f64::consts::TAU).sin()); 2];
-    }
-    let frames = frame_index_from_f64((frame_index_as_f64(CLICK_AT) * 1.5 / rate).ceil());
-    let (mut energy, mut weighted) = (0.0, 0.0);
-    let mut out = [0.0; CHUNK * 2];
-    let mut at = 0;
-    while at < frames {
-        chain.render(&click, &mut out);
-        for [left, _] in out.as_chunks::<2>().0 {
-            let power = f64::from(*left).powi(2);
-            energy += power;
-            weighted += power * frame_index_as_f64(at);
-            at = at.saturating_add(1);
+    for &start in &starts {
+        for (offset, frame) in source.iter_mut().skip(start).take(CLICK_LENGTH).enumerate() {
+            let at = frame_index_as_f64(offset);
+            *frame = [narrow((at * hertz * std::f64::consts::TAU).sin()); 2];
         }
     }
-    let heard = weighted / energy;
-    heard.is_finite().then(|| {
-        frame_index_as_f64(CLICK_AT) + frame_index_as_f64(CLICK_LENGTH) / 2.0 - heard * rate
-    })
+    let mut keylock = Keylock::new(&source, sample_rate, rate, 0.0).ok()?;
+    let achieved = keylock.rate;
+    keylock.start(source.len(), 0.0).ok()?;
+    let length = frame_index_from_f64((frame_index_as_f64(source.len()) / achieved).ceil());
+    let mut out = Vec::with_capacity(length.saturating_add(CHUNK));
+    while out.len() < length {
+        out.extend(keylock.render(&source).ok()?);
+    }
+    let reach = frame_index_as_f64(CLICK_SPACING) / 2.0 / achieved;
+    let leads = starts.iter().map(|&start| {
+        let centre = frame_index_as_f64(start) + frame_index_as_f64(CLICK_LENGTH) / 2.0;
+        let expected = centre / achieved;
+        let (energy, weighted) = out
+            .iter()
+            .enumerate()
+            .skip(frame_index_from_f64(expected - reach))
+            .take(frame_index_from_f64(2.0 * reach))
+            .fold((0.0, 0.0), |(energy, weighted), (at, [left, _])| {
+                let power = f64::from(*left).powi(2);
+                (energy + power, weighted + power * frame_index_as_f64(at))
+            });
+        centre - weighted / energy * achieved
+    });
+    // Where a transient lands wobbles with its place among the vocoder's hops; the middle of the
+    // extremes keeps every one closest to the playhead.
+    let (earliest, latest) = leads.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), lead| {
+        (lo.min(lead), hi.max(lead))
+    });
+    let lead = f64::midpoint(earliest, latest);
+    lead.is_finite().then_some(lead)
 }
 
-// ponytail: stretched audio plays 0.6 to 2.3 dB quieter than the source; make it up with gain if
-// switching speeds is heard as a drop.
+/// The song kept at its pitch by a timestretch session, started where its output sounds the
+/// right source frame.
+struct Keylock {
+    /// The session, fed from the song's frames.
+    session: StreamSession,
+    /// Source frames played per output frame, as the session achieved it.
+    rate: f64,
+    /// How far ahead of its output the session sounds, in source frames.
+    lead: f64,
+    /// Silent output frames to play before the session's, when the lead reaches before the
+    /// song's start.
+    silence: usize,
+}
+
+impl Keylock {
+    /// A session playing `frames` at `sample_rate` at `rate` times their speed, `lead` frames
+    /// ahead of its output.
+    fn new(
+        frames: &[[f32; 2]],
+        sample_rate: u32,
+        rate: f64,
+        lead: f64,
+    ) -> Result<Self, SessionError> {
+        let session = PreparedSession::new(SessionConfig {
+            source_sample_rate: sample_rate,
+            output_sample_rate: sample_rate,
+            channels: 2,
+            source_access: SourceAccess::Seekable,
+            source_frames: Some(
+                u64::try_from(frames.len()).map_err(|_too_long| SessionError::InvalidFormat)?,
+            ),
+            parameters: Parameters::keylock(TempoRate::new(rate)?),
+            ..SessionConfig::default()
+        })?
+        .activate();
+        Ok(Self {
+            rate: session.applied_parameters().tempo(),
+            session,
+            lead,
+            silence: 0,
+        })
+    }
+
+    /// Carries on so the next output frame sounds source frame `from` of `length`.
+    fn start(&mut self, length: usize, from: f64) -> Result<(), SessionError> {
+        let feed = from - self.lead;
+        self.silence = frame_index_from_f64((-feed / self.rate).round().max(0.0));
+        // Nothing sounds past the end, however far ahead the keylock plays.
+        let feed = if from >= frame_index_as_f64(length) {
+            length
+        } else {
+            frame_index_from_f64(feed.round().max(0.0)).min(length)
+        };
+        // A seek is a paused transaction; the end of the song leaves the session stopped.
+        self.session.set_transport(Transport::Paused);
+        self.session
+            .seek(u64::try_from(feed).map_err(|_too_long| SessionError::InvalidFormat)?)?;
+        self.session.set_transport(Transport::Playing);
+        Ok(())
+    }
+
+    /// The next [`CHUNK`] frames of `frames` stretched, silent past their end.
+    fn render(&mut self, frames: &[[f32; 2]]) -> Result<Vec<[f32; 2]>, SessionError> {
+        let quiet = self.silence.min(CHUNK);
+        self.silence = self.silence.saturating_sub(quiet);
+        let mut out = vec![[0.0; 2]; quiet];
+        let mut block = [0.0; CHUNK * 2];
+        while out.len() < CHUNK && !self.session.finished() {
+            let wanted = block
+                .get_mut(..CHUNK.saturating_sub(out.len()).saturating_mul(2))
+                .ok_or(SessionError::InvalidState)?;
+            let stamp = self.session.read_output(wanted)?;
+            if stamp.frames > 0 {
+                // kira takes the frames now, so they count as delivered.
+                self.session.acknowledge(stamp.consumed(stamp.frames)?)?;
+                out.extend(wanted.as_chunks::<2>().0.iter().take(stamp.frames));
+                continue;
+            }
+            match self.session.advance(WORK_QUOTA).status {
+                ProcessStatus::NeedSource => {
+                    let request = self
+                        .session
+                        .source_request()
+                        .ok_or(SessionError::InvalidState)?;
+                    let start = usize::try_from(request.start_frame)
+                        .map_err(|_too_long| SessionError::InvalidFormat)?;
+                    let source = start
+                        .checked_add(request.frames)
+                        .and_then(|end| frames.get(start..end))
+                        .ok_or(SessionError::InvalidFormat)?;
+                    self.session.supply(request, source.as_flattened())?;
+                }
+                ProcessStatus::NeedAcknowledgement => {
+                    while self.session.next_applied().is_some() {}
+                }
+                ProcessStatus::Fault => {
+                    return Err(self.session.fault().unwrap_or(SessionError::InvalidState));
+                }
+                ProcessStatus::Paused => return Err(SessionError::InvalidState),
+                ProcessStatus::Priming
+                | ProcessStatus::Progress
+                | ProcessStatus::NeedOutput
+                | ProcessStatus::Rendered
+                | ProcessStatus::Finished => {}
+            }
+        }
+        out.resize(CHUNK, [0.0; 2]);
+        Ok(out)
+    }
+}
+
+/// How the song is played at its speed.
+enum Voice {
+    /// At its own pitch, through timestretch.
+    Keylock(Box<Keylock>),
+    /// Read straight off the source at the speed, so pitch follows it.
+    Tape,
+}
+
 /// A track played at `rate` times its speed, as frames of the stretched audio: frame `n` sounds
 /// source frame `n * rate`, with any clicks mixed in at their own speed.
 pub(crate) struct Stretched {
-    /// Source audio kept alive for the streaming decoder.
+    /// The song's audio.
     track: Arc<Track>,
     /// Source frames played per output frame.
     rate: f64,
-    /// Whether the song keeps its pitch.
-    pitch: Pitch,
+    /// How the song is played at that speed.
+    voice: Voice,
     /// The metronome and note ticks, placed in output frames.
     clicks: Clicks,
     /// The song's gain under the clicks.
     music: f32,
     /// The output frame the next decoded frame is.
     heard: usize,
-    /// The engines stretching it.
-    chain: Chain,
-    /// How far ahead of the source frame its output frame says the chain plays, in source frames.
-    lead: f64,
-    /// Silent frames to play before the chain's, where the song starts too soon to feed early.
-    silence: usize,
 }
 
 impl Stretched {
-    /// `track` at `rate` with `pitch`, from its start, unless the stretcher cannot take its
-    /// sample rate.
-    #[must_use]
+    /// `track` at `rate` times its speed with `pitch`, from its start, unless timestretch cannot
+    /// play it; a keylock's lead is measured once a player and kept in `cache`.
     pub(crate) fn new(
         track: Arc<Track>,
         rate: f64,
         pitch: Pitch,
         cache: &mut LeadCache,
-    ) -> Option<Self> {
-        let lead = cache.known_lead(rate, track.rate().get(), pitch)?;
-        let chain = Chain::new(&stage_rates(rate, pitch), track.rate().get(), pitch)?;
-        let mut stretched = Self {
+    ) -> Result<Self, SessionError> {
+        let (rate, voice) = match pitch {
+            Pitch::Kept => {
+                let lead = cache
+                    .known_lead(rate, track.rate().get())
+                    .ok_or(SessionError::InvalidState)?;
+                let mut keylock = Keylock::new(track.frames(), track.rate().get(), rate, lead)?;
+                keylock.start(track.frames().len(), 0.0)?;
+                (keylock.rate, Voice::Keylock(Box::new(keylock)))
+            }
+            Pitch::FollowsSpeed if rate > 0.0 && rate.is_finite() => (rate, Voice::Tape),
+            Pitch::FollowsSpeed => return Err(SessionError::InvalidParameter),
+        };
+        Ok(Self {
             track,
             rate,
-            pitch,
+            voice,
             clicks: Clicks::default(),
             music: 1.0,
             heard: 0,
-            chain,
-            lead,
-            silence: 0,
-        };
-        stretched.start(0.0);
-        Some(stretched)
+        })
+    }
+
+    /// Source frames played per output frame: for a keylock, the requested rate as timestretch
+    /// quantized it.
+    pub(crate) const fn rate(&self) -> f64 {
+        self.rate
     }
 
     /// The same, with `clicks` placed for its speed mixed over the song at `music`.
@@ -335,23 +310,33 @@ impl Stretched {
         }
     }
 
-    /// Feeds from where output frame 0 must sound source frame `from`: `lead` frames sooner,
-    /// or from the start after silence as long as the song does not reach.
-    fn start(&mut self, from: f64) {
-        let feed = from - self.lead;
-        let at = if feed < 0.0 {
-            self.silence = frame_index_from_f64((-feed / self.rate).round());
-            0
-        } else {
-            self.silence = 0;
-            frame_index_from_f64(feed.round()).min(self.track.frames().len())
-        };
-        self.chain.start(at);
+    /// The next [`CHUNK`] frames read straight off the source, between its frames linearly.
+    // ponytail: linear interpolation aliases when sped up, as kira's own playback rate does; a
+    // windowed sinc if tape above full speed sounds harsh.
+    fn tape(&self) -> Vec<[f32; 2]> {
+        let frames = self.track.frames();
+        (self.heard..self.heard.saturating_add(CHUNK))
+            .map(|at| {
+                let source = frame_index_as_f64(at) * self.rate;
+                let index = frame_index_from_f64(source);
+                let after = narrow(source - source.floor());
+                match (frames.get(index), frames.get(index.saturating_add(1))) {
+                    (Some(&[left, right]), next) => {
+                        let [next_left, next_right] = next.copied().unwrap_or([0.0; 2]);
+                        [
+                            left + (next_left - left) * after,
+                            right + (next_right - right) * after,
+                        ]
+                    }
+                    (None, _) => [0.0; 2],
+                }
+            })
+            .collect()
     }
 }
 
 impl Decoder for Stretched {
-    type Error = Infallible;
+    type Error = SessionError;
 
     fn sample_rate(&self) -> u32 {
         self.track.rate().get()
@@ -359,25 +344,18 @@ impl Decoder for Stretched {
 
     fn num_frames(&self) -> usize {
         let source = frame_index_as_f64(self.track.frames().len());
-
-        frame_index_from_f64((source / self.rate).ceil())
+        frame_index_from_f64((source / self.rate).round())
     }
 
-    fn decode(&mut self) -> Result<Vec<Frame>, Infallible> {
-        let mut frames = if self.silence > 0 {
-            let quiet = self.silence.min(CHUNK);
-            self.silence = self.silence.saturating_sub(quiet);
-            vec![[0.0; 2]; quiet]
-        } else {
-            let mut out = [0.0; CHUNK * 2];
-            self.chain.render(self.track.frames(), &mut out);
-            let music = self.music;
-            out.as_chunks::<2>()
-                .0
-                .iter()
-                .map(|&[left, right]| [left * music, right * music])
-                .collect()
+    fn decode(&mut self) -> Result<Vec<Frame>, SessionError> {
+        let mut frames = match &mut self.voice {
+            Voice::Keylock(keylock) => keylock.render(self.track.frames())?,
+            Voice::Tape => self.tape(),
         };
+        for [left, right] in &mut frames {
+            *left *= self.music;
+            *right *= self.music;
+        }
         self.clicks.mix_into(&mut frames, self.heard);
         self.heard = self.heard.saturating_add(frames.len());
         Ok(frames
@@ -386,14 +364,12 @@ impl Decoder for Stretched {
             .collect())
     }
 
-    fn seek(&mut self, index: usize) -> Result<usize, Infallible> {
-        let at = (frame_index_as_f64(index) * self.rate)
-            .min(frame_index_as_f64(self.track.frames().len()));
-        // A fresh chain from the source frame played there: timestretch seeks by rebuilding.
-        if let Some(chain) = Chain::new(&self.chain.rates, self.track.rate().get(), self.pitch) {
-            self.chain = chain;
+    fn seek(&mut self, index: usize) -> Result<usize, SessionError> {
+        if let Voice::Keylock(keylock) = &mut self.voice {
+            let length = self.track.frames().len();
+            let from = (frame_index_as_f64(index) * self.rate).min(frame_index_as_f64(length));
+            keylock.start(length, from)?;
         }
-        self.start(at);
         self.heard = index;
         Ok(index)
     }
@@ -423,9 +399,9 @@ const fn frame_index_from_f64(index: f64) -> usize {
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
-    reason = "a click's samples are between -1 and 1"
+    reason = "a click's samples and an interpolation weight are between -1 and 1"
 )]
-/// A sample of the calibration click as the engines take it.
+/// A sample as the stretcher and kira take it.
 const fn narrow(sample: f64) -> f32 {
     sample as f32
 }
@@ -437,7 +413,7 @@ mod tests {
     const RATE: u32 = 44_100;
 
     fn playing(track: Arc<Track>, rate: f64, pitch: Pitch) -> Option<Stretched> {
-        Stretched::new(track, rate, pitch, &mut LeadCache::default())
+        Stretched::new(track, rate, pitch, &mut LeadCache::default()).ok()
     }
 
     /// `seconds` of a sine at `hertz`, silent for the first `quiet` seconds.
@@ -492,9 +468,9 @@ mod tests {
     #[test]
     fn a_players_measured_lead_is_reused_on_the_next_play() {
         let mut cache = LeadCache::default();
-        let first = cache.known_lead(0.5, RATE, Pitch::Kept).unwrap();
+        let first = cache.known_lead(0.5, RATE).unwrap();
         assert_eq!(cache.leads.len(), 1);
-        assert_eq!(cache.known_lead(0.5, RATE, Pitch::Kept), Some(first));
+        assert_eq!(cache.known_lead(0.5, RATE), Some(first));
         assert_eq!(cache.leads.len(), 1);
     }
 
@@ -560,7 +536,8 @@ mod tests {
 
     #[test]
     fn the_extreme_pitch_preserving_rates_keep_the_tone_and_expected_length() {
-        for (rate, length) in [(SLOWEST, 1_323_000), (0.25, 529_200), (FASTEST, 66_150)] {
+        // timestretch quantizes the speed, so the length follows the speed it achieved.
+        for (rate, length) in [(SLOWEST, 1_320_933), (0.25, 529_200), (FASTEST, 66_150)] {
             let mut stretched = playing(tone(440.0, 3.0, 0.0), rate, Pitch::Kept).unwrap();
             assert_eq!(stretched.num_frames(), length);
             let samples = decoded(&mut stretched, 44_100);
@@ -622,9 +599,11 @@ mod tests {
             .map(|rate| (rate, Pitch::Kept))
             .into_iter()
             .chain([0.1, 0.3, 0.8, 3.0].map(|rate| (rate, Pitch::FollowsSpeed)));
-        for (rate, pitch) in speeds {
+        for (requested, pitch) in speeds {
             for from in [0.0, 1.3] {
-                let mut stretched = playing(Arc::clone(&track), rate, pitch).unwrap();
+                let mut stretched = playing(Arc::clone(&track), requested, pitch).unwrap();
+                // The speed timestretch achieved, which the player places the playhead by.
+                let rate = stretched.rate();
                 let start = frame_index_from_f64((from / rate * f64::from(RATE)).round());
                 assert_eq!(stretched.seek(start).unwrap(), start);
                 let until = 3.4;

@@ -13,6 +13,7 @@ use kira::sound::streaming::{StreamingSoundData, StreamingSoundHandle, Streaming
 use crate::report::chain;
 use crate::stretch::{self, LeadCache, Pitch, Stretched};
 use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Frame, Tween};
+use timestretch::SessionError;
 
 /// The song's audio playing: as it is, sped like tape, or stretched so its speed changes while
 /// its pitch stays put.
@@ -22,7 +23,7 @@ enum Playing {
     /// Playback stretched in time without changing pitch.
     Stretched {
         /// Kira's handle for the time-stretched stream.
-        sound: StreamingSoundHandle<std::convert::Infallible>,
+        sound: StreamingSoundHandle<SessionError>,
         /// Ratio of source time to played time.
         rate: f64,
     },
@@ -82,17 +83,18 @@ fn stretched(
     clicks: &[(f64, charter_audio::Tone)],
     volumes: charter_audio::Volumes,
     cache: &mut LeadCache,
-) -> (Option<Stretched>, Option<Decibels>) {
+) -> (Result<Stretched, SessionError>, Option<Decibels>, f64) {
     let volume = clicks.is_empty().then(|| decibels(volumes.music));
     let music = if volume.is_some() {
         charter_audio::Gain::default()
     } else {
         volumes.music
     };
+    let stretched = Stretched::new(Arc::clone(track), rate, pitch, cache);
+    let rate = stretched.as_ref().map_or(rate, Stretched::rate);
     let clicks = Clicks::new(clicks, volumes, track.rate().get(), rate);
-    let stretched = Stretched::new(Arc::clone(track), rate, pitch, cache)
-        .map(|stretched| stretched.with_clicks(clicks, music));
-    (stretched, volume)
+    let stretched = stretched.map(|stretched| stretched.with_clicks(clicks, music));
+    (stretched, volume, rate)
 }
 
 /// Seconds on the original audio clock.
@@ -260,7 +262,7 @@ impl Player {
                     None
                 };
                 if let Some(pitch) = pitch {
-                    let (stretched, volume) =
+                    let (stretched, volume, rate) =
                         stretched(track, (rate, pitch), clicks, volumes, &mut self.leads);
                     let path = path.clone();
                     self.play_stretched(&path, stretched, (from, rate, looping, volume), answers);
@@ -370,17 +372,20 @@ impl Player {
     fn play_stretched(
         &mut self,
         path: &Path,
-        stretched: Option<Stretched>,
+        stretched: Result<Stretched, SessionError>,
         (from, rate, looping, volume): (ResolvedTime, f64, Option<LoopRegion>, Option<Decibels>),
         answers: &mut Vec<Answer>,
     ) {
-        let Some(stretched) = stretched else {
-            answers.push(Answer::PlaybackFailed {
-                file: path.to_path_buf(),
-                why: "its sample rate cannot be played at another speed".to_owned(),
-            });
-            answers.push(Answer::PlaybackEnded);
-            return;
+        let stretched = match stretched {
+            Ok(stretched) => stretched,
+            Err(why) => {
+                answers.push(Answer::PlaybackFailed {
+                    file: path.to_path_buf(),
+                    why: why.to_string(),
+                });
+                answers.push(Answer::PlaybackEnded);
+                return;
+            }
         };
         let rate = PlaybackRate(rate);
         let settings = StreamingSoundSettings::new()

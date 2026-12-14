@@ -23,7 +23,7 @@ use crate::binary::{
     Install, InstallProgress, InstallUpdate, Platform, Probe, ProbeUpdate, activate_staged,
     background_command, cleanup_partials, copy_verified, download_share, extract_tar_gz_binary,
     extract_zip_binary, installed_with_dirs, native_platform, parse_release_tag,
-    parse_sha256sums_entry, publish_binary, set_executable,
+    parse_sha256sums_entry, publish_binary, set_executable, sha256_hex,
 };
 use crate::report::chain;
 
@@ -1921,7 +1921,7 @@ fn copy_weights_until(
     if length.is_some_and(|length| length > 0 && read != length) {
         return Err("incomplete beat tracker download".into());
     }
-    if format!("{:x}", hash.finalize()) != expected_sha256 {
+    if sha256_hex(&hash.finalize()) != expected_sha256 {
         return Err("the download does not match the published weights".into());
     }
     Ok(())
@@ -1930,7 +1930,6 @@ fn copy_weights_until(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sha2::{Digest, Sha256};
     use std::io::Cursor;
 
     fn failure(answers: &[Answer]) -> Option<&str> {
@@ -2403,7 +2402,7 @@ mod tests {
     #[test]
     fn copying_weights_reports_each_crossed_percentage_and_preserves_the_bytes() {
         let bytes = vec![7; 2 * (1 << 16)];
-        let expected = format!("{:x}", Sha256::digest(&bytes));
+        let expected = "51b1754edc87242e9dd3190af0d6bbc796d258fd14cc6bac980cded045b19824";
         let mut output = Vec::new();
         let (send, receive) = std::sync::mpsc::channel();
 
@@ -2411,7 +2410,7 @@ mod tests {
             &mut Cursor::new(&bytes),
             &mut output,
             Some(u64::try_from(bytes.len()).unwrap()),
-            &expected,
+            expected,
             &send,
         )
         .unwrap();
@@ -2425,7 +2424,7 @@ mod tests {
 
     #[test]
     fn a_weight_stream_without_a_known_positive_length_sends_no_percentages() {
-        let expected = format!("{:x}", Sha256::digest(b"weights"));
+        let expected = "9a129038d9a00aed0cf6a7ea059ca50a813449061ab87848cf1a13eafdf33b2c";
         for length in [None, Some(0)] {
             let mut output = Vec::new();
             let (send, receive) = std::sync::mpsc::channel();
@@ -2433,7 +2432,7 @@ mod tests {
                 &mut Cursor::new(b"weights"),
                 &mut output,
                 length,
-                &expected,
+                expected,
                 &send,
             )
             .unwrap();
@@ -2444,7 +2443,7 @@ mod tests {
 
     #[test]
     fn a_weight_stream_matching_its_expected_hash_is_accepted() {
-        let expected = format!("{:x}", Sha256::digest(b"weights"));
+        let expected = "9a129038d9a00aed0cf6a7ea059ca50a813449061ab87848cf1a13eafdf33b2c";
         let mut output = Vec::new();
         let (send, receive) = std::sync::mpsc::channel();
 
@@ -2452,7 +2451,7 @@ mod tests {
             &mut Cursor::new(b"weights"),
             &mut output,
             Some(7),
-            &expected,
+            expected,
             &send,
         )
         .unwrap();
@@ -2463,7 +2462,7 @@ mod tests {
 
     #[test]
     fn a_weight_stream_with_the_wrong_hash_is_refused_even_when_its_length_matches() {
-        let expected = format!("{:x}", Sha256::digest(b"weights"));
+        let expected = "9a129038d9a00aed0cf6a7ea059ca50a813449061ab87848cf1a13eafdf33b2c";
         let mut output = Vec::new();
         let (send, receive) = std::sync::mpsc::channel();
 
@@ -2471,7 +2470,7 @@ mod tests {
             &mut Cursor::new(b"weightz"),
             &mut output,
             Some(7),
-            &expected,
+            expected,
             &send,
         )
         .unwrap_err();
@@ -2486,12 +2485,12 @@ mod tests {
         let mut output = Vec::new();
         let (send, receive) = std::sync::mpsc::channel();
 
-        let expected = format!("{:x}", Sha256::digest(b"partial"));
+        let expected = "9834a14ab9bcaa0f6a8da71073617eac8f004e596a3fa11d807b84631b825d9d";
         let error = copy_weights(
             &mut Cursor::new(b"partial"),
             &mut output,
             Some(10),
-            &expected,
+            expected,
             &send,
         )
         .unwrap_err();
@@ -2518,12 +2517,12 @@ mod tests {
             }
         }
         let (send, receive) = std::sync::mpsc::channel();
-        let expected = format!("{:x}", Sha256::digest(b"weights"));
+        let expected = "9a129038d9a00aed0cf6a7ea059ca50a813449061ab87848cf1a13eafdf33b2c";
         let error = copy_weights(
             &mut Cursor::new(b"weights"),
             &mut FailingWriter,
             Some(7),
-            &expected,
+            expected,
             &send,
         )
         .unwrap_err();
@@ -2546,9 +2545,9 @@ mod tests {
         }
         let (send, receive) = std::sync::mpsc::channel();
         let mut output = Vec::new();
-        let expected = format!("{:x}", Sha256::digest(b"weights"));
+        let expected = "9a129038d9a00aed0cf6a7ea059ca50a813449061ab87848cf1a13eafdf33b2c";
         let error =
-            copy_weights(&mut FailingReader, &mut output, Some(7), &expected, &send).unwrap_err();
+            copy_weights(&mut FailingReader, &mut output, Some(7), expected, &send).unwrap_err();
         assert!(error.contains("reading the beat tracker"));
         assert!(error.contains("stream broke"));
         assert!(output.is_empty());
