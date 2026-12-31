@@ -1,0 +1,143 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-22T21:04:58+02:00",
+  "title": "Design System: Charter",
+  "extensions": {
+    "colorMeta": {
+      "bg-0": { "role": "neutral", "displayName": "Sunk graphite", "tonalRamp": ["#111214", "#17181a", "#1c1d20", "#232427", "#2c2d31", "#37383d", "#a3a6ad", "#e9eaec"] },
+      "bg-1": { "role": "neutral", "displayName": "Chrome graphite", "tonalRamp": ["#111214", "#17181a", "#1c1d20", "#232427", "#2c2d31", "#37383d", "#a3a6ad", "#e9eaec"] },
+      "bg-2": { "role": "neutral", "displayName": "Stage graphite", "tonalRamp": ["#111214", "#17181a", "#1c1d20", "#232427", "#2c2d31", "#37383d", "#a3a6ad", "#e9eaec"] },
+      "bg-3": { "role": "neutral", "displayName": "Card graphite", "tonalRamp": ["#111214", "#17181a", "#1c1d20", "#232427", "#2c2d31", "#37383d", "#a3a6ad", "#e9eaec"] },
+      "bg-4": { "role": "neutral", "displayName": "Control graphite", "tonalRamp": ["#111214", "#17181a", "#1c1d20", "#232427", "#2c2d31", "#37383d", "#a3a6ad", "#e9eaec"] },
+      "bg-5": { "role": "neutral", "displayName": "Hover graphite", "tonalRamp": ["#111214", "#17181a", "#1c1d20", "#232427", "#2c2d31", "#37383d", "#a3a6ad", "#e9eaec"] },
+      "line": { "role": "neutral", "displayName": "Divider", "tonalRamp": ["#111214", "#17181a", "#1c1d20", "#232427", "#2c2d31", "#37383d", "#a3a6ad", "#e9eaec"] },
+      "line-2": { "role": "neutral", "displayName": "Strong divider", "tonalRamp": ["#111214", "#17181a", "#1c1d20", "#232427", "#2c2d31", "#37383d", "#a3a6ad", "#e9eaec"] },
+      "text": { "role": "neutral", "displayName": "Primary text / zoom key", "tonalRamp": ["#111214", "#17181a", "#1c1d20", "#232427", "#2c2d31", "#37383d", "#a3a6ad", "#e9eaec"] },
+      "text-2": { "role": "neutral", "displayName": "Secondary text", "tonalRamp": ["#111214", "#17181a", "#1c1d20", "#232427", "#2c2d31", "#37383d", "#a3a6ad", "#e9eaec"] },
+      "text-3": { "role": "neutral", "displayName": "Decorative tick", "tonalRamp": ["#111214", "#17181a", "#1c1d20", "#232427", "#2c2d31", "#37383d", "#a3a6ad", "#e9eaec"] },
+      "coral": { "role": "primary", "displayName": "Editing coral", "tonalRamp": ["oklch(15% 0.055 12)", "oklch(26% 0.085 12)", "oklch(37% 0.115 12)", "oklch(48% 0.14 12)", "oklch(59% 0.15 12)", "oklch(70% 0.15 12)", "oklch(82% 0.10 12)", "oklch(95% 0.025 12)"] },
+      "on-coral": { "role": "neutral", "displayName": "Coral foreground (white)", "tonalRamp": ["oklch(15% 0.055 12)", "oklch(26% 0.085 12)", "oklch(37% 0.115 12)", "oklch(48% 0.14 12)", "oklch(59% 0.15 12)", "oklch(70% 0.15 12)", "oklch(82% 0.10 12)", "oklch(95% 0.025 12)"] },
+      "aqua": { "role": "secondary", "displayName": "Selection aqua", "tonalRamp": ["oklch(15% 0.04 195)", "oklch(26% 0.065 195)", "oklch(37% 0.09 195)", "oklch(48% 0.115 195)", "oklch(59% 0.13 195)", "oklch(70% 0.13 195)", "oklch(82% 0.085 195)", "oklch(95% 0.02 195)"] },
+      "green": { "role": "secondary", "displayName": "Playback green", "tonalRamp": ["oklch(15% 0.04 155)", "oklch(26% 0.065 155)", "oklch(37% 0.09 155)", "oklch(48% 0.115 155)", "oklch(59% 0.13 155)", "oklch(70% 0.13 155)", "oklch(82% 0.085 155)", "oklch(95% 0.02 155)"] },
+      "yellow": { "role": "secondary", "displayName": "Timing yellow", "tonalRamp": ["oklch(15% 0.04 95)", "oklch(26% 0.065 95)", "oklch(37% 0.09 95)", "oklch(48% 0.115 95)", "oklch(59% 0.13 95)", "oklch(70% 0.13 95)", "oklch(82% 0.085 95)", "oklch(95% 0.02 95)"] },
+      "lilac": { "role": "secondary", "displayName": "Bookmark lilac", "tonalRamp": ["oklch(15% 0.055 300)", "oklch(26% 0.085 300)", "oklch(37% 0.115 300)", "oklch(48% 0.14 300)", "oklch(59% 0.15 300)", "oklch(70% 0.15 300)", "oklch(82% 0.10 300)", "oklch(95% 0.025 300)"] },
+      "orange": { "role": "tertiary", "displayName": "Snap orange", "tonalRamp": ["oklch(15% 0.05 55)", "oklch(26% 0.08 55)", "oklch(37% 0.11 55)", "oklch(48% 0.14 55)", "oklch(59% 0.16 55)", "oklch(70% 0.16 55)", "oklch(82% 0.10 55)", "oklch(95% 0.025 55)"] },
+      "red": { "role": "tertiary", "displayName": "Recording red", "tonalRamp": ["oklch(15% 0.05 28)", "oklch(26% 0.08 28)", "oklch(37% 0.11 28)", "oklch(48% 0.14 28)", "oklch(59% 0.16 28)", "oklch(70% 0.16 28)", "oklch(82% 0.10 28)", "oklch(95% 0.025 28)"] },
+      "note-tap": { "role": "secondary", "displayName": "Ruleset default tap", "tonalRamp": ["oklch(15% 0.04 255)", "oklch(26% 0.065 255)", "oklch(37% 0.09 255)", "oklch(48% 0.115 255)", "oklch(59% 0.13 255)", "oklch(70% 0.13 255)", "oklch(82% 0.085 255)", "oklch(95% 0.02 255)"] },
+      "note-hold": { "role": "secondary", "displayName": "Ruleset default hold", "tonalRamp": ["oklch(15% 0.04 255)", "oklch(26% 0.065 255)", "oklch(37% 0.09 255)", "oklch(48% 0.115 255)", "oklch(59% 0.13 255)", "oklch(70% 0.13 255)", "oklch(82% 0.085 255)", "oklch(95% 0.02 255)"] },
+      "note-mine": { "role": "tertiary", "displayName": "Ruleset default mine", "tonalRamp": ["oklch(15% 0.05 28)", "oklch(26% 0.08 28)", "oklch(37% 0.11 28)", "oklch(48% 0.14 28)", "oklch(59% 0.16 28)", "oklch(70% 0.16 28)", "oklch(82% 0.10 28)", "oklch(95% 0.025 28)"] },
+      "note-selected": { "role": "secondary", "displayName": "Ruleset default selected tap", "tonalRamp": ["oklch(15% 0.04 255)", "oklch(26% 0.065 255)", "oklch(37% 0.09 255)", "oklch(48% 0.115 255)", "oklch(59% 0.13 255)", "oklch(70% 0.13 255)", "oklch(82% 0.085 255)", "oklch(95% 0.02 255)"] }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Transport position", "purpose": "Large mono position reading." },
+      "headline": { "displayName": "Home headline", "purpose": "Songs title." },
+      "title": { "displayName": "Edited chart title", "purpose": "Chart identity in the editor." },
+      "body": { "displayName": "UI body", "purpose": "Panels, actions and metadata." },
+      "label": { "displayName": "LCD legend", "purpose": "Coloured function name above the value." },
+      "measurement": { "displayName": "Numeric reading", "purpose": "Transport values, ruler, timestamps and counts." }
+    },
+    "shadows": [],
+    "motion": [
+      { "name": "refusal-flash", "value": "900ms steps(1, end), 3 iterations on refused notes; disabled for reduced motion", "purpose": "Blink the red refusal outline without shifting geometry." },
+      { "name": "pasted-flash", "value": "400ms steps(1, end), 3 iterations; disabled for reduced motion", "purpose": "Brief coral feedback after pasting." },
+      { "name": "section-chevron", "value": "transform 150ms; disabled for reduced motion", "purpose": "Show section open/closed change." }
+    ],
+    "breakpoints": [
+      { "name": "panel-compacts", "value": "1500px" },
+      { "name": "cursor-plate-yields", "value": "1360px" },
+      { "name": "secondary-controls-and-home-nav-compact", "value": "1180px" },
+      { "name": "canvas-minimum", "value": "900px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary action",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Coral acceptance or new-song action, never the recording red.",
+      "html": "<button class=\"ds-primary\">Accept fit</button>",
+      "css": ".ds-primary{height:28px;padding:0 12px;border:0;border-radius:4px;background:#cc4555;color:#ffffff;font:600 12px Figtree,system-ui,sans-serif;cursor:pointer}.ds-primary:hover{background:#e8616f}.ds-primary:focus-visible{outline:2px solid #40d2e4;outline-offset:2px}.ds-primary:active{background:#cc4555}"
+    },
+    {
+      "name": "Secondary action",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Compact neutral companion to the coral action.",
+      "html": "<button class=\"ds-secondary\">Discard</button>",
+      "css": ".ds-secondary{height:28px;padding:0 12px;border:0;border-radius:4px;background:#2c2d31;color:#e9eaec;font:600 12px Figtree,system-ui,sans-serif;cursor:pointer}.ds-secondary:hover{background:#37383d}.ds-secondary:focus-visible{outline:2px solid #40d2e4;outline-offset:2px}.ds-secondary:active{background:#232427}"
+    },
+    {
+      "name": "Song field",
+      "kind": "input",
+      "refersTo": "field-input",
+      "description": "Sunk panel metadata field; aqua focus border.",
+      "html": "<input class=\"ds-field\" aria-label=\"Title\" value=\"Song title\">",
+      "css": ".ds-field{height:28px;padding:0 9px;border:1px solid transparent;border-radius:4px;background:#17181a;color:#e9eaec;caret-color:#40d2e4;font:400 13px Figtree,system-ui,sans-serif}.ds-field:hover{border-color:#3d3f44}.ds-field:focus-visible{outline:2px solid #40d2e4;outline-offset:2px;border-color:#40d2e4}"
+    },
+    {
+      "name": "Workspace navigation",
+      "kind": "nav",
+      "description": "Home and Editor tabs use a restrained coral underline.",
+      "html": "<nav class=\"ds-workspaces\" aria-label=\"Workspace\"><a class=\"ds-ws ds-on\" href=\"#\" aria-current=\"page\">Home</a><a class=\"ds-ws\" href=\"#\">Editor</a></nav>",
+      "css": ".ds-workspaces{display:flex;gap:2px;height:32px;background:#17181a}.ds-ws{position:relative;display:flex;align-items:center;padding:0 12px;color:#a3a6ad;font:600 13px Figtree,system-ui,sans-serif;text-decoration:none}.ds-ws:hover,.ds-ws.ds-on{color:#e9eaec}.ds-ws.ds-on:after{content:'';position:absolute;left:10px;right:10px;bottom:0;height:2px;background:#e8616f}.ds-ws:focus-visible{outline:2px solid #40d2e4;outline-offset:2px}"
+    },
+    {
+      "name": "Chart chip",
+      "kind": "chip",
+      "description": "Small non-pill chart label on recent-song cards.",
+      "html": "<span class=\"ds-chip\">Extreme</span>",
+      "css": ".ds-chip{display:inline-block;padding:2px 6px;border-radius:3px;background:#1c1d20;color:#a3a6ad;font:500 11px/1.3 Figtree,system-ui,sans-serif}.ds-chip:hover{background:#2c2d31;color:#e9eaec}.ds-chip:focus-visible{outline:2px solid #40d2e4;outline-offset:2px}"
+    },
+    {
+      "name": "Song card",
+      "kind": "card",
+      "refersTo": "song-card",
+      "description": "Recent-song surface with a miniature note-colour chart and graphite metadata.",
+      "html": "<button class=\"ds-card\"><span class=\"ds-card-art\"><span class=\"ds-card-note\"></span><span class=\"ds-card-note ds-card-note2\"></span><span class=\"ds-card-rule\"></span></span><span class=\"ds-card-meta\"><strong>Recent song</strong><span>Artist · Extreme</span></span></button>",
+      "css": ".ds-card{display:grid;width:232px;padding:0;text-align:left;border:0;border-radius:6px;background:#232427;color:#e9eaec;overflow:hidden;cursor:pointer;font:400 13px Figtree,system-ui,sans-serif}.ds-card:hover{background:#2c2d31}.ds-card:focus-visible{outline:2px solid #40d2e4;outline-offset:3px}.ds-card-art{height:130px;position:relative;background:#111214}.ds-card-note{position:absolute;top:35px;left:35px;width:50px;height:5px;border-radius:2px;background:#6eaaff}.ds-card-note2{top:80px;left:120px;width:65px}.ds-card-rule{position:absolute;left:0;right:0;top:62px;border-top:2px solid #e8616f}.ds-card-meta{display:grid;gap:6px;padding:12px 14px 14px}.ds-card-meta span{color:#a3a6ad}"
+    },
+    {
+      "name": "Selected chart",
+      "kind": "custom",
+      "refersTo": "chart-selected",
+      "description": "Solid coral editing identity, distinct from aqua selection and active layer.",
+      "html": "<div class=\"ds-chart\" role=\"option\" aria-selected=\"true\"><strong>Extreme</strong><span>3 lanes</span></div>",
+      "css": ".ds-chart{height:32px;display:flex;align-items:center;justify-content:space-between;padding:0 10px;border-radius:4px;background:#cc4555;color:#ffffff;font:400 13px Figtree,system-ui,sans-serif;cursor:pointer}.ds-chart strong{font-weight:600}.ds-chart span{opacity:.7}.ds-chart:hover{filter:brightness(1.08)}.ds-chart:focus-visible{outline:2px solid #40d2e4;outline-offset:2px}"
+    },
+    {
+      "name": "Keyed transport field",
+      "kind": "custom",
+      "description": "Forty-pixel LCD well with a coloured 11px legend row above a 20px mono reading.",
+      "html": "<span class=\"ds-lcd\"><span class=\"ds-lcd-label\">BPM</span><span class=\"ds-lcd-value\">135.000</span></span>",
+      "css": ".ds-lcd{height:40px;display:inline-grid;align-content:center;grid-template-rows:11px 20px;padding:4px 10px;border-radius:4px;background:#232427}.ds-lcd-label{color:#ffd23f;font:600 10px/11px Figtree,system-ui,sans-serif}.ds-lcd-value{color:#e9eaec;font:500 13px/20px 'JetBrains Mono',ui-monospace,monospace}.ds-lcd:hover{background:#2c2d31}.ds-lcd:focus-visible{outline:2px solid #40d2e4;outline-offset:2px}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Colour-Keyed Charting Instrument",
+    "overview": "The lanes are where the author works; the graphite surroundings behave like a well-labelled sampler faceplate in a rhythm-game client. This is dense professional creative software, not the old cold lab plate or grey DAW wall. A coral editing identity, aqua selection, and discrete function-colour legends make the state of the instrument readable without painting the whole workspace in accent colours. Home uses the same material and type system in a nav-and-song-card layout; its miniature charts use the game's note colours.\n\nThe built reference is `design/index.html`, `design/home.html`, their styles and scripts. The actual application is Rust/egui; incumbent `crates/charter-style/src/lib.rs` tokens are superseded by this reference, not evidence of the new palette. Port with `Color32`, 1–2px painter strokes, `CornerRadius`, circles and bundled OFL Figtree and JetBrains Mono TTFs; do not depend on browser compositing or icon fonts at runtime.",
+    "keyCharacteristics": [
+      "Six neutral graphite surface steps establish depth; colourful surfaces are reserved for specific actions and game-owned notes.",
+      "Coral identifies editing and the cursor; aqua identifies selection, active layer and keyboard focus.",
+      "Rounded cards and compact rectangular controls coexist with a time-aligned ruler, audio and lane grid.",
+      "Numbers use mono; names and labels use mixed-case Figtree."
+    ],
+    "rules": [
+      { "name": "The Editing Versus Selection Rule", "body": "Coral marks the chart being edited and its cursor; aqua marks the selected object, focused input or active layer. Never use layer colour as a replacement for game-owned note colour: the layer is only a 3px edge stripe.", "section": "colors" },
+      { "name": "The Keyed Legend Rule", "body": "BPM/Signature are yellow, Snap orange, Speed green, Zoom white and Lane width lilac. Their small LCD labels carry those colours while the readings remain clear text on graphite.", "section": "colors" },
+      { "name": "The Number Has Its Own Voice Rule", "body": "Numbers, including dates, counts, keyboard labels and the large transport position, use JetBrains Mono; UI words use Figtree. Do not revive the condensed uppercase display of the previous world.", "section": "typography" },
+      { "name": "The Lanes Lead Rule", "body": "Note placement is the focus. The panel collapses and lanes absorb its width; surrender contextual readouts, secondary chrome and audio width before squeezing playable columns.", "section": "layout" }
+    ],
+    "dos": [
+      "Do align ruler, waveform/stems and lanes to one time axis and keep panel/readout edges shared.",
+      "Do pair state colours with a dot/ring, fill/outline, text or explicit accessibility state.",
+      "Do port CSS tints to premixed/translucent `Color32`, dashed lines to painter segments, and fonts to bundled OFL TTFs; use egui's existing `egui_phosphor` icon mapping.",
+      "Do keep home and editor on the same graphite, coral, aqua, rounded-control and numeric-type system."
+    ],
+    "donts": [
+      "Don't recolour plugin-owned notes with layer colours or equate coral editing with aqua selection.",
+      "Don't return to charcoal/bone spectral hairline-only styling, Barlow/Azeret type or sharp-corner line-only state.",
+      "Don't treat synthetic demo songs, fit results, waveform or chart data as product data.",
+      "Don't require CSS `color-mix`, `writing-mode`, `clip-path`, icon fonts or browser-only effects in the egui implementation."
+    ]
+  }
+}

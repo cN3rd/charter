@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Charter: home</title>
+<link rel="stylesheet" href="icons/style.css">
+<link rel="stylesheet" href="charter.css">
+<link rel="stylesheet" href="home.css">
+</head>
+<body>
+<!--
+Home: where a session starts. Same graphite world as the editor (charter.css tokens); layout after
+Audacity's home: a nav column, a large title, tabs, a card grid with a list switch, actions in a
+bottom bar. Every action is one Charter has today: New song, Open song, Import song, the demo
+song, recent songs (folder on the card, full path on hover, kept when a drive is offline), drop
+to open. Song names, charts and dates are synthetic.
+-->
+<div class="home">
+
+  <header class="menubar" role="menubar" aria-label="Application menu">
+    <a class="wordmark" href="#" aria-label="charter">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path class="lanes" d="M7.5 2v18M12.5 2v18M17.5 2v18"/><rect x="3" y="3" width="4" height="2"/><rect x="8" y="7" width="4" height="2"/><rect x="13" y="11" width="4" height="2"/><rect x="18" y="15" width="4" height="2"/><path class="now" d="M2 20.5h21"/></svg>
+      <span>charter</span>
+    </a>
+    <nav class="workspaces" aria-label="Workspace">
+      <a class="ws on" href="home.html" aria-current="page">Home</a>
+      <a class="ws" href="index.html">Editor</a>
+    </nav>
+    <p class="doc-title"><span class="demo" title="Song names, charts and dates on this page are invented for the mock">Synthetic demo data</span></p>
+  </header>
+
+  <aside class="home-nav" aria-label="Home">
+    <a class="hn on" href="#" aria-current="page"><i class="ph ph-music-notes-simple"></i>Songs</a>
+    <a class="hn" href="#"><i class="ph ph-book-open"></i>Guide</a>
+    <a class="hn" href="#"><i class="ph ph-gear-six"></i>Settings</a>
+    <div class="hn-foot">
+      <p class="ver">charter 0.0.0-dev · ci-412</p>
+      <a class="hn-link" href="#"><i class="ph ph-bug"></i>Report a bug</a>
+    </div>
+  </aside>
+
+  <main class="home-main" aria-labelledby="home-title">
+    <div class="home-head">
+      <h1 id="home-title">Songs</h1>
+      <label class="search"><i class="ph ph-magnifying-glass" aria-hidden="true"></i><input id="search" type="search" placeholder="Search songs" aria-label="Search songs"></label>
+    </div>
+
+    <div class="home-bar">
+      <div class="tabs" role="tablist" aria-label="Show">
+        <button class="tab on" role="tab" aria-selected="true" data-tab="recent">Recent</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="start">Start something new</button>
+      </div>
+      <div class="view-switch" role="group" aria-label="Layout">
+        <button class="tool sm on" data-view="grid" aria-label="Grid" aria-pressed="true"><i class="ph ph-squares-four"></i></button>
+        <button class="tool sm" data-view="list" aria-label="List" aria-pressed="false"><i class="ph ph-list"></i></button>
+      </div>
+    </div>
+
+    <section class="pane" id="pane-recent" role="tabpanel" aria-label="Recent songs">
+      <ul class="cards" id="cards"></ul>
+      <p class="empty" id="empty" hidden>No recent song matches “<span id="q"></span>”.</p>
+    </section>
+
+    <section class="pane" id="pane-start" role="tabpanel" aria-label="Start something new" hidden>
+      <ul class="starts">
+        <li><button class="start" data-go="index.html"><i class="ph ph-file-plus"></i><b>New song</b><span>Pick an audio file and a game; charter builds the song around it.</span><kbd>Ctrl+N</kbd></button></li>
+        <li><button class="start" data-go="index.html"><i class="ph ph-folder-open"></i><b>Open song</b><span>A charter <code>.json</code> song, the lossless original.</span><kbd>Ctrl+O</kbd></button></li>
+        <li><button class="start" data-go="index.html"><i class="ph ph-download-simple"></i><b>Import song</b><span>A Tap Tap Revenge <code>.ttr2_track</code> or an Editor on Fire MIDI.</span></button></li>
+        <li><button class="start demo-start" data-go="index.html"><i class="ph ph-play-circle"></i><b>Open the demo song</b><span>Two charts, a tempo change, a stop and a spell of 7/8. Safe to try anything on.</span></button></li>
+      </ul>
+    </section>
+  </main>
+
+  <footer class="home-foot">
+    <p class="drop"><i class="ph ph-hand-pointing"></i>Drop a <code>.json</code> song to open it, or an audio file to start a new song.</p>
+    <button class="btn" data-go="index.html"><i class="ph ph-play-circle"></i>Demo song</button>
+    <button class="btn" data-go="index.html">Import…</button>
+    <button class="btn" data-go="index.html">Open…</button>
+    <button class="btn primary" data-go="index.html"><i class="ph ph-plus"></i>New song</button>
+  </footer>
+</div>
+<script src="home.js"></script>
+</body>
+</html>

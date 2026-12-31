@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Charter: main window, emission-line plate</title>
+<link rel="stylesheet" href="icons/style.css">
+<link rel="stylesheet" href="charter.css?v=1797967410">
+<link rel="stylesheet" href="settings.css?v=1797967410">
+</head>
+<body>
+<!--
+THESIS: The lanes are where you work; everything around them is a well-labelled instrument. Refuses both the cold lab plate and the grey DAW wall.
+OWN-WORLD: Neutral graphite surfaces in five depth steps, cards (6px) and controls (4px). Coral is the primary (play, cursor, the chart being edited); aqua is selection and focus; every transport function carries its own key colour as a dot under its control, like a sampler's legends. Figtree mixed case; JetBrains Mono for every number.
+STORY: An author sees where they are (a coral cursor and pill), what they're editing (coral), what's selected (aqua), and reaches any control by its colour.
+FIRST VIEWPORT: Menu; transport of wells with keyed legends; song cards left; ruler, audio and lanes in a rounded well; coral cursor pill and facts card right; minimap; status.
+FORM: Fusion of a hardware sampler faceplate and a modern rhythm-game client, chosen by the owner from sketches. Seed a08d2a5c.
+FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, and DESIGN.md
+-->
+<div class="window" id="window">
+
+  <header class="menubar" role="menubar" aria-label="Application menu">
+    <a class="wordmark" href="#" aria-label="charter">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path class="lanes" d="M7.5 2v18M12.5 2v18M17.5 2v18"/><rect x="3" y="3" width="4" height="2"/><rect x="8" y="7" width="4" height="2"/><rect x="13" y="11" width="4" height="2"/><rect x="18" y="15" width="4" height="2"/><path class="now" d="M2 20.5h21"/></svg>
+      <span>charter</span>
+    </a>
+    <nav class="menus">
+      <button role="menuitem">File</button>
+      <button role="menuitem">Edit</button>
+      <button role="menuitem">Timing</button>
+      <button role="menuitem">View</button>
+      <button role="menuitem">Playback</button>
+      <button role="menuitem">Help</button>
+    </nav>
+    <p class="doc-title">
+      <span class="doc-name">Last Train To Paradise (Dr. Fresch Remix).json</span>
+      <span class="doc-state" title="Unsaved changes"><span class="line-dashed" aria-hidden="true"></span>unsaved</span>
+      <span class="demo" title="Notes, audio, fit and markers in this canvas are invented for the mock">Synthetic demo data</span>
+    </p>
+  </header>
+
+  <section class="transport" aria-label="Transport">
+    <button class="tool panel-toggle" id="panel-toggle" aria-label="Song panel (\)" aria-controls="panel" aria-expanded="true" aria-pressed="true"><i class="ph ph-sidebar-simple"></i></button>
+    <div class="readout" aria-live="off">
+      <output class="pos" id="pos" aria-label="Cursor position, measure beat tick">064<i>:</i>1<i>:</i>00</output>
+      <output class="clock" id="clock" aria-label="Cursor time">01:53.801</output>
+    </div>
+
+    <div class="group" role="group" aria-label="Playback">
+      <button class="tool" aria-label="Previous section"><i class="ph ph-skip-back"></i></button>
+      <button class="tool play" id="play" aria-label="Play" aria-pressed="false"><i class="ph ph-play"></i></button>
+      <button class="tool" aria-label="Next section"><i class="ph ph-skip-forward"></i></button>
+      <button class="tool rec" aria-label="Record notes while playing" aria-pressed="false"><i class="ph ph-record"></i></button>
+    </div>
+
+    <div class="group meter" role="group" aria-label="Tempo at cursor">
+      <span class="lcd readonly" style="--key: var(--k-tempo)" title="Tempo at the cursor"><span class="fl">BPM<span class="sig-inline"> · 4/4</span></span><output class="num" id="bpm">135.000</output></span>
+      <span class="sig"><span class="lcd readonly" style="--key: var(--k-tempo)" title="Time signature"><span class="fl">Signature</span><output class="num">4/4</output></span></span>
+    </div>
+
+    <div class="group" role="group" aria-label="Snap">
+      <span class="lcd" style="--key: var(--k-snap)" title="Snap"><span class="fl">Snap</span><button class="tool sm" id="snap-down" aria-label="Coarser snap"><i class="ph ph-caret-left"></i></button><output class="num snap" id="snap">1/16</output><button class="tool sm" id="snap-up" aria-label="Finer snap"><i class="ph ph-caret-right"></i></button></span>
+    </div>
+
+    <div class="group secondary" role="group" aria-label="Speed, zoom and lane width">
+      <span class="lcd" style="--key: var(--k-speed)" title="Playback speed"><span class="fl">Speed</span><button class="tool sm" id="speed-down" aria-label="Slower"><i class="ph ph-minus"></i></button><output class="num" id="speed">100%</output><button class="tool sm" id="speed-up" aria-label="Faster"><i class="ph ph-plus"></i></button></span>
+      <span class="lcd" style="--key: var(--k-zoom)" title="Zoom"><span class="fl">Zoom</span><button class="tool sm" id="zoom-out" aria-label="Zoom out (Ctrl+Minus)"><i class="ph ph-minus"></i></button><output class="num" id="zoom">100%</output><button class="tool sm" id="zoom-in" aria-label="Zoom in (Ctrl+Plus)"><i class="ph ph-plus"></i></button></span>
+      <span class="lcd" style="--key: var(--k-lanes)" title="Lane width"><span class="fl">Lane width</span><button class="tool sm" id="lw-down" aria-label="Narrower lanes"><i class="ph ph-minus"></i></button><output class="num lw" id="lw" title="Double-click for automatic width">auto</output><button class="tool sm" id="lw-up" aria-label="Wider lanes"><i class="ph ph-plus"></i></button></span>
+    </div>
+
+    <div class="group toggles" role="group" aria-label="Listening">
+      <button class="toggle on" aria-pressed="true" title="Metronome" aria-label="Metronome"><span class="state" aria-hidden="true"></span><i class="ph ph-metronome"></i><span class="tl">Click</span></button>
+      <button class="toggle" aria-pressed="false" title="Note ticks" aria-label="Note ticks"><span class="state" aria-hidden="true"></span><i class="ph ph-music-note"></i><span class="tl">Ticks</span></button>
+      <button class="toggle" aria-pressed="false" title="Frequencies view" aria-label="Frequencies view"><span class="state" aria-hidden="true"></span><i class="ph ph-waveform"></i><span class="tl">Spectrum</span></button>
+    </div>
+
+    <button class="tool settings" aria-label="Settings (Ctrl+Comma)" aria-pressed="false"><i class="ph ph-gear-six"></i></button>
+  </section>
+
+  <div class="body">
+
+    <aside class="panel" id="panel" aria-label="Song">
+      <div class="rail" aria-hidden="true"></div>
+      <button class="tool sm panel-collapse" data-act="panel-close" aria-label="Collapse song panel (\)"><i class="ph ph-caret-double-left"></i></button>
+
+      <section class="sec open" data-sec="song">
+        <h2><button aria-expanded="true"><span class="tick"></span>Song</button></h2>
+        <div class="plate">
+          <figure class="cover">
+            <div class="mat" role="img" aria-label="Artwork placeholder"><i class="ph ph-image"></i></div>
+            <figcaption><span>cover.jpg</span><button class="tool sm" aria-label="Choose artwork"><i class="ph ph-folder-simple"></i></button></figcaption>
+          </figure>
+          <dl class="fields">
+            <dt>Title</dt><dd><input value="Last Train To Paradise (Dr. Fresch Remix)" aria-label="Title"></dd>
+            <dt>Artist</dt><dd><input value="KDrew" aria-label="Artist"></dd>
+            <dt>Genre</dt><dd><input value="Jersey Club" aria-label="Genre"></dd>
+            <dt>Audio</dt><dd class="file"><span>0077.KDrew - Last Train To Paradise.mp3</span><button class="tool sm" aria-label="Choose audio"><i class="ph ph-folder-simple"></i></button></dd>
+            <dt>Preview</dt><dd><input value="none" aria-label="Preview"></dd>
+            <dt>Ruleset</dt><dd class="static">Tap Tap Revenge <span class="dim">ttr 0.0.0</span></dd>
+            <dt>Theme</dt><dd><input value="TTRDJ" aria-label="Theme"></dd>
+          </dl>
+        </div>
+      </section>
+
+      <section class="sec open" data-sec="charts">
+        <h2><button aria-expanded="true"><span class="tick"></span>Charts <span class="count">2</span></button></h2>
+        <div class="plate">
+          <ul class="charts" role="listbox" aria-label="Charts">
+            <li role="option" aria-selected="true" class="chart sel" data-chart="extreme"><span class="name">Extreme</span><span class="dim">3 lanes</span></li>
+            <li role="option" aria-selected="false" class="chart" data-chart="hard"><span class="name">Hard</span><span class="dim">3 lanes · draft</span></li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="sec open" data-sec="layers">
+        <h2>
+          <button aria-expanded="true"><span class="tick"></span>Layers <span class="count">3</span></button>
+          <span class="h-actions"><button class="tool sm" aria-label="Add layer"><i class="ph ph-plus"></i></button><button class="tool sm" aria-label="Layer menu"><i class="ph ph-dots-three"></i></button></span>
+        </h2>
+        <div class="plate">
+          <ul class="layers" aria-label="Layers">
+            <li class="layer active" data-layer="0" tabindex="0">
+              <span class="swatch" style="--c:#db565d" aria-hidden="true"></span>
+              <span class="name">Layer 1</span>
+              <span class="n">110</span>
+              <button class="ic" aria-label="Visible" aria-pressed="true"><i class="ph ph-eye"></i></button>
+              <button class="ic" aria-label="Unlocked" aria-pressed="false"><i class="ph ph-lock-simple-open"></i></button>
+            </li>
+            <li class="layer" data-layer="1" tabindex="0">
+              <span class="swatch" style="--c:#d5823b" aria-hidden="true"></span>
+              <span class="name">Layer 2</span>
+              <span class="n">163</span>
+              <button class="ic" aria-label="Ghosted" aria-pressed="true"><i class="ph ph-eye-slash"></i></button>
+              <button class="ic" aria-label="Unlocked" aria-pressed="false"><i class="ph ph-lock-simple-open"></i></button>
+            </li>
+            <li class="layer locked" data-layer="2" tabindex="0">
+              <span class="swatch" style="--c:#1cb5ec" aria-hidden="true"></span>
+              <span class="name">Layer 0</span>
+              <span class="n">493</span>
+              <button class="ic" aria-label="Visible" aria-pressed="true"><i class="ph ph-eye"></i></button>
+              <button class="ic on" aria-label="Locked" aria-pressed="true"><i class="ph ph-lock-simple"></i></button>
+            </li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="sec" data-sec="timing">
+        <h2><button aria-expanded="false"><span class="tick"></span>Timing <span class="scope">song timing</span></button></h2>
+        <div class="plate" hidden>
+          <p class="note">Edits change the timing every chart shares.</p>
+        </div>
+      </section>
+
+      <section class="sec open" data-sec="markers">
+        <h2><button aria-expanded="true"><span class="tick"></span>Markers <span class="count">6</span></button></h2>
+        <div class="plate">
+          <ul class="markers">
+            <li><span class="mk section" aria-hidden="true"></span><span class="m">49</span>Build</li>
+            <li class="here"><span class="mk section" aria-hidden="true"></span><span class="m">64</span>Drop</li>
+            <li><span class="mk bookmark" aria-hidden="true"></span><span class="m">65</span>check hold ends</li>
+            <li><span class="mk section" aria-hidden="true"></span><span class="m">80</span>Break</li>
+          </ul>
+          <label class="section-here"><span>Section here</span><input placeholder="Name the section at the cursor"></label>
+        </div>
+      </section>
+
+      <section class="sec" data-sec="chart-settings">
+        <h2><button aria-expanded="false"><span class="tick"></span>Chart settings</button></h2>
+        <div class="plate" hidden></div>
+      </section>
+      <section class="sec" data-sec="samples">
+        <h2><button aria-expanded="false"><span class="tick"></span>Samples <span class="count">0</span></button></h2>
+        <div class="plate" hidden></div>
+      </section>
+    </aside>
+
+
+    <main class="field" aria-label="Notefield">
+      <header class="field-head">
+        <h1><span class="chart-name">Extreme</span><span class="dim">Tap Tap Revenge · 3 lanes</span></h1>
+        <div class="views" role="group" aria-label="Views">
+          <button class="toggle" data-act="stems" aria-pressed="false"><span class="state" aria-hidden="true"></span><i class="ph ph-waveform"></i><span>Stems</span></button>
+          <button class="toggle" data-act="compare" aria-pressed="false"><span class="state" aria-hidden="true"></span><i class="ph ph-columns"></i><span>Compare with Extreme</span></button>
+        </div>
+        <div class="fit-banner" id="fit" role="status">
+          <span class="line-dashed sodium-line" aria-hidden="true"></span>
+          <span class="fit-short">Fit pending</span>
+          <span class="fit-long">2 anchors · error 4.1 → 1.3 ms</span>
+          <button class="btn primary" id="fit-accept">Accept fit</button>
+          <button class="btn" id="fit-discard">Discard</button>
+        </div>
+      </header>
+
+      <div class="columns" id="columns">
+        <div class="col-heads">
+          <span class="h ruler-h">Bar</span>
+          <span class="h audio-h">Audio</span>
+          <span class="h lane-h"><kbd>1</kbd></span>
+          <span class="h lane-h"><kbd>2</kbd></span>
+          <span class="h lane-h"><kbd>3</kbd></span>
+        </div>
+        <div class="viewport" id="viewport">
+          <div class="track" id="track"></div>
+          <div class="now" id="now" aria-hidden="true">
+            <span class="now-handle"></span>
+          </div>
+        </div>
+      </div>
+
+      <aside class="cursor-plate" aria-label="At the cursor">
+        <div class="head"><span class="bar" data-cp="bar">64.1</span><span class="time" data-cp="time">01:53.801</span></div>
+        <dl>
+          <dt>Section</dt><dd><span class="mk section" aria-hidden="true"></span>Drop</dd>
+          <dt>Tempo</dt><dd data-cp="tempo"><span class="mk sodium" aria-hidden="true"></span>135.000 · song</dd>
+          <dt>Notes</dt><dd data-cp="notes">Tap, lanes 2 and 3</dd>
+          <dt>Layer</dt><dd data-cp="layer"><span class="swatch sm" style="--c:#db565d" aria-hidden="true"></span>Layer 1, active</dd>
+          <dt>Selected</dt><dd><span class="mk cyan" aria-hidden="true"></span><span data-cp="sel">10 notes</span></dd>
+        </dl>
+      </aside>
+
+      <nav class="minimap" aria-label="Song overview">
+        <canvas id="mini" width="56" height="700"></canvas>
+      </nav>
+    </main>
+
+  </div>
+
+  <footer class="status" role="status" aria-live="polite">
+    <span class="st" id="st-play"><span class="line-dashed" aria-hidden="true"></span><b>Paused</b></span>
+    <span class="st dim">Audio ready</span>
+    <span class="st" id="st-layer"><span class="swatch sm" style="--c:#db565d" aria-hidden="true"></span>Layer 1</span>
+    <span class="st"><span class="mk cyan" aria-hidden="true"></span><span id="st-sel">10 selected</span></span>
+    <span class="st" id="refusal"><span class="mk cyan" aria-hidden="true"></span>Keys 1–3 place a tap at the cursor · Space plays</span>
+    <span class="st right dim">Song timing</span>
+    <span class="st"><i class="ph ph-pencil-simple-line"></i>Editing</span>
+  </footer>
+</div>
+
+<script src="charter.js?v=1797967410"></script>
+<script src="settings.js?v=1797967410"></script>
+</body>
+</html>
