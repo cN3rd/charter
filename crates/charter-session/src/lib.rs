@@ -31,7 +31,7 @@ pub use host::{Answer, AudioJob, InstallJob, Request, Ticket, TimingJob};
 pub use playback::{EmbeddedArtwork, Playback, Sounds};
 pub use session::{Clipboard, Clipped, Opened, Outcome, Question, RecoveryPlan, Session};
 pub use settings::{
-    AlternateRate, AutosaveSeconds, BoundedU32, InterfaceScale, LatencyMs, Settings,
+    AlternateRate, AutosaveSeconds, BoundedU32, InterfaceScale, LaneWidth, LatencyMs, Settings,
     SnapshotMinutes, SnapshotsKept, SnippetMs, Sound, ZoomPercent,
 };
 

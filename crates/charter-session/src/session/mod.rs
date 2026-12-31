@@ -419,7 +419,13 @@ impl Session {
             Action::ToggleMetronome => self.settings.metronome = !self.settings.metronome,
             Action::ToggleTicks => self.settings.note_ticks = !self.settings.note_ticks,
             Action::ToggleTunedLanes => self.settings.tuned_lanes = !self.settings.tuned_lanes,
+            Action::ToggleFrequencies => {
+                let shown = self.settings.waveform && self.settings.frequencies;
+                self.settings.frequencies = !shown;
+                self.settings.waveform = true;
+            }
             Action::SetVolumes(volumes) => self.settings.volumes = volumes,
+            Action::SetLaneWidth(width) => self.settings.lane_width = width,
             Action::ZoomBy(_)
             | Action::Settings
             | Action::Calibrate
@@ -1296,6 +1302,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::LaneWidth;
     use charter_audio::playback::Loaded;
     use charter_editor::Song;
     use charter_editor::timing_search::{Finding, Tracker};
@@ -1546,6 +1553,30 @@ mod tests {
         assert_eq!(session.settings().metronome, !original);
         assert!(session.update(Action::ChooseAudio).is_none());
         assert_eq!(session.take_requests(), [Request::ChooseAudio]);
+    }
+
+    #[test]
+    fn a_lane_width_is_kept_within_its_bounds_and_none_lets_the_lanes_fill_again() {
+        let mut session = Session::default();
+        assert_eq!(session.settings().lane_width, None);
+        session.update(Action::SetLaneWidth(Some(LaneWidth::from(1000_u32))));
+        assert_eq!(session.settings().lane_width.map(LaneWidth::get), Some(320));
+        session.update(Action::SetLaneWidth(None));
+        assert_eq!(session.settings().lane_width, None);
+    }
+
+    #[test]
+    fn the_frequencies_toggle_shows_the_strip_it_draws_in_and_leaves_it_shown() {
+        let mut session = Session::default();
+        let mut hidden = session.settings().clone();
+        (hidden.waveform, hidden.frequencies) = (false, false);
+        session.update(Action::ReplaceSettings(Box::new(hidden)));
+        session.update(Action::ToggleFrequencies);
+        let shown = session.settings();
+        assert!(shown.waveform && shown.frequencies);
+        session.update(Action::ToggleFrequencies);
+        let back = session.settings();
+        assert!(back.waveform && !back.frequencies);
     }
 
     #[test]

@@ -176,6 +176,8 @@ pub type SnapshotMinutes = BoundedU32<1, 120, 5>;
 pub type SnapshotsKept = BoundedU32<1, 500, 20>;
 /// Milliseconds of audio before and after the cursor, from 50 to 1000.
 pub type SnippetMs = BoundedU32<50, 1000, 200>;
+/// The width every note lane draws at, in points, from 40 to 320.
+pub type LaneWidth = BoundedU32<40, 320, 144>;
 
 impl From<SnapshotsKept> for NonZeroU32 {
     fn from(kept: SnapshotsKept) -> Self {
@@ -277,6 +279,8 @@ pub struct Settings {
     pub recent: Vec<std::path::PathBuf>,
     /// Whether the song panel shows beside the notefield.
     pub song_panel: bool,
+    /// The width the author gave every note lane, or `None` for lanes that fill the canvas.
+    pub lane_width: Option<LaneWidth>,
     /// Whether the notefield draws the audio's waveform beside the lanes.
     pub waveform: bool,
     /// Whether that strip shows how loud each pitch is instead of the waveform.
@@ -321,6 +325,7 @@ impl Default for Settings {
             notes_keep_time: true,
             zoom: ZoomPercent::default(),
             scale: InterfaceScale::default(),
+            lane_width: None,
             direction: Direction::Up,
             note_ticks: false,
             tick_sound: Sound::Click,
@@ -580,6 +585,7 @@ mod tests {
             snapshots_kept: 5_u32.into(),
             recent: vec!["/songs/a.json".into()],
             song_panel: false,
+            lane_width: Some(96_u32.into()),
             waveform: false,
             frequencies: true,
             minimap: false,

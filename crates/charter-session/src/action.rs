@@ -281,6 +281,8 @@ pub enum Action {
     SetRate(f64),
     /// Apply the user's playback volume settings.
     SetVolumes(charter_audio::Volumes),
+    /// Draws every note lane this wide, or as wide as the canvas allows for `None`.
+    SetLaneWidth(Option<crate::LaneWidth>),
     /// Gives the timing point on the tick this tempo.
     SetBpmAt(Tick, charter_document::Bpm),
     /// Gives the song this title, artist, audio and preview.
@@ -377,6 +379,8 @@ pub enum Action {
     ToggleTicks,
     /// Tunes each lane's note ticks to a pitch of its own, or back.
     ToggleTunedLanes,
+    /// Shows how loud each pitch is in the audio strip instead of the waveform, or back.
+    ToggleFrequencies,
     /// Finds the song's timing from its audio with this model.
     FindTiming(Tracker),
     /// Stop waiting for a timing search and ignore what it finds.
