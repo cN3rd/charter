@@ -78,46 +78,53 @@ impl ObjectOrder {
     }
 }
 
-/// Says whose timing the chart uses and numbers its lanes.
+/// Names the ruler and the audio strip, and keys each lane with its number in the coral of the
+/// chart being edited, under which a coral rule runs across the lanes.
 pub(super) fn header(
     painter: &Canvas,
     columns: &Columns,
     lanes: u16,
-    own_timing: bool,
     row: Rangef,
     visuals: &Visuals,
 ) {
     let caption = |x: f32, text: &str| {
         painter.text(
             pos2(x, row.center()),
-            Align2::CENTER_CENTER,
+            Align2::LEFT_CENTER,
             text,
             FontId::proportional(12.0),
             visuals.weak_text_color(),
         );
     };
-    caption(
-        columns.timing.center(),
-        if own_timing {
-            "chart timing"
-        } else {
-            "song timing"
-        },
-    );
+    caption(columns.ruler.min + 8.0, "Bar");
     if columns.wave.span() > 0.0 {
-        caption(columns.wave.center(), "audio");
+        caption(columns.wave.min + 8.0, "Audio");
     }
     for lane in 0..lanes {
         let span = columns.span(LaneIndex::new(lane), LaneCount::ONE);
-        caption(span.center(), &lane.saturating_add(1).to_string());
+        let key = Rect::from_center_size(pos2(span.center(), row.center()), vec2(18.0, 16.0));
+        painter.rect_filled(key, 3.0, style::KEY_TINT);
+        painter.text(
+            key.center(),
+            Align2::CENTER_CENTER,
+            lane.saturating_add(1).to_string(),
+            FontId::monospace(10.5),
+            style::ACCENT,
+        );
+    }
+    if lanes > 0 {
+        let rule = Rect::from_x_y_ranges(columns.lanes, row.max - 3.0..=row.max);
+        painter.rect_filled(rule, 0.0, style::ACCENT);
     }
 }
 
 /// Fills the timeline columns and draws the borders between lanes and gutters.
 pub(super) fn backdrop(painter: &Canvas, columns: &Columns, lanes: u16, rows: Rangef) {
-    for column in [columns.ruler, columns.timing] {
-        painter.rect_filled(Rect::from_x_y_ranges(column, rows), 0.0, style::COLUMN_BG);
-    }
+    painter.rect_filled(
+        Rect::from_x_y_ranges(columns.ruler, rows),
+        0.0,
+        style::COLUMN_BG,
+    );
     painter.rect_filled(
         Rect::from_x_y_ranges(columns.lanes, rows),
         0.0,
@@ -136,7 +143,6 @@ pub(super) fn backdrop(painter: &Canvas, columns: &Columns, lanes: u16, rows: Ra
     }
     for x in [
         columns.ruler.min,
-        columns.timing.min,
         columns.wave.min,
         columns.lanes.min,
         columns.lanes.max,
@@ -172,7 +178,18 @@ pub(super) fn waveform(
     peaks: &Peaks,
 ) {
     let (middle, half) = (columns.wave.center(), columns.wave.span() / 2.0 - 3.0);
-    for (y, low, high) in wave_rows(peaks, view, rows) {
+    // A bar every third row, each the loudest of its rows, so the strip reads as a stack of
+    // lines with dark between them, as a meter does, rather than a solid shape.
+    let rows_of = wave_rows(peaks, view, rows);
+    for chunk in rows_of.chunks(3) {
+        let Some(&(y, _, _)) = chunk.first() else {
+            continue;
+        };
+        let low = chunk.iter().map(|row| row.1).fold(f32::INFINITY, f32::min);
+        let high = chunk
+            .iter()
+            .map(|row| row.2)
+            .fold(f32::NEG_INFINITY, f32::max);
         if high - low < 0.004 {
             continue;
         }
@@ -244,27 +261,53 @@ pub(super) fn grid(painter: &Canvas, columns: &Columns, song: &Song, view: View,
             break;
         }
         painter.hline(columns.timeline(), y, Stroke::new(1.0, style::MEASURE_LINE));
-        let label = pos2(columns.ruler.max - 14.0, y + 2.0);
-        ruler.text(
-            label,
-            Align2::RIGHT_TOP,
-            measure.number.to_string(),
-            FontId::monospace(12.0),
-            style::TEXT,
-        );
+        // Beside an audio strip, which names the markers, the number leads the ruler as a
+        // transport counts bars; without one it keeps clear of the marker names on the ruler.
+        let (label, align) = if columns.wave.span() > 0.0 {
+            (pos2(columns.ruler.min + 8.0, y + 4.0), Align2::LEFT_TOP)
+        } else {
+            (pos2(columns.ruler.max - 14.0, y + 2.0), Align2::RIGHT_TOP)
+        };
+        let number = if measure.number >= 0 {
+            format!("{:03}", measure.number)
+        } else {
+            measure.number.to_string()
+        };
+        ruler.text(label, align, number, FontId::monospace(12.0), style::TEXT);
+        // Beats and the lines between them cross the audio and the lanes; on the ruler they
+        // are ticks at its edge, as a rule's divisions are, clear of the bar numbers.
+        let across = Rangef::new(columns.wave.min, columns.lanes.max);
         for (tick, line) in lines_in(&measure, resolution, finest) {
             let line_y = view.y(timing.time_at(tick));
-            let color = match line {
-                Line::Beat if finer => style::BEAT_LINE_STRONG,
-                Line::Beat => style::BEAT_LINE,
-                Line::Between => style::SIXTEENTH_LINE,
+            let (color, tick_length) = match line {
+                Line::Beat if finer => (style::BEAT_LINE_STRONG, 8.0),
+                Line::Beat => (style::BEAT_LINE, 8.0),
+                Line::Between => (style::SIXTEENTH_LINE, 4.0),
             };
-            painter.hline(columns.timeline(), line_y, Stroke::new(1.0, color));
+            painter.hline(across, line_y, Stroke::new(1.0, color));
+            let mark = Rangef::new(columns.ruler.max - tick_length, columns.ruler.max);
+            painter.hline(mark, line_y, Stroke::new(1.0, style::MEASURE_LINE));
         }
     }
 }
 
-/// Sections, bookmarks and plugin markers as lines across the time axis, named in the ruler.
+/// Where the names of markers and timing points sit: on the audio strip where there is one, and
+/// on the ruler otherwise.
+fn label_column(columns: &Columns) -> Rangef {
+    if columns.wave.span() > 0.0 {
+        columns.wave
+    } else {
+        columns.ruler
+    }
+}
+
+/// A tag's ground: its colour laid faintly over the strip.
+fn tag_fill(colour: egui::Color32) -> egui::Color32 {
+    colour.gamma_multiply(0.2)
+}
+
+/// Sections, bookmarks and plugin markers as lines across the time axis, each named in a tag of
+/// its colour on the audio strip. Gives the tags drawn, for the timing labels to keep clear of.
 pub(super) fn markers(
     painter: &Canvas,
     columns: &Columns,
@@ -272,9 +315,10 @@ pub(super) fn markers(
     view: View,
     rows: Rangef,
     (first, last): (Tick, Tick),
-) {
+) -> Vec<Rect> {
     let timing = song.timing();
-    let ruler = painter.clipped(Rect::from_x_y_ranges(columns.ruler, rows));
+    let column = label_column(columns);
+    let strip = painter.clipped(Rect::from_x_y_ranges(column, rows));
     let markers = &song.document().document().markers;
     let mut labels = Vec::new();
     for marker in between(markers, |marker| marker.tick, first, last) {
@@ -284,46 +328,58 @@ pub(super) fn markers(
             MarkerKind::Other(_) => style::OTHER,
         };
         let y = view.y(timing.time_at(marker.tick));
-        painter.hline(columns.timeline(), y, Stroke::new(2.0, colour));
-        let at = pos2(columns.ruler.min + 6.0, y + 3.0);
-        if let Some(rect) = ruler.text_if_clear(
+        // Across the ruler and the audio, where markers are named, clear of the notes; a
+        // bookmark, a note to oneself rather than a part of the song, in dashes.
+        let line = Stroke::new(1.5, colour);
+        if matches!(marker.kind, MarkerKind::Bookmark) {
+            painter.dashed_hline(columns.timing, y, line);
+        } else {
+            painter.hline(columns.timing, y, line);
+        }
+        if marker.text.is_empty() {
+            continue;
+        }
+        let at = pos2(column.min + 6.0, y + 4.0);
+        if let Some(rect) = strip.tag_if_clear(
             at,
             Align2::LEFT_TOP,
             &marker.text,
-            FontId::proportional(12.0),
-            colour,
+            FontId::proportional(11.5),
+            (colour, tag_fill(colour)),
             &labels,
         ) {
             labels.push(rect);
         }
     }
+    labels
 }
 
-/// The chart's timing events in the gutter, each named with its value.
+/// The chart's timing events across the ruler and the audio strip, each named with its value on
+/// the strip, clear of the bar numbers.
 pub(super) fn events(
     painter: &Canvas,
     columns: &Columns,
     song: &Song,
-    view: View,
-    rows: Rangef,
+    (view, rows): (View, Rangef),
     (first, last): (Tick, Tick),
+    mut labels: Vec<Rect>,
 ) {
     let timing = song.timing();
     let gutter = painter.clipped(Rect::from_x_y_ranges(columns.timing, rows));
-    let mut labels = Vec::new();
+    let label_x = label_column(columns).min + 6.0;
     // Anchors carry the tempo, and a drag here moves them: each draws its line and the tempo
     // from it on, above the line, clear of the details of an event at the same tick.
     for anchor in between(&timing.anchors, |anchor| anchor.tick, first, last) {
         let y = view.y(timing.time_at(anchor.tick));
-        painter.hline(columns.timing, y, Stroke::new(2.0, style::ANCHOR));
+        painter.dashed_hline(columns.timing, y, Stroke::new(1.5, style::ANCHOR));
         if let Some(bpm) = timing.bpm_at(anchor.tick) {
-            let at = pos2(columns.timing.min + 6.0, y - 3.0);
-            if let Some(rect) = gutter.text_if_clear(
+            let at = pos2(label_x, y - 3.0);
+            if let Some(rect) = gutter.tag_if_clear(
                 at,
                 Align2::LEFT_BOTTOM,
                 &bpm,
                 FontId::monospace(11.0),
-                style::ANCHOR,
+                (style::ANCHOR, tag_fill(style::ANCHOR)),
                 &labels,
             ) {
                 labels.push(rect);
@@ -349,7 +405,7 @@ pub(super) fn events(
                 charter_document::TimingKind::TimeSignature(meter) => meter.to_string(),
                 charter_document::TimingKind::Other { name, value } => format!("{name} {value}"),
             };
-            let at = pos2(columns.timing.min + 6.0, y + 3.0 + 13.0 * f32::from(row));
+            let at = pos2(label_x, y + 3.0 + 13.0 * f32::from(row));
             if let Some(rect) = gutter.text_if_clear(
                 at,
                 Align2::LEFT_TOP,
@@ -449,11 +505,13 @@ pub(super) fn draw_object(
         }
     }
     let rect = Rect::from_x_y_ranges(across, start - 5.0..=start + 5.0);
+    // A selected note lights up and is ringed in the aqua of what is chosen.
+    let head = if selected { style::SELECTED } else { head };
     if selected {
         painter.rect_stroke(
-            rect.expand(3.0),
+            rect.expand(2.0),
             5.0,
-            Stroke::new(1.5, style::SELECTED),
+            Stroke::new(2.0, style::FOCUS),
             StrokeKind::Outside,
         );
     }
@@ -577,7 +635,7 @@ pub(super) fn ghost(
 }
 
 /// Where a dragged handle will land, the snap line nearest `y`: a line across the time axis in
-/// the accent, with its position in the ruler.
+/// the focus aqua, apart from the coral cursor, with its position in the ruler.
 pub(super) fn drop_guide(
     painter: &Canvas,
     columns: &Columns,
@@ -603,14 +661,126 @@ pub(super) fn drop_guide(
             timing.grid_position(tick).to_string(),
         )
     };
-    painter.hline(columns.timeline(), at, Stroke::new(1.5, style::ACCENT));
+    painter.hline(columns.timeline(), at, Stroke::new(1.5, style::FOCUS));
     painter.text(
         pos2(columns.ruler.min + 6.0, at - 3.0),
         Align2::LEFT_BOTTOM,
         label,
         FontId::monospace(11.0),
-        style::ACCENT,
+        style::FOCUS,
     );
+}
+
+/// What holds at the cursor, as its card lists it: each fact's name, what it says, and the dot
+/// that marks it, where one does.
+fn cursor_facts(song: &Song) -> Vec<(&'static str, String, Option<egui::Color32>)> {
+    let document = song.document().document();
+    let section = document
+        .markers
+        .iter()
+        .filter(|marker| marker.kind == MarkerKind::Section && marker.tick <= song.cursor())
+        .max_by_key(|marker| marker.tick)
+        .map(|marker| marker.text.clone());
+    let own = song.chart().is_some_and(|chart| chart.timing.is_some());
+    let tempo = song.bpm().map(|(_, bpm)| {
+        let whose = if own { "chart" } else { "song" };
+        format!("{:.3} · {whose}", f64::from(bpm))
+    });
+    let layer = song
+        .layers()
+        .get(song.active_layer().get())
+        .map(|row| (row.name.clone(), style::layer_colour(row.colour)));
+    let selected = song.selection().count();
+    let mut facts: Vec<(&str, String, Option<egui::Color32>)> = Vec::new();
+    if let Some(section) = section {
+        facts.push(("Section", section, Some(style::SECTION)));
+    }
+    if let Some(tempo) = tempo {
+        facts.push(("Tempo", tempo, None));
+    }
+    if let Some(notes) = song
+        .chart()
+        .and_then(|chart| notes_at(&chart.objects, song.cursor()))
+    {
+        facts.push(("Notes", notes, None));
+    }
+    if let Some((name, colour)) = layer {
+        facts.push(("Layer", name, Some(colour)));
+    }
+    if selected > 0 {
+        let noun = if selected == 1 { "note" } else { "notes" };
+        facts.push(("Selected", format!("{selected} {noun}"), Some(style::FOCUS)));
+    }
+    facts
+}
+
+/// What notes start on `tick`, as the cursor's card says it: their kinds, then their lanes, as in
+/// `Tap, lanes 2 and 3`. Nothing when no note starts there.
+pub(super) fn notes_at(objects: &[Object], tick: Tick) -> Option<String> {
+    let mut kinds: Vec<&str> = Vec::new();
+    let mut lanes: Vec<u16> = Vec::new();
+    for object in objects.iter().filter(|object| object.tick == tick) {
+        let kind = match &object.kind {
+            Kind::Tap => "tap",
+            Kind::Hold => "hold",
+            Kind::Roll => "roll",
+            Kind::Mine => "mine",
+            Kind::Lift => "lift",
+            Kind::Fake => "fake",
+            Kind::Other(key) => key.as_str(),
+        };
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+        if let Position::Lane { index, .. } = object.position {
+            lanes.push(u16::from(index).saturating_add(1));
+        }
+    }
+    let first = kinds.first()?;
+    lanes.sort_unstable();
+    lanes.dedup();
+    let mut words = String::new();
+    let mut initial = first.chars();
+    words.extend(initial.next().map(|letter| letter.to_ascii_uppercase()));
+    words.push_str(initial.as_str());
+    for kind in kinds.iter().skip(1) {
+        words.push_str(", ");
+        words.push_str(kind);
+    }
+    let named: Vec<String> = lanes.iter().map(ToString::to_string).collect();
+    let on_lanes = match named.split_last() {
+        None => String::new(),
+        Some((only, [])) => format!(", lane {only}"),
+        Some((last, rest)) => format!(", lanes {} and {last}", rest.join(", ")),
+    };
+    words.push_str(&on_lanes);
+    Some(words)
+}
+
+/// The box around the selected notes among `shown`, the indices of the notes on screen, from
+/// their first lane to their last and their first head to their last end.
+pub(super) fn selection_box(
+    song: &Song,
+    objects: &[Object],
+    shown: &[usize],
+    (columns, timing, view): (&Columns, TimingView<'_>, View),
+) -> Option<Rect> {
+    shown
+        .iter()
+        .filter_map(|index| objects.get(*index))
+        .filter(|object| song.is_selected(object))
+        .filter_map(|object| {
+            let Position::Lane { index, width } = object.position else {
+                return None;
+            };
+            let start = view.y(timing.time_at(object.tick));
+            let end = view.y(timing.time_at(object.shape.end(object.tick).unwrap_or(object.tick)));
+            Some(Rect::from_x_y_ranges(
+                columns.span(index, width),
+                start.min(end) - 6.0..=start.max(end) + 6.0,
+            ))
+        })
+        .reduce(Rect::union)
 }
 
 /// Where in `objects`, sorted by tick, are those whose spans reach into `first..=last`.
@@ -635,15 +805,90 @@ fn between<T>(items: &[T], tick: impl Fn(&T) -> Tick, first: Tick, last: Tick) -
 }
 
 /// The cursor: a line across every column on the time axis, with a handle on the ruler.
-#[expect(
-    clippy::arithmetic_side_effects,
-    reason = "egui positions are offset by vectors"
-)]
 pub(super) fn now_line(painter: &Canvas, columns: &Columns, now_y: f32) {
     painter.hline(columns.timeline(), now_y, Stroke::new(2.0, style::NOW_LINE));
-    let tip = pos2(columns.ruler.max, now_y);
-    let handle = vec![tip + vec2(-11.0, -6.0), tip, tip + vec2(-11.0, 6.0)];
-    painter.convex_polygon(handle, style::NOW_LINE, Stroke::NONE);
+    // A dot to grab, ringed so it stands clear of the ruler and the audio under it.
+    let handle = pos2(columns.handle_x(), now_y);
+    painter.circle_filled(handle, 7.0, style::CANVAS);
+    painter.circle_filled(handle, 5.5, style::NOW_LINE);
+}
+
+/// The cursor's plate beside the lanes: where the cursor is, large on the coral, and under it a
+/// card of what holds there. Drawn only with room for it between the lanes and `right`.
+pub(super) fn cursor_plate(
+    painter: &Canvas,
+    columns: &Columns,
+    song: &Song,
+    (now_y, right, upright): (f32, f32, bool),
+) {
+    let left = columns.lanes.max + 24.0;
+    if !upright || right - left < 160.0 {
+        return;
+    }
+    painter.hline(
+        Rangef::new(columns.lanes.max, left),
+        now_y,
+        Stroke::new(2.0, style::NOW_LINE),
+    );
+    let timing = song.timing();
+    let at = timing.grid_position(song.cursor());
+    let bar_beat = format!("{}.{}", at.measure, at.beat);
+    let time = style::clock(timing.time_at(song.cursor()).seconds());
+    let (big, small) = (FontId::monospace(18.0), FontId::monospace(11.0));
+    let bar_beat_w = painter.text_size(&bar_beat, big.clone()).x;
+    let time_w = painter.text_size(&time, small.clone()).x;
+    let plate = Rect::from_min_size(
+        pos2(left, now_y - 14.0),
+        vec2(12.0 + bar_beat_w + 8.0 + time_w + 12.0, 28.0),
+    );
+    painter.rect_filled(plate, 4.0, style::ACCENT_FILL);
+    painter.text(
+        pos2(plate.left() + 12.0, now_y),
+        Align2::LEFT_CENTER,
+        &bar_beat,
+        big,
+        style::ON_ACCENT,
+    );
+    painter.text(
+        pos2(plate.left() + 12.0 + bar_beat_w + 8.0, now_y + 1.0),
+        Align2::LEFT_CENTER,
+        &time,
+        small,
+        style::ON_ACCENT,
+    );
+    let facts = cursor_facts(song);
+    if facts.is_empty() {
+        return;
+    }
+    let rows = f32::from(u8::try_from(facts.len()).unwrap_or(u8::MAX));
+    let card = Rect::from_min_size(
+        pos2(left, plate.bottom() + 16.0),
+        vec2(182.0, 12.0 + rows * 22.0),
+    );
+    painter.rect_filled(card, 6.0, style::RAISED);
+    let font = FontId::proportional(12.0);
+    for (row, (name, value, dot)) in (0_u8..).zip(facts) {
+        let y = card.top() + 6.0 + 11.0 + f32::from(row) * 22.0;
+        painter.text(
+            pos2(card.left() + 12.0, y),
+            Align2::LEFT_CENTER,
+            name,
+            font.clone(),
+            style::WEAK_TEXT,
+        );
+        let mut x = card.left() + 74.0;
+        if let Some(colour) = dot {
+            painter.circle_filled(pos2(x + 3.5, y), 3.5, colour);
+            x += 14.0;
+        }
+        painter.text(
+            pos2(x, y),
+            Align2::LEFT_CENTER,
+            &value,
+            font.clone(),
+            style::TEXT,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -971,6 +1216,7 @@ mod tests {
                         direction: Direction::Up,
                         strip: None,
                         colour_notes_by_layer: false,
+                        lane_width: None,
                     },
                     &mut State::default(),
                     &mut Vec::new(),
@@ -1184,15 +1430,77 @@ mod tests {
     }
 
     #[test]
-    fn the_waveform_gets_a_strip_between_the_timing_and_the_lanes() {
-        let across = Rangef::new(0.0, 1000.0);
-        let with = Columns::laid_out(across, 4, true);
-        assert!((with.wave.min - with.timing.max).abs() < f32::EPSILON);
-        assert!((with.lanes.min - with.wave.max).abs() < f32::EPSILON);
-        assert!(with.wave.span() > 40.0);
-        let without = Columns::laid_out(across, 4, false);
+    fn the_cursor_card_names_the_kinds_and_lanes_of_the_notes_on_its_line() {
+        let objects: Vec<Object> = serde_json::from_value(serde_json::json!([
+            { "tick": 0, "position": { "lane": { "index": 2 } }, "kind": "tap", "shape": "instant" },
+            { "tick": 480, "position": { "lane": { "index": 1 } }, "kind": "tap", "shape": "instant" },
+            { "tick": 480, "position": { "lane": { "index": 2 } }, "kind": "tap", "shape": "instant" },
+            { "tick": 480, "position": { "lane": { "index": 0 } }, "kind": "mine", "shape": "instant" },
+        ]))
+        .unwrap();
+        assert_eq!(
+            notes_at(&objects, Tick::new(0)).as_deref(),
+            Some("Tap, lane 3")
+        );
+        assert_eq!(
+            notes_at(&objects, Tick::new(480)).as_deref(),
+            Some("Tap, mine, lanes 1, 2 and 3")
+        );
+        assert_eq!(notes_at(&objects, Tick::new(960)), None);
+    }
+
+    #[test]
+    fn the_selection_box_spans_every_selected_note_on_screen_and_nothing_without_one() {
+        let mut song = song();
+        let field = field(&song);
+        let geometry = (&field.columns, song.timing(), field.view);
+        let objects = song.chart().unwrap().objects.clone();
+        let shown: Vec<usize> = (0..objects.len()).collect();
+        assert_eq!(selection_box(&song, &objects, &shown, geometry), None);
+        song.select_all();
+        let all_selected = (&field.columns, song.timing(), field.view);
+        let chosen = selection_box(&song, &objects, &shown, all_selected).unwrap();
+        for object in &objects {
+            if let Position::Lane { index, width } = object.position {
+                let x = field.columns.span(index, width).center();
+                let y = field.view.y(song.timing().time_at(object.tick));
+                assert!(chosen.contains(pos2(x, y)), "{chosen:?} misses {object:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_lane_width_the_author_gives_holds_until_the_canvas_runs_out() {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.001;
+        let set = Columns::laid_out_at(Rangef::new(0.0, 1300.0), 4, true, Some(60.0));
+        assert!(near(set.lane_w, 60.0), "{}", set.lane_w);
+        let wide = Columns::laid_out_at(Rangef::new(0.0, 600.0), 4, true, Some(320.0));
+        assert!(
+            wide.lanes.max <= 600.001 && wide.lane_w > 92.0,
+            "{:?}",
+            wide.lanes
+        );
+    }
+
+    #[test]
+    fn timing_marks_share_the_ruler_and_audio_and_the_lanes_fill_what_is_left() {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.001;
+        let with = Columns::laid_out(Rangef::new(0.0, 1300.0), 3, true);
+        assert!(near(with.ruler.span(), 64.0));
+        assert!(near(with.wave.min, with.ruler.max) && near(with.lanes.min, with.wave.max));
+        assert!(near(with.timing.min, with.ruler.min) && near(with.timing.max, with.wave.max));
+        assert!(
+            (110.0..=200.0).contains(&with.wave.span()),
+            "{:?}",
+            with.wave
+        );
+        assert!((92.0..=144.0).contains(&with.lane_w), "{}", with.lane_w);
+        let wide = Columns::laid_out(Rangef::new(0.0, 3000.0), 4, true);
+        assert!(near(wide.lane_w, 144.0));
+        let without = Columns::laid_out(Rangef::new(0.0, 1300.0), 4, false);
         assert!(without.wave.span() < f32::EPSILON);
-        assert!((without.lanes.min - without.timing.max).abs() < f32::EPSILON);
+        assert!(near(without.timing.max, without.ruler.max));
+        assert!(near(without.lanes.min, without.ruler.max));
     }
 
     #[test]
@@ -1517,9 +1825,9 @@ mod tests {
                 &canvas,
                 &field.columns,
                 song,
-                field.view,
-                field.rows,
+                (field.view, field.rows),
                 (Tick::new(0), Tick::new(3840)),
+                Vec::new(),
             );
         });
         let labels = output
@@ -1532,19 +1840,30 @@ mod tests {
                 Some(text.galley.text().to_owned())
             })
             .collect();
-        let lines = output
+        // One line to a height, however many dashes draw it.
+        let mut heights: Vec<u32> = output
             .shapes
             .iter()
-            .filter(|shape| {
-                if let egui::Shape::Path(path) = &shape.shape {
-                    path.stroke.color == egui::epaint::ColorMode::Solid(line_colour)
-                } else {
-                    false
+            .filter_map(|shape| {
+                let egui::Shape::Path(path) = &shape.shape else {
+                    return None;
+                };
+                if path.stroke.color != egui::epaint::ColorMode::Solid(line_colour) {
+                    return None;
                 }
+                let first = path.points.first()?;
+                let across = if matches!(direction, Direction::Up | Direction::Down) {
+                    first.y
+                } else {
+                    first.x
+                };
+                Some((across * 10.0).round().to_bits())
             })
-            .count();
+            .collect();
+        heights.sort_unstable();
+        heights.dedup();
         output.textures_delta.clear();
-        (labels, lines)
+        (labels, heights.len())
     }
 
     #[test]
@@ -1569,7 +1888,8 @@ mod tests {
             None
         );
         let mut actions = Vec::new();
-        let origin = pos2(field.columns.lanes.center(), field.rows.min - 2.0);
+        let lane = field.columns.span(LaneIndex::new(1), LaneCount::ONE);
+        let origin = pos2(lane.center(), field.rows.min - 2.0);
         assert_eq!(
             started(
                 &song,
@@ -1634,7 +1954,8 @@ mod tests {
     fn a_drag_above_the_rows_cannot_place_a_hold_but_can_box_the_lanes() {
         let song = Song::new(demo::song(), &[&charter_stepmania::Plugin]);
         let field = field(&song);
-        let origin = pos2(field.columns.lanes.center(), field.rows.min - 3.0);
+        let second = field.columns.span(LaneIndex::new(1), LaneCount::ONE);
+        let origin = pos2(second.center(), field.rows.min - 3.0);
         let mut actions = Vec::new();
         assert_eq!(
             started(
@@ -1962,7 +2283,7 @@ mod tests {
             });
             let y = output.shapes.iter().find_map(|shape| match &shape.shape {
                 egui::Shape::Path(path)
-                    if path.stroke.color == egui::epaint::ColorMode::Solid(style::ACCENT) =>
+                    if path.stroke.color == egui::epaint::ColorMode::Solid(style::FOCUS) =>
                 {
                     path.points.first().map(|point| point.y)
                 }
@@ -2193,6 +2514,7 @@ mod tests {
                             direction: Direction::Up,
                             strip: None,
                             colour_notes_by_layer: false,
+                            lane_width: None,
                         },
                         &mut state.notefield,
                         &mut state.actions,

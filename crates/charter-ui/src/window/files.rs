@@ -857,11 +857,14 @@ mod tests {
         let mut harness = window(app);
         harness.get_by_label("Starlight").click();
         harness.run();
+        // The page asks to read the song for its card before the click opens it.
+        let path = PathBuf::from("/songs/Starlight/Starlight.json");
         assert_eq!(
             harness.state_mut().take_requests(),
-            [Request::OpenPath {
-                path: PathBuf::from("/songs/Starlight/Starlight.json")
-            }]
+            [
+                Request::LookAtSong { path: path.clone() },
+                Request::OpenPath { path }
+            ]
         );
     }
     #[test]

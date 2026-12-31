@@ -8,9 +8,12 @@ status: draft
 
 # Settings
 
-**Edit > Settings…**, or Ctrl+Comma, opens the settings window. Changes take effect at once and
-are remembered between runs. Restore defaults, beside the close button, asks before resetting
-every setting on every page, and Cancel or Escape in that confirmation leaves them as they were;
+**Edit > Settings…**, Ctrl+Comma or the gear at the right of the transport opens the settings
+window. Changes take effect at once and are remembered between runs. **Find a setting**, over the
+pages, lists every setting whose name holds what you type under the page it is on, the matching
+part in bold, and dims the pages with none; pick one to open its page with the setting marked.
+**Restore defaults…**, at the bottom of the window, asks before resetting every setting on every
+page, and Cancel or Escape in that confirmation leaves them as they were;
 the latency calibration, the recent songs and whether ffmpeg installation help was already
 offered survive a reset.
 
@@ -38,7 +41,9 @@ still place notes as long as no text field has the keyboard.
 | Frequencies | The strip shows how loud each pitch is instead of the waveform. Needs Waveform on. | off to start |
 | Minimap | The whole chart in a strip beside the notefield. | on to start |
 
-Grid lines follow the active snap, changed with Left and Right or the toolbar's snap arrows.
+Grid lines follow the active snap, changed with Left and Right or the transport's snap arrows.
+The lane width is not a setting here but the transport's **Lane width** field, kept between runs
+like the rest.
 There is no separate grid-density setting.
 
 ## Sounds
@@ -93,7 +98,8 @@ these protects you from.
 
 ## How settings are kept
 
-Only what you changed is written, to `app.ron` in the data folder. Anything you left alone keeps
+Changes apply at once; the window's footer says where they are saved. Only what you changed is
+written, to `app.ron` in the data folder. Anything you left alone keeps
 following its default, so a later version that revises that default picks the new value up
 quietly. A saved number outside a setting's range is brought to the nearest end when it is read,
 and a setting that cannot be read at all takes its default without disturbing the others.

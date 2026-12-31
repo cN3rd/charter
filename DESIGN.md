@@ -113,7 +113,7 @@ components:
 
 The lanes are where the author works; the graphite surroundings behave like a well-labelled sampler faceplate in a rhythm-game client. This is dense professional creative software, not the old cold lab plate or grey DAW wall. A coral editing identity, aqua selection, and discrete function-colour legends make the state of the instrument readable without painting the whole workspace in accent colours. Home uses the same material and type system in a nav-and-song-card layout; its miniature charts use the game's note colours.
 
-The built reference is `design/index.html`, `design/home.html`, their styles and scripts. The actual application is Rust/egui, and this reference wins where the two disagree. Port with `Color32`, 1–2px painter strokes, `CornerRadius`, circles and bundled OFL Figtree and JetBrains Mono TTFs; do not depend on browser compositing or icon fonts at runtime.
+The built reference is `design/index.html`, `design/home.html`, their styles and scripts. The actual application is Rust/egui; `crates/charter-style/src/lib.rs` now carries these tokens and the shared components (LCD fields, toggle wells, cards, list rows, navigation items, the wordmark), and this reference wins where the two disagree. Port with `Color32`, 1–2px painter strokes, `CornerRadius`, circles and bundled OFL Figtree and JetBrains Mono TTFs; do not depend on browser compositing or icon fonts at runtime.
 
 **Key Characteristics:**
 - Six neutral graphite surface steps establish depth; colourful surfaces are reserved for specific actions and game-owned notes.
@@ -163,7 +163,7 @@ The surface is neutral graphite. Function keys are small, legible labels and ind
 **Character:** Mixed-case Figtree gives the dense chrome an approachable creative-software register. Monospaced, tabular numerals keep changing transport, ruler, timestamps, counts and percentages stable. The canvas bundles Figtree 400/500/600/700 and JetBrains Mono 400/500.
 
 ### Hierarchy
-- **Display** (500, 30px): transport position; its separators are coral. The cursor plate uses 18px bold mono.
+- **Display** (500, 24px): transport position, stacked over its 11px time at every width so the controls follow it closely; its separators are coral, and each part keeps the width of its widest usual reading so nothing beside it jumps. The mock still shows an earlier 30px position beside its time. The cursor plate uses 18px bold mono.
 - **Headline** (700, 32px): home page title.
 - **Title** (700, 20px): edited chart heading; card song names use 14px semibold.
 - **Body** (400, 13px, 1.35): panels, controls and metadata.
@@ -175,7 +175,7 @@ The surface is neutral graphite. Function keys are small, legible labels and ind
 
 ## Layout
 
-The editor stacks a 32px menu, 60px transport, flexible body and 28px status. Its 300px song panel (260px at 1500px and below) shares its right edge with the transport readout; it opens by default and collapses using the transport button, its own control or `\`, preserving the choice. Freed width goes to the lanes. The 52px field header leads to a shared column-head row: the cursor plate and minimap measure from the actual row height, not a guessed offset. On the left the wordmark, transport, panel and status align to a 22px rail; menu, settings, chart header and status end 16px from the right.
+The editor stacks a 32px menu, 60px transport, flexible body and 28px status. Its 300px song panel (260px at 1500px and below) opens by default and collapses using the transport button, its own control or `\`, preserving the choice. Freed width goes to the lanes. The 52px field header leads to a shared column-head row: the cursor plate and minimap measure from the actual row height, not a guessed offset. On the left the wordmark, transport, panel and status align to a 22px rail; menu, settings, chart header and status end 16px from the right.
 
 The ruler is 64px; audio uses `clamp(110px, 8vw, 200px)`. Automatic lane width takes the viewport remaining after panel, ruler, audio, flexible gutters, 240px cursor plate and 56px minimap, divided by lane count and clamped 92–144px. The author can override all lane widths together via transport +/- or a lane-head right-edge drag (40–320px, remembered); double-click either control to restore auto. Beat spacing scales with notefield height. There is **no timing column**: timing anchors, section and bookmark marks start at the ruler tick rail and span ruler and audio (all stems when split), leaving bar numbers clear.
 

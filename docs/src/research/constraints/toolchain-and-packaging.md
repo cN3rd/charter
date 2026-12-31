@@ -41,7 +41,7 @@ two-wrapper failure and the limits of the measured link savings.
 
 - **Required targets:** Windows, macOS and Linux.
 - A successful build does not establish identical native-window behavior. The
-  [UI chapter](../../ui.md#dialogs-and-the-welcome-screen) records the Wayland file-drop limit
+  [UI chapter](../../ui.md#dialogs-and-the-songs-page) records the Wayland file-drop limit
   and why a non-drag file workflow must remain available.
 
 [^bevy-dylib]: [bevy_dylib documentation](https://docs.rs/bevy_dylib/latest/bevy_dylib/)

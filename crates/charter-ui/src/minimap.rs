@@ -112,12 +112,14 @@ pub(crate) fn show(
             let end = object.shape.end(object.tick).unwrap_or(object.tick);
             let (a, b) = (map.y_of(seconds(object.tick)), map.y_of(seconds(end)));
             let (top, bottom) = (a.min(b), a.max(b).max(a.min(b) + NOTE_H));
+            // Grey as a page seen from afar, but for what must still stand out: mines, and
+            // what is selected, in its aqua.
             let colour = if song.is_selected(object) {
-                style::SELECTED
-            } else if object.kind == Kind::Hold {
-                style::HOLD
-            } else {
+                style::FOCUS
+            } else if object.kind == Kind::Mine {
                 kind_colours(&object.kind).0
+            } else {
+                style::WEAK_TEXT
             };
             let colour = if layer_view == LayerView::Ghosted {
                 colour.gamma_multiply(0.35)
@@ -134,7 +136,7 @@ pub(crate) fn show(
         shown,
         2.0,
         style::NOW_BAND,
-        Stroke::new(1.0, style::MEASURE_LINE),
+        Stroke::new(1.0, style::TEXT.gamma_multiply(0.7)),
         StrokeKind::Inside,
     );
     if response.is_pointer_button_down_on()
@@ -270,7 +272,10 @@ mod tests {
             })
             .collect();
         output.textures_delta.clear();
-        assert_eq!(notes, [style::TAP, style::TAP.gamma_multiply(0.35)]);
+        assert_eq!(
+            notes,
+            [style::WEAK_TEXT, style::WEAK_TEXT.gamma_multiply(0.35)]
+        );
     }
 
     #[test]

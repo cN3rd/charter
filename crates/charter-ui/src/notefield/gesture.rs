@@ -36,6 +36,16 @@ pub(crate) enum Gesture {
         /// Marker to move.
         key: MarkerKey,
     },
+    /// The trailing edge of `lane`'s key, grabbed at `x` on screen while every lane was `width`
+    /// points wide, and dragged to widen or narrow them all.
+    LaneWidth {
+        /// Lane whose key's edge was grabbed.
+        lane: LaneIndex,
+        /// Every lane's width when the drag began, in points.
+        width: f32,
+        /// Screen position across the lanes where the edge was grabbed.
+        x: f32,
+    },
     /// The cursor's handle, dragged from `y` on screen while the cursor was at `seconds`.
     Scrub {
         /// Cursor's audio time when the drag began.
@@ -144,14 +154,14 @@ fn room(chart: &Chart, song: &Song, note: &NoteAt, lanes: u16) -> MoveRoom {
     }
 }
 
-/// The handle under `pos`, if one is: the cursor's on the ruler, a timing point (every event at one
-/// tick) in the gutter or a marker on the ruler, each within grabbing distance of its line. The song's first BPM
-/// change stays put, so the song keeps a tempo to start from. Only the cursor's handle moves in a
-/// song that cannot be edited.
+/// The handle under `pos`, if one is: the cursor's on the ruler, a marker on the ruler, or a timing
+/// point (every event at one tick) across the ruler and the audio strip, each within grabbing
+/// distance of its line. The song's first BPM change stays put, so the song keeps a tempo to start
+/// from. Only the cursor's handle moves in a song that cannot be edited.
 pub(super) fn handle_at(song: &Song, field: &Field, pos: Pos2) -> Option<Gesture> {
     let (columns, view) = (&field.columns, field.view);
     let near = |y: f32| (y - pos.y).abs() <= GRAB;
-    let on_handle = Rangef::new(columns.handle_x() - 9.0, columns.handle_x() + 7.0);
+    let on_handle = Rangef::new(columns.handle_x() - 8.0, columns.handle_x() + 8.0);
     if on_handle.contains(pos.x) && near(view.now_y) {
         let seconds = view.seconds_at(view.now_y);
         return Some(Gesture::Scrub { seconds, y: pos.y });
@@ -160,6 +170,19 @@ pub(super) fn handle_at(song: &Song, field: &Field, pos: Pos2) -> Option<Gesture
         return None;
     }
     let timing = song.timing();
+    // Markers sit on the ruler, which timing points also cross: a marker there comes first.
+    if columns.ruler.contains(pos.x) {
+        let markers = &song.document().document().markers;
+        let ticks = markers
+            .iter()
+            .enumerate()
+            .map(|(index, marker)| (index, marker.tick));
+        if let Some(marker) =
+            nearest(ticks, timing, view, pos.y).and_then(|(index, _)| markers.get(index))
+        {
+            return Some(Gesture::MoveMarker { key: marker.key() });
+        }
+    }
     if columns.timing.contains(pos.x) {
         let points = timing
             .events
@@ -168,17 +191,6 @@ pub(super) fn handle_at(song: &Song, field: &Field, pos: Pos2) -> Option<Gesture
             .chain(timing.anchors.iter().map(|anchor| anchor.tick))
             .enumerate();
         return nearest(points, timing, view, pos.y).map(|(_, from)| Gesture::MoveTiming { from });
-    }
-    if columns.ruler.contains(pos.x) {
-        let markers = &song.document().document().markers;
-        let ticks = markers
-            .iter()
-            .enumerate()
-            .map(|(index, marker)| (index, marker.tick));
-        let (index, _) = nearest(ticks, timing, view, pos.y)?;
-        return markers
-            .get(index)
-            .map(|marker| Gesture::MoveMarker { key: marker.key() });
     }
     None
 }
@@ -264,7 +276,12 @@ pub(super) fn pointer(
         Some((field.lane_at(pos.x)?, line(pos)?))
     };
     let how = selecting(modifiers);
+    let on_edge = latest.is_some_and(|pos| field.lane_edge_at(pos).is_some());
+    if response.double_clicked() && on_edge {
+        actions.push(Action::SetLaneWidth(None));
+    }
     if response.clicked()
+        && !on_edge
         && let Some(pos) = latest
     {
         if !modifiers.command {
@@ -321,6 +338,16 @@ pub(super) fn pointer(
         actions.push(Action::JumpTo(to));
     }
     if response.dragged()
+        && let (Some(Gesture::LaneWidth { lane, width, x }), Some(pos)) = (gesture.as_ref(), latest)
+    {
+        // The edge of the first lane follows the pointer; those further along move less a lane.
+        let along = f32::from(u16::from(*lane).saturating_add(1));
+        let wider = (pos.x - x) / along;
+        actions.push(Action::SetLaneWidth(Some(super::lane_width_near(
+            width + wider,
+        ))));
+    }
+    if response.dragged()
         && let (Some(Gesture::Hold { lane, from }), Some(pos)) = (gesture.as_ref(), latest)
         && let Some(to) = line(pos)
     {
@@ -353,7 +380,13 @@ pub(super) fn started(
     actions: &mut Vec<Action>,
 ) -> Option<Gesture> {
     let snapped = |pos: Pos2| snap_line(song, field.view, pos);
-    if let Some(handle) = handle_at(song, field, origin) {
+    if let Some(lane) = field.lane_edge_at(origin) {
+        Some(Gesture::LaneWidth {
+            lane,
+            width: field.columns.lane_w,
+            x: origin.x,
+        })
+    } else if let Some(handle) = handle_at(song, field, origin) {
         Some(handle)
     } else if let Some((unselected, moving)) =
         grab(song, field, origin, visible, modifiers, snapped)
@@ -452,7 +485,7 @@ pub(super) fn let_go(
             let (ticks, lanes) = gesture.moved_by(field, line(pos)?, pos, keep_time)?;
             Some(Action::MoveSelection { ticks, lanes })
         }
-        Gesture::Scrub { .. } | Gesture::Pan { .. } => None,
+        Gesture::Scrub { .. } | Gesture::Pan { .. } | Gesture::LaneWidth { .. } => None,
     }
 }
 

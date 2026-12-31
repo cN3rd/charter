@@ -50,10 +50,12 @@ pub(crate) use dialogs::{
 pub(crate) use empty::{empty, no_audio};
 pub(crate) use entry::entry;
 pub(crate) use markers::markers;
-pub(crate) use menu::menu_bar;
+pub(crate) use menu::{document_title, menu_bar};
 pub(crate) use shortcuts::shortcuts;
 pub(crate) use song::{SongDrafts, details, song_panel};
-pub(crate) use transport::{ordinal, status_bar, transport_bar};
+#[cfg(test)]
+pub(crate) use transport::ordinal;
+pub(crate) use transport::{status_bar, transport_bar};
 
 #[cfg(test)]
 use menu::open_recent;

@@ -21,7 +21,7 @@ The cursor is the bright line across the notefield. Notes go on it, and playback
 | Anywhere | Click or drag the minimap, or drag the cursor's handle on the ruler |
 
 Left and Right change the snap: 4th, 8th, 12th, 16th, 24th, 32nd, 48th, 64th, 96th or 192nd
-notes, shown on the toolbar. The notefield grid follows the snap: 16ths by default, changing
+notes, shown on the transport as `1/4` to `1/192`. The notefield grid follows the snap: 16ths by default, changing
 with Left and Right. Measure boundaries remain marked, and snap lines stay anchored at tick zero
 through time-signature changes. Ctrl with the wheel, Ctrl+Plus and Ctrl+Minus zoom. Dragging with
 the middle button pans by moving the cursor, and seeks the audio if the song is playing.
@@ -95,8 +95,8 @@ here:
 
   ![The Insert pattern here submenu](images/context-patterns.png)
 
-Patterns and **Select lane** appear only when the click landed on a lane. A click on the ruler,
-the timing column or the audio strip still offers pasting, a timing point and a bookmark at the
+Patterns and **Select lane** appear only when the click landed on a lane. A click on the ruler
+or the audio strip still offers pasting, a timing point and a bookmark at the
 line clicked.
 
 Pastes and patterns go on the line clicked, on the active layer. They skip occupied starting
@@ -113,8 +113,8 @@ you are trying out. Each layer can be shown, ghosted, hidden, soloed or locked o
 
 ![The Layers section listing three layers with their visibility, lock, colour and note count](images/panel-layers.png)
 
-Each row carries a drag handle, an eye, a lock, a colour swatch, the name and how many notes are
-on it. The `+` adds a layer and the `…` opens the rest:
+Each row carries a drag handle, its colour (click it to choose another), the name and how many
+notes are on it, then an eye and a lock at its end; the active layer is outlined in aqua. The `+` adds a layer and the `…` opens the rest:
 
 ![The layer menu: new layer above, rename, colour, show, ghost, hide, lock, solo, select notes, move selected notes here, merge down, copy to chart and delete](images/panel-layer-menu.png)
 
@@ -143,7 +143,8 @@ a section's title folds it, and the panel remembers which are folded.
 ![The Song section: title, artist, genre, audio, artwork, preview and the game's own song settings](images/panel-song.png)
 
 The title and artist; the audio, with a button to choose another file; the preview, which is the
-time and length a song list plays; and the artwork, a PNG or JPEG beside the song. The artwork
+time and length a song list plays; and the artwork, a PNG or JPEG beside the song, shown in the
+tile at the top of the section with its file name beside it. The artwork
 button takes a picture, or an audio file whose tags hold a cover, which charter saves beside the
 song as `cover.jpg` or `cover.png`. A song with no artwork takes the cover of the audio you
 choose for it. Settings the game keeps as text, such as Tap Tap Revenge's theme, follow.
@@ -161,7 +162,8 @@ Layers are above; [Timing](timing.md) and the markers list have their own chapte
 
 ![The Markers section listing the song's named sections](images/panel-markers.png)
 
-Markers are the song's sections and bookmarks. A click jumps there. A name typed into *Section
+Markers are the song's sections and bookmarks, each row showing its bar and name. A click jumps
+there, and the button that appears on hover removes it. A name typed into *Section
 here* names the section at the cursor, or starts one, on Enter or when you leave the field;
 Escape discards the draft. Ctrl+B adds or removes a bookmark at the cursor.
 

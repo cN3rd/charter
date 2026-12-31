@@ -298,6 +298,7 @@ impl Window {
         let playing = session.playback().is_playing();
         egui::Panel::top("menu")
             .frame(style::chrome())
+            .show_separator_line(false)
             .show(ui, |ui| {
                 let importable = import::offered(session.plugins());
                 let audio_ready = session
@@ -310,24 +311,38 @@ impl Window {
                     Self::songs_importable(session),
                     Self::song_exportable(session),
                 );
-                panels::menu_bar(
-                    ui,
-                    (song, recent),
-                    (
-                        playing,
-                        importable,
-                        (audio_ready, searching),
-                        session.settings().colour_notes_by_layer,
-                    ),
-                    formats,
-                    &mut actions,
-                );
+                let document =
+                    song.map(|open| (Self::file_name(session, open), open.is_modified()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some((name, modified)) = document {
+                        panels::document_title(ui, &name, modified);
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 18.0;
+                        style::wordmark(ui);
+                        // Menu titles in the secondary grey, brightening under the pointer.
+                        ui.visuals_mut().widgets.inactive.fg_stroke.color = style::WEAK_TEXT;
+                        panels::menu_bar(
+                            ui,
+                            (song, recent),
+                            (
+                                playing,
+                                importable,
+                                (audio_ready, searching),
+                                session.settings().colour_notes_by_layer,
+                            ),
+                            formats,
+                            &mut actions,
+                        );
+                    });
+                });
             });
         let sounds = (
             session.settings().metronome,
             (
                 session.settings().note_ticks,
                 session.settings().tuned_lanes,
+                session.settings().waveform && session.settings().frequencies,
             ),
             session.settings().volumes,
         );
@@ -339,25 +354,39 @@ impl Window {
             session.playback().is_playing(),
             session.settings().song_panel,
         );
-        egui::Panel::top("transport")
-            .frame(style::toolbar())
-            .show(ui, |ui| {
-                panels::transport_bar(ui, session.song(), view, sounds, &mut actions);
-            });
-        egui::Panel::bottom("status")
-            .frame(style::chrome())
-            .show(ui, |ui| {
-                panels::status_bar(
-                    ui,
-                    session.song(),
-                    (&audio_state, session.playback().is_playing()),
-                    self.tools
-                        .downloading_label()
-                        .is_some()
-                        .then_some(audio_state.as_str()),
-                    &mut actions,
-                );
-            });
+        // The songs page stands in for the transport while no song is open.
+        if session.song().is_some() {
+            egui::Panel::top("transport")
+                .frame(style::toolbar())
+                .exact_size(style::TRANSPORT_HEIGHT + 20.0)
+                .show(ui, |ui| {
+                    let lanes = (
+                        session.settings().lane_width,
+                        self.open
+                            .as_ref()
+                            .map_or(0.0, |open| open.notefield.lane_width()),
+                    );
+                    panels::transport_bar(ui, session.song(), view, sounds, lanes, &mut actions);
+                });
+        }
+        // The songs page has no status of its own beyond a download in progress.
+        let status = session.song().is_some() || self.tools.downloading_label().is_some();
+        if status {
+            egui::Panel::bottom("status")
+                .frame(style::chrome())
+                .show(ui, |ui| {
+                    panels::status_bar(
+                        ui,
+                        session.song(),
+                        (&audio_state, session.playback().is_playing()),
+                        self.tools
+                            .downloading_label()
+                            .is_some()
+                            .then_some(audio_state.as_str()),
+                        &mut actions,
+                    );
+                });
+        }
         if let Some(text) = session.take_clipboard_text() {
             ui.ctx().copy_text(text);
         }
@@ -394,87 +423,95 @@ impl Window {
                 self.apply(session, Action::Message(why));
             }
         }
-        egui::CentralPanel::default()
-            .frame(style::canvas())
-            .show(ui, |ui| {
-                if let Some(message) = session.message() {
-                    // Over the canvas rather than in its layout, so the notefield never moves
-                    // under a drag when a message comes or goes.
-                    dismissed = panels::toast(ui, message);
-                }
-                if let Some(why) = session.song().and_then(Song::read_only) {
-                    panels::read_only(ui, why);
-                }
-                if let Some(open_song) = session.song().filter(|open_song| {
-                    open_song.document().document().metadata.audio.as_str() == NO_AUDIO
-                }) {
-                    panels::no_audio(
-                        ui,
-                        session.no_drops(),
-                        open_song.read_only().is_none(),
-                        &mut actions,
-                    );
-                }
-                let file = session.audio_file();
-                let length = match Self::loaded(session) {
-                    Some(Loaded::Ready(seconds)) => Some(*seconds),
-                    _ => None,
+        let centre = if session.song().is_some() {
+            style::canvas()
+        } else {
+            egui::Frame::new().fill(style::CANVAS)
+        };
+        egui::CentralPanel::default().frame(centre).show(ui, |ui| {
+            if let Some(message) = session.message() {
+                // Over the canvas rather than in its layout, so the notefield never moves
+                // under a drag when a message comes or goes.
+                dismissed = panels::toast(ui, message);
+            }
+            if let Some(why) = session.song().and_then(Song::read_only) {
+                panels::read_only(ui, why);
+            }
+            if let Some(open_song) = session.song().filter(|open_song| {
+                open_song.document().document().metadata.audio.as_str() == NO_AUDIO
+            }) {
+                panels::no_audio(
+                    ui,
+                    session.no_drops(),
+                    open_song.read_only().is_none(),
+                    &mut actions,
+                );
+            }
+            let file = session.audio_file();
+            let length = match Self::loaded(session) {
+                Some(Loaded::Ready(seconds)) => Some(*seconds),
+                _ => None,
+            };
+            if let (Some(open), Some(active_song)) = (&mut self.open, session.song()) {
+                let shown = notefield::Shown {
+                    zoom: open.zoom,
+                    direction: session.settings().direction,
+                    strip: shown_strip(
+                        session.settings(),
+                        session.analysis().waveform.as_ref(),
+                        self.spectrum.as_mut(),
+                        file.as_deref(),
+                    ),
+                    colour_notes_by_layer: session.settings().colour_notes_by_layer,
+                    lane_width: session
+                        .settings()
+                        .lane_width
+                        .and_then(|width| u16::try_from(width.get()).ok())
+                        .map(f32::from),
                 };
-                if let (Some(open), Some(active_song)) = (&mut self.open, session.song()) {
-                    let shown = notefield::Shown {
-                        zoom: open.zoom,
-                        direction: session.settings().direction,
-                        strip: shown_strip(
-                            session.settings(),
-                            session.analysis().waveform.as_ref(),
-                            self.spectrum.as_mut(),
-                            file.as_deref(),
-                        ),
-                        colour_notes_by_layer: session.settings().colour_notes_by_layer,
+                let map = session.settings().minimap && active_song.chart().is_some();
+                let reversed = session.settings().direction == Direction::Down;
+                let notefield = &mut open.notefield;
+                style::stage().show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    let whole = ui.available_rect_before_wrap();
+                    let (field, beside) = if map {
+                        let gap = minimap::WIDTH + 8.0;
+                        let (field, beside) = whole.split_left_right_at_x(whole.right() - gap);
+                        (field, Some(beside.with_min_x(beside.left() + 8.0)))
+                    } else {
+                        (whole, None)
                     };
-                    let map = session.settings().minimap && active_song.chart().is_some();
-                    let reversed = session.settings().direction == Direction::Down;
-                    let notefield = &mut open.notefield;
-                    style::stage().show(ui, |ui| {
-                        ui.set_min_size(ui.available_size());
-                        let whole = ui.available_rect_before_wrap();
-                        let (field, beside) = if map {
-                            let gap = minimap::WIDTH + 8.0;
-                            let (field, beside) = whole.split_left_right_at_x(whole.right() - gap);
-                            (field, Some(beside.with_min_x(beside.left() + 8.0)))
-                        } else {
-                            (whole, None)
-                        };
-                        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(field));
-                        let visible = notefield::show(
-                            &mut inner,
+                    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(field));
+                    let visible =
+                        notefield::show(&mut inner, active_song, shown, notefield, &mut actions);
+                    if let (Some(beside), Some(visible)) = (beside, visible) {
+                        minimap::show(
+                            ui,
+                            beside,
                             active_song,
-                            shown,
-                            notefield,
+                            (visible, length, reversed),
                             &mut actions,
                         );
-                        if let (Some(beside), Some(visible)) = (beside, visible) {
-                            minimap::show(
-                                ui,
-                                beside,
-                                active_song,
-                                (visible, length, reversed),
-                                &mut actions,
-                            );
-                        }
-                        ui.allocate_rect(whole, egui::Sense::hover());
-                    });
-                } else {
-                    let recent = &session.settings().recent;
-                    let games: Vec<_> = session
-                        .plugins()
-                        .iter()
-                        .filter(|plugin| !plugin.song_formats().is_empty())
-                        .map(|plugin| plugin.name())
-                        .collect();
-                    panels::empty(ui, (session.no_drops(), &games, recent), &mut actions);
-                }
-            });
+                    }
+                    ui.allocate_rect(whole, egui::Sense::hover());
+                });
+            } else {
+                let recent = &session.settings().recent;
+                let games: Vec<_> = session
+                    .plugins()
+                    .iter()
+                    .filter(|plugin| !plugin.song_formats().is_empty())
+                    .map(|plugin| plugin.name())
+                    .collect();
+                panels::empty(
+                    ui,
+                    (session.no_drops(), &games, recent),
+                    session.recent_looks(),
+                    &mut actions,
+                );
+            }
+        });
         let mut settings = session.settings().clone();
         let mut settings_open = self.activities.is_open(LocalActivity::Settings);
         let asked = settings::show(
@@ -722,6 +759,43 @@ mod tests {
         harness.run();
         assert!(harness.query_by_label("Zoom 80%").is_some());
     }
+    #[test]
+    fn dragging_a_lane_keys_edge_widens_every_lane_and_a_double_click_restores_auto() {
+        let mut harness = editable_demo();
+        let before = field(&harness);
+        let first = before.columns.span(LaneIndex::new(0), LaneCount::ONE);
+        let edge = egui::pos2(first.max, before.head_y());
+        drag(
+            &mut harness,
+            edge,
+            edge + egui::vec2(40.0, 0.0),
+            egui::Modifiers::NONE,
+        );
+        let widened = harness
+            .state()
+            .settings()
+            .lane_width
+            .map(charter_session::LaneWidth::get);
+        let expected = (first.span() + 40.0).round();
+        assert!(
+            widened.is_some_and(|width| (f64::from(width) - f64::from(expected)).abs() <= 1.0),
+            "{widened:?} after dragging a {}-point lane 40 points",
+            first.span()
+        );
+        let after = field(&harness);
+        let edge_now = egui::pos2(
+            after.columns.span(LaneIndex::new(0), LaneCount::ONE).max,
+            after.head_y(),
+        );
+        harness
+            .ctx
+            .options_mut(|options| options.input_options.max_double_click_delay = 2.0);
+        for _ in 0..2 {
+            click(&mut harness, edge_now, egui::Modifiers::NONE);
+        }
+        assert_eq!(harness.state().settings().lane_width, None);
+    }
+
     #[test]
     fn the_song_panel_folds_away_and_comes_back() {
         let mut harness = editable_demo();

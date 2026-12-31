@@ -4,9 +4,9 @@
 )]
 //! The settings page and its drawing-only helpers.
 
-use crate::panels::ordinal;
 use crate::style::{
-    ACCENT_FILL, ON_ACCENT, PANEL, TEXT, WEAK_TEXT, dialog_title, glyph, icon, quiet_icon, switch,
+    ACCENT, CANVAS, EDGE, FIELD, FOCUS, PANEL, TEXT, WEAK_TEXT, dialog_title, glyph, icon,
+    quiet_icon, switch,
 };
 use charter_audio::{Gain, Kit};
 use charter_editor::SNAPS;

@@ -190,7 +190,7 @@ from moving recorded notes in the wrong direction.
 
 <a id="modes-and-dialogs"></a>
 
-## Dialogs and the welcome screen
+## Dialogs and the songs page
 
 Starting another song, opening a file or importing over edits must first resolve unsaved
 changes; the window presents the question while the session owns the decision
@@ -217,10 +217,19 @@ in-memory song has been saved ([crash recovery](guide/files.md#crashes)).
 
 ## Look and accessibility
 
+The look is graphite surfaces stepped by depth rather than outlined, with two accents that never
+stand in for each other: coral for what is primary (play, the cursor and the chart being edited)
+and aqua for what is chosen (the selection, keyboard focus and the active layer). Each transport
+function wears a colour of its own on its label, like the keys of a hardware sampler. Figtree
+sets words and JetBrains Mono every number, so readings that change keep their width.
+`DESIGN.md` at the repository root records the tokens and components in full.
+
 Note kinds and game colours carry meaning; a layer colour must not replace them
-([layer drawing](layers.md#drawing)). Contrast cannot depend only on a filled accent: an off
+([layer drawing](layers.md#drawing)). The accents keep clear of them in hue: aqua sits between
+the teal and blue layers, and coral, near the red layer's hue, marks the cursor's line and the
+chart, never a note. Contrast cannot depend only on a filled accent: an off
 control, an unlocked layer and a selected anchor need visible shapes without hover or colour
 alone. Controls that hold a state must expose that state by name to assistive technology, and
 failure messages must be announced without moving the canvas. Typeface fallbacks allow song
-titles in scripts absent from the bundled font to draw; the
+titles in scripts absent from the bundled fonts to draw; the
 [packaging chapter](packaging.md) covers bundled assets.

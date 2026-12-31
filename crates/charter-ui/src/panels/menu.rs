@@ -1,9 +1,25 @@
 use super::{
-    Action, HELP, NEW_SONG, OPEN, REDO, SAVE, SAVE_AS, SETTINGS, Song, Step, Tick, UNDO, Ui, Zoom,
-    egui,
+    Action, HELP, NEW_SONG, OPEN, REDO, RichText, SAVE, SAVE_AS, SETTINGS, Song, Step, Tick, UNDO,
+    Ui, Zoom, egui, style,
 };
 use charter_document::LaneOffset;
 use egui::AtomExt as _;
+
+/// The open song's file name at the right of the menu bar, and whether it has changes not yet
+/// saved.
+pub(crate) fn document_title(ui: &mut Ui, name: &str, modified: bool) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if modified {
+            ui.label(RichText::new("unsaved").size(12.0).color(style::WARN));
+            let (ring, _) = ui.allocate_exact_size(egui::Vec2::splat(8.0), egui::Sense::hover());
+            ui.painter()
+                .circle_stroke(ring.center(), 3.25, egui::Stroke::new(1.5, style::WARN));
+            ui.add_space(6.0);
+        }
+        ui.add(egui::Label::new(RichText::new(name).size(12.0).color(style::TEXT)).truncate());
+    });
+}
 
 /// The menu bar. `recent` is the songs opened before, the latest first.
 #[expect(clippy::too_many_lines, reason = "menus read left to right")]
@@ -310,7 +326,7 @@ pub(super) fn open_recent(ui: &mut Ui, recent: &[std::path::PathBuf], actions: &
                 // The name tells the songs apart, so it stays whole and the folder beside it is
                 // what a narrow menu cuts short; the whole path shows on hover. Left to itself,
                 // egui would shrink the name, the first text, and wrap it a word to a line.
-                let folder = egui::RichText::new(folder.unwrap_or_default()).atom_shrink(true);
+                let folder = RichText::new(folder.unwrap_or_default()).atom_shrink(true);
                 let item = egui::Button::new(name)
                     .shortcut_text(folder)
                     .wrap_mode(egui::TextWrapMode::Truncate);

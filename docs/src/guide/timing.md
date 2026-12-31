@@ -40,8 +40,8 @@ the Editing settings page keeps them on their beats instead.
   does. A button removes the point, except the one that starts the tempo.
 - **Add a timing point here** starts one at the cursor, at the tempo already in force there.
 
-F7 and F8 lower and raise the tempo at the cursor by 1 BPM. In the notefield, a tempo point
-drags along the timing column to the moment you drop it on, keeping its beat; a meter or stop
+F7 and F8 lower and raise the tempo at the cursor by 1 BPM. In the notefield, a tempo point,
+grabbed on its line across the ruler and the audio strip, drags to the moment you drop it on, keeping its beat; a meter or stop
 point, and a marker on the ruler, drag to another snap line. Where marker or timing labels would
 overlap, their lines stay visible and some labels are left out; zoom in, or read the label in
 the panel.

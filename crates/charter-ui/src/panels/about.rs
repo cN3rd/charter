@@ -3,9 +3,9 @@
 use super::{egui, heading};
 
 /// Where charter's source, releases and issues are.
-const REPOSITORY: &str = "https://github.com/cN3rd/charter";
+pub(super) const REPOSITORY: &str = "https://github.com/cN3rd/charter";
 /// Where CI publishes the book, user guide first.
-const BOOK: &str = "https://cn3rd.github.io/charter/";
+pub(super) const BOOK: &str = "https://cn3rd.github.io/charter/";
 
 /// The version, CI build tag and source commit, when available.
 pub(super) fn version_line(version: &str, commit: Option<&str>, build: Option<&str>) -> String {
@@ -54,7 +54,8 @@ pub(crate) fn about(ctx: &egui::Context, open: &mut bool) {
             ui.add_space(8.0);
             heading(ui, "Credits");
             for credit in [
-                "Inter, by the Inter Project Authors, under the SIL Open Font License 1.1.",
+                "Figtree, by the Figtree Project Authors, and JetBrains Mono, by the JetBrains Mono \
+                 Project Authors, under the SIL Open Font License 1.1.",
                 "Phosphor icons, by Helena Zhang and Tobias Fried, under the MIT licence.",
                 "The metronome and note-tick sounds, made for charter and dedicated to the public \
                  domain (CC0).",
@@ -124,7 +125,8 @@ mod tests {
             version.as_str(),
             commit.as_str(),
             "MIT or Apache-2.0",
-            "Inter",
+            "Figtree",
+            "JetBrains Mono",
             "Mapperatorinator",
             "Beat This!",
         ] {

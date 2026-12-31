@@ -1149,12 +1149,19 @@ pub(crate) mod test_support {
         let song = app.song().unwrap();
         let chart = song.chart().unwrap();
         let lanes = chart.lanes.map_or(0, u16::from);
-        notefield::Field::new(
+        let fixed = app
+            .settings()
+            .lane_width
+            .and_then(|width| u16::try_from(width.get()).ok())
+            .map(f32::from);
+        notefield::Field::sized(
             area,
             lanes,
-            song.timing().time_at(song.cursor()),
-            app.open.as_ref().unwrap().zoom,
-            app.strip_visible(),
+            (
+                song.timing().time_at(song.cursor()),
+                app.open.as_ref().unwrap().zoom,
+            ),
+            (app.strip_visible(), fixed),
         )
     }
 

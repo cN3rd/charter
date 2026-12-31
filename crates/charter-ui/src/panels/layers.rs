@@ -26,29 +26,40 @@ pub(super) fn layers(ui: &mut Ui, song: &Song, drafts: &mut SongDrafts, actions:
             egui::Sense::click(),
         );
         let hovered = ui.rect_contains_pointer(hover_rect);
-        let fill = if song.active_layer() == index {
-            style::ACCENT_FILL
+        let (fill, edge) = if song.active_layer() == index {
+            (style::FOCUS_TINT, egui::Stroke::new(1.0, style::FOCUS))
         } else if hovered {
-            style::ROW_HOVER
+            (style::ROW_HOVER, egui::Stroke::NONE)
         } else {
-            egui::Color32::TRANSPARENT
+            (egui::Color32::TRANSPARENT, egui::Stroke::NONE)
         };
         let mut handled = false;
         let (drag, dropped) = ui
             .scope(|ui| {
                 ui.visuals_mut().widgets.inactive.bg_fill = fill;
+                ui.visuals_mut().widgets.inactive.bg_stroke = edge;
                 ui.dnd_drop_zone::<LayerIndex, _>(egui::Frame::new().corner_radius(4), |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
+                        // The row's own ground and edge, not its controls'.
+                        let inactive = &mut ui.visuals_mut().widgets.inactive;
+                        inactive.bg_stroke = egui::Stroke::NONE;
+                        inactive.bg_fill = egui::Color32::TRANSPARENT;
+                        inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
                         let handle = ui
                             .add_enabled_ui(editable, |ui| {
                                 ui.dnd_drag_source(
                                     ui.scope_id().with(("layer", index.get())),
                                     index,
                                     |ui| {
+                                        // The grip shows while the row is under the pointer.
+                                        let grip = if hovered {
+                                            style::WEAK_TEXT
+                                        } else {
+                                            egui::Color32::TRANSPARENT
+                                        };
                                         ui.label(
-                                            style::glyph(ui, icon::DOTS_SIX_VERTICAL)
-                                                .color(style::WEAK_TEXT),
+                                            style::glyph(ui, icon::DOTS_SIX_VERTICAL).color(grip),
                                         );
                                     },
                                 )
@@ -67,91 +78,20 @@ pub(super) fn layers(ui: &mut Ui, song: &Song, drafts: &mut SongDrafts, actions:
                                 format!("Reorder {}", row.name),
                             )
                         });
-                        let (symbol, next) = match row.view {
-                            LayerView::Shown => (icon::EYE, LayerView::Ghosted),
-                            LayerView::Ghosted => (icon::EYE, LayerView::Hidden),
-                            LayerView::Hidden => (icon::EYE_SLASH, LayerView::Shown),
-                        };
-                        let view_colour = match row.view {
-                            LayerView::Shown => style::TEXT,
-                            LayerView::Ghosted => style::TEXT.gamma_multiply(0.4),
-                            LayerView::Hidden => style::WEAK_TEXT,
-                        };
-                        let (state, next_state) = match row.view {
-                            LayerView::Shown => ("shown", "ghost"),
-                            LayerView::Ghosted => ("ghosted", "hide"),
-                            LayerView::Hidden => ("hidden", "show"),
-                        };
-                        let view = ui
-                            .add_enabled(
-                                editable,
-                                egui::Button::new(style::glyph(ui, symbol).color(view_colour))
-                                    .frame_when_inactive(false),
-                            )
-                            .on_hover_text(format!(
-                                "{state}; click to {next_state}; Alt+click to solo"
-                            ))
-                            .on_disabled_hover_text(why);
-                        view.widget_info(|| {
-                            egui::WidgetInfo::labeled(
-                                egui::Role::Button,
-                                true,
-                                format!("Cycle visibility of {}", row.name),
-                            )
-                        });
-                        if view.clicked() {
-                            handled = true;
-                            if click_modifier(ui, &view, |modifiers| modifiers.alt) {
-                                actions.push(Action::SoloLayer(index));
-                            } else {
-                                actions.push(Action::SetLayerView(index, next));
-                            }
-                        }
-                        let locked = if row.locked {
-                            icon::LOCK_SIMPLE
-                        } else {
-                            icon::LOCK_SIMPLE_OPEN
-                        };
-                        let lock_colour = if row.locked {
-                            style::WARN
-                        } else if hovered {
-                            style::TEXT
-                        } else {
-                            style::WEAK_TEXT
-                        };
-                        let lock = ui
-                            .add_enabled(
-                                editable,
-                                egui::Button::new(style::glyph(ui, locked).color(lock_colour))
-                                    .frame_when_inactive(false),
-                            )
-                            .on_hover_text(if row.locked {
-                                "locked; click to unlock"
-                            } else {
-                                "unlocked; click to lock"
-                            })
-                            .on_disabled_hover_text(why);
-                        lock.widget_info(|| {
-                            egui::WidgetInfo::selected(
-                                egui::Role::Button,
-                                editable,
-                                row.locked,
-                                format!("Lock {}", row.name),
-                            )
-                        });
-                        if lock.clicked() {
-                            handled = true;
-                            actions.push(Action::SetLayerLocked(index, !row.locked));
-                        }
                         let palette = ui
                             .add_enabled_ui(editable, |ui| {
+                                ui.spacing_mut().button_padding = egui::vec2(4.0, 2.0);
                                 ui.menu_button(" ", |ui| {
                                     layer_palette(ui, index, row.colour, actions);
                                 })
                             })
                             .inner;
                         handled |= palette.response.clicked();
-                        paint_swatch(ui, palette.response.rect.center(), row.colour, false);
+                        ui.painter().circle_filled(
+                            palette.response.rect.center(),
+                            5.0,
+                            style::layer_colour(row.colour),
+                        );
                         palette.response.clone().on_disabled_hover_text(why);
                         palette.response.widget_info(|| {
                             egui::WidgetInfo::labeled(
@@ -160,84 +100,176 @@ pub(super) fn layers(ui: &mut Ui, song: &Song, drafts: &mut SongDrafts, actions:
                                 format!("Colour of {}", row.name),
                             )
                         });
-                        egui::Sides::new().shrink_left().truncate().show(
-                            ui,
-                            |ui| {
-                                if let Some((editing, name)) = drafts.layer_name.as_mut()
-                                    && *editing == index
-                                {
-                                    let width = ui.available_width();
-                                    let edit = ui
+                        let ((), (view, next, lock)) =
+                            egui::Sides::new().shrink_left().truncate().show(
+                                ui,
+                                |ui| {
+                                    if let Some((editing, name)) = drafts.layer_name.as_mut()
+                                        && *editing == index
+                                    {
+                                        let width = ui.available_width();
+                                        let edit = ui
+                                            .add_enabled(
+                                                editable,
+                                                egui::TextEdit::singleline(name)
+                                                    .desired_width(width),
+                                            )
+                                            .on_disabled_hover_text(why);
+                                        edit.widget_info(|| {
+                                            egui::WidgetInfo::labeled(
+                                                egui::Role::TextInput,
+                                                true,
+                                                format!("Rename {}", row.name),
+                                            )
+                                        });
+                                        if std::mem::take(&mut drafts.refocus_layer_name) {
+                                            edit.request_focus();
+                                        }
+                                        if !editable
+                                            || ui
+                                                .input(|input| input.key_pressed(egui::Key::Escape))
+                                        {
+                                            drafts.layer_name = None;
+                                        } else if ui
+                                            .input(|input| input.key_pressed(egui::Key::Enter))
+                                            || (edit.lost_focus() && !edit.has_focus())
+                                        {
+                                            actions.push(Action::RenameLayer(index, name.clone()));
+                                        }
+                                    } else {
+                                        let text = RichText::new(&row.name).color(
+                                            if row.view == LayerView::Hidden {
+                                                style::WEAK_TEXT
+                                            } else if row.view == LayerView::Ghosted {
+                                                style::TEXT.gamma_multiply(0.55)
+                                            } else {
+                                                style::TEXT
+                                            },
+                                        );
+                                        let text = if row.view == LayerView::Ghosted {
+                                            text.italics()
+                                        } else {
+                                            text
+                                        };
+                                        let label = ui.add(
+                                            egui::Label::new(text).sense(egui::Sense::click()),
+                                        );
+                                        label.widget_info(|| {
+                                            egui::WidgetInfo::labeled(
+                                                egui::Role::Button,
+                                                true,
+                                                format!("Layer {}", row.name),
+                                            )
+                                        });
+                                        if editable && label.double_clicked() {
+                                            drafts.layer_name = Some((index, row.name.clone()));
+                                        }
+                                        if label.clicked() && !label.double_clicked() {
+                                            handled = true;
+                                            if click_modifier(ui, &label, |modifiers| {
+                                                modifiers.command
+                                            }) {
+                                                actions.push(Action::SelectLayer(index));
+                                            } else {
+                                                actions.push(Action::SetActiveLayer(index));
+                                            }
+                                        }
+                                        label.context_menu(|menu_ui| {
+                                            layer_menu(menu_ui, song, index, drafts, actions);
+                                        });
+                                    }
+                                },
+                                |ui| {
+                                    let locked = if row.locked {
+                                        icon::LOCK_SIMPLE
+                                    } else {
+                                        icon::LOCK_SIMPLE_OPEN
+                                    };
+                                    let lock_colour = if row.locked {
+                                        style::WARN
+                                    } else if hovered {
+                                        style::TEXT
+                                    } else {
+                                        style::WEAK_TEXT
+                                    };
+                                    let lock = ui
                                         .add_enabled(
                                             editable,
-                                            egui::TextEdit::singleline(name).desired_width(width),
+                                            egui::Button::new(
+                                                style::glyph(ui, locked).color(lock_colour),
+                                            )
+                                            .frame_when_inactive(false),
                                         )
+                                        .on_hover_text(if row.locked {
+                                            "locked; click to unlock"
+                                        } else {
+                                            "unlocked; click to lock"
+                                        })
                                         .on_disabled_hover_text(why);
-                                    edit.widget_info(|| {
-                                        egui::WidgetInfo::labeled(
-                                            egui::Role::TextInput,
-                                            true,
-                                            format!("Rename {}", row.name),
+                                    lock.widget_info(|| {
+                                        egui::WidgetInfo::selected(
+                                            egui::Role::Button,
+                                            editable,
+                                            row.locked,
+                                            format!("Lock {}", row.name),
                                         )
                                     });
-                                    if std::mem::take(&mut drafts.refocus_layer_name) {
-                                        edit.request_focus();
-                                    }
-                                    if !editable
-                                        || ui.input(|input| input.key_pressed(egui::Key::Escape))
-                                    {
-                                        drafts.layer_name = None;
-                                    } else if ui.input(|input| input.key_pressed(egui::Key::Enter))
-                                        || (edit.lost_focus() && !edit.has_focus())
-                                    {
-                                        actions.push(Action::RenameLayer(index, name.clone()));
-                                    }
-                                } else {
-                                    let text = RichText::new(&row.name).color(
-                                        if row.view == LayerView::Hidden {
-                                            style::WEAK_TEXT
-                                        } else if row.view == LayerView::Ghosted {
-                                            style::TEXT.gamma_multiply(0.55)
-                                        } else {
-                                            style::TEXT
-                                        },
-                                    );
-                                    let text = if row.view == LayerView::Ghosted {
-                                        text.italics()
-                                    } else {
-                                        text
+                                    let (symbol, next) = match row.view {
+                                        LayerView::Shown => (icon::EYE, LayerView::Ghosted),
+                                        LayerView::Ghosted => (icon::EYE, LayerView::Hidden),
+                                        LayerView::Hidden => (icon::EYE_SLASH, LayerView::Shown),
                                     };
-                                    let label =
-                                        ui.add(egui::Label::new(text).sense(egui::Sense::click()));
-                                    label.widget_info(|| {
+                                    let view_colour = match row.view {
+                                        LayerView::Shown => style::TEXT,
+                                        LayerView::Ghosted => style::TEXT.gamma_multiply(0.4),
+                                        LayerView::Hidden => style::WEAK_TEXT,
+                                    };
+                                    let (state, next_state) = match row.view {
+                                        LayerView::Shown => ("shown", "ghost"),
+                                        LayerView::Ghosted => ("ghosted", "hide"),
+                                        LayerView::Hidden => ("hidden", "show"),
+                                    };
+                                    let view = ui
+                                        .add_enabled(
+                                            editable,
+                                            egui::Button::new(
+                                                style::glyph(ui, symbol).color(view_colour),
+                                            )
+                                            .frame_when_inactive(false),
+                                        )
+                                        .on_hover_text(format!(
+                                            "{state}; click to {next_state}; Alt+click to solo"
+                                        ))
+                                        .on_disabled_hover_text(why);
+                                    view.widget_info(|| {
                                         egui::WidgetInfo::labeled(
                                             egui::Role::Button,
                                             true,
-                                            format!("Layer {}", row.name),
+                                            format!("Cycle visibility of {}", row.name),
                                         )
                                     });
-                                    if editable && label.double_clicked() {
-                                        drafts.layer_name = Some((index, row.name.clone()));
-                                    }
-                                    if label.clicked() && !label.double_clicked() {
-                                        handled = true;
-                                        if click_modifier(ui, &label, |modifiers| modifiers.command)
-                                        {
-                                            actions.push(Action::SelectLayer(index));
-                                        } else {
-                                            actions.push(Action::SetActiveLayer(index));
-                                        }
-                                    }
-                                    label.context_menu(|menu_ui| {
-                                        layer_menu(menu_ui, song, index, drafts, actions);
-                                    });
-                                }
-                            },
-                            |ui| {
-                                ui.add_space(9.0);
-                                ui.weak(row.notes.to_string());
-                            },
-                        );
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new(row.notes.to_string())
+                                            .monospace()
+                                            .size(11.5)
+                                            .color(style::WEAK_TEXT),
+                                    );
+                                    (view, next, lock)
+                                },
+                            );
+                        if view.clicked() {
+                            handled = true;
+                            if click_modifier(ui, &view, |modifiers| modifiers.alt) {
+                                actions.push(Action::SoloLayer(index));
+                            } else {
+                                actions.push(Action::SetLayerView(index, next));
+                            }
+                        }
+                        if lock.clicked() {
+                            handled = true;
+                            actions.push(Action::SetLayerLocked(index, !row.locked));
+                        }
                     })
                 })
             })
@@ -350,7 +382,7 @@ fn paint_swatch(ui: &Ui, centre: egui::Pos2, colour: LayerColour, selected: bool
         ui.painter().rect_stroke(
             square.expand(3.0),
             5.0,
-            egui::Stroke::new(1.5, style::ACCENT),
+            egui::Stroke::new(1.5, style::FOCUS),
             egui::StrokeKind::Outside,
         );
     }

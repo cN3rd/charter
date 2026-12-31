@@ -166,6 +166,30 @@ impl Canvas {
         self.line(vec![pos2(x.min, y), pos2(x.max, y)], stroke);
     }
 
+    /// [`Canvas::hline`] in dashes six points long, four apart.
+    pub(crate) fn dashed_hline(&self, x: egui::Rangef, y: f32, stroke: Stroke) {
+        let mut from = x.min;
+        while from < x.max {
+            let to = (from + 6.0).min(x.max);
+            self.line(vec![pos2(from, y), pos2(to, y)], stroke);
+            from += 10.0;
+        }
+    }
+
+    /// The edge of `rect` in dashes, as [`Canvas::dashed_hline`] draws them.
+    pub(crate) fn dashed_rect(&self, rect: Rect, stroke: Stroke) {
+        self.dashed_hline(rect.x_range(), rect.top(), stroke);
+        self.dashed_hline(rect.x_range(), rect.bottom(), stroke);
+        let mut from = rect.top();
+        while from < rect.bottom() {
+            let to = (from + 6.0).min(rect.bottom());
+            for x in [rect.left(), rect.right()] {
+                self.line(vec![pos2(x, from), pos2(x, to)], stroke);
+            }
+            from += 10.0;
+        }
+    }
+
     /// A line along time at `x`, from `y.min` to `y.max`.
     pub(crate) fn vline(&self, x: f32, y: egui::Rangef, stroke: Stroke) {
         self.line(vec![pos2(x, y.min), pos2(x, y.max)], stroke);
@@ -178,16 +202,6 @@ impl Canvas {
             .map(|point| self.flip.pos(point))
             .collect();
         self.painter.add(Shape::line(points, stroke));
-    }
-
-    /// Draws a filled polygon through `points` of the notefield's layout.
-    pub(crate) fn convex_polygon(&self, points: Vec<Pos2>, fill: egui::Color32, stroke: Stroke) {
-        let points = points
-            .into_iter()
-            .map(|point| self.flip.pos(point))
-            .collect();
-        self.painter
-            .add(Shape::convex_polygon(points, fill, stroke));
     }
 
     /// Fills a circle at `centre` in the notefield's layout, in screen pixels.
@@ -219,6 +233,39 @@ impl Canvas {
             font,
             colour,
         );
+    }
+
+    /// How much room `text` takes on screen in `font`.
+    pub(crate) fn text_size(&self, text: &str, font: egui::FontId) -> egui::Vec2 {
+        self.painter
+            .layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE)
+            .size()
+    }
+
+    /// [`Canvas::text_if_clear`] on a rounded ground of `fill`, as a small tag, returning the
+    /// rectangle of the whole tag.
+    pub(crate) fn tag_if_clear(
+        &self,
+        at: Pos2,
+        align: Align2,
+        text: &impl ToString,
+        font: egui::FontId,
+        (colour, fill): (egui::Color32, egui::Color32),
+        drawn: &[Rect],
+    ) -> Option<Rect> {
+        let galley = self.painter.layout_no_wrap(text.to_string(), font, colour);
+        let (pad_x, pad_y) = (5.0, 2.0);
+        let size = egui::Vec2::new(galley.size().x + 2.0 * pad_x, galley.size().y + 2.0 * pad_y);
+        let rect = self.flip.align(align).anchor_size(self.flip.pos(at), size);
+        if !rect.intersects(self.painter.clip_rect())
+            || drawn.iter().any(|previous| rect.intersects(*previous))
+        {
+            return None;
+        }
+        self.painter.rect_filled(rect, 3.0, fill);
+        let inside = pos2(rect.min.x + pad_x, rect.min.y + pad_y);
+        self.painter.galley(inside, galley, colour);
+        Some(rect)
     }
 
     /// Draws text only if its screen rectangle does not cover an earlier label in this column,

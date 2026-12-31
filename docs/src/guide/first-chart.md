@@ -120,7 +120,7 @@ Close the window with Ctrl+T when the rows line up.
 
 ## 4. Decide where notes may land
 
-**Snap** on the toolbar is where the cursor can stop. `Snap 16th` means sixteenth notes: four
+**Snap** on the transport is where the cursor can stop. `1/16` means sixteenth notes: four
 positions a beat. Left and Right make it coarser and finer, and the notefield grid follows it.
 
 Start on 8ths or 16ths. Reach for 12ths or 24ths when the music is in triplets, and leave 192nds

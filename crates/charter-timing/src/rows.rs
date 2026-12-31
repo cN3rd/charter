@@ -539,9 +539,9 @@ pub(crate) fn draw(painter: &egui::Painter, row: &Row, scene: &Scene<'_>) {
     if let Some(ghost) = scene.ghost
         && audio.x_range().contains(ghost.x)
     {
-        painter.vline(ghost.x, audio.y_range(), Stroke::new(1.0, style::ACCENT));
+        painter.vline(ghost.x, audio.y_range(), Stroke::new(1.0, style::FOCUS));
         let centre = pos2(ghost.x, audio.top() + 7.0);
-        let stroke = Stroke::new(1.5, style::ACCENT);
+        let stroke = Stroke::new(1.5, style::FOCUS);
         if ghost.snapped {
             painter.circle_stroke(centre, 4.0, stroke);
         } else {

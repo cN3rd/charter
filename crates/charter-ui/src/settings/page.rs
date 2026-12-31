@@ -10,7 +10,7 @@
 use super::*;
 
 /// How wide the sidebar is.
-const SIDEBAR_W: f32 = 150.0;
+const SIDEBAR_W: f32 = 212.0;
 /// Width of a settings row's control, in pixels.
 const CONTROL_W: f32 = 200.0;
 
@@ -32,40 +32,91 @@ impl Page {
     /// The pages in sidebar order.
     const ALL: [Self; 4] = [Self::Editing, Self::Display, Self::Sounds, Self::Autosave];
 
-    /// Its name in the sidebar, its icon, its title and what it covers.
-    const fn words(self) -> (&'static str, &'static str, &'static str, &'static str) {
+    /// Its name, which titles it, and its icon.
+    const fn words(self) -> (&'static str, &'static str) {
         match self {
-            Self::Editing => (
-                "Editing",
-                icon::PENCIL_SIMPLE,
-                "Note entry and defaults",
-                "How placing notes moves the cursor, and how songs open.",
-            ),
-            Self::Display => (
-                "Display",
-                icon::MONITOR,
-                "Display and notefield",
-                "How large the window draws, and which way the chart runs.",
-            ),
-            Self::Sounds => (
-                "Sounds",
-                icon::SPEAKER_HIGH,
-                "Sounds while playing",
-                "What plays over the song's audio.",
-            ),
-            Self::Autosave => (
-                "Autosave",
-                icon::FLOPPY_DISK,
-                "Autosave and recovery",
-                "Keeping unsaved changes safe from a crash.",
-            ),
+            Self::Editing => ("Editing", icon::PENCIL_SIMPLE),
+            Self::Display => ("Display", icon::MONITOR),
+            Self::Sounds => ("Sounds", icon::SPEAKER_HIGH),
+            Self::Autosave => ("Autosave", icon::FLOPPY_DISK),
         }
     }
 }
 
-/// The settings window, while `open` is set: a sidebar of pages and the page chosen. Choices
-/// take effect as they are made.
-/// Draws the settings window while `open`, and says which metronome to preview, if one.
+/// Every setting search can find, by the page it is on, in the order the page shows them.
+const SEARCHED: &[(Page, &str)] = &[
+    (Page::Editing, "Move on a snap after placing a note"),
+    (
+        Page::Editing,
+        "Keep notes where they sound when a BPM changes",
+    ),
+    (Page::Editing, "Default snap"),
+    (Page::Editing, "Default zoom"),
+    (Page::Display, "Interface size"),
+    (Page::Display, "Notefield"),
+    (Page::Display, "Waveform"),
+    (Page::Display, "Frequencies"),
+    (Page::Display, "Minimap"),
+    (Page::Sounds, "Note ticks"),
+    (Page::Sounds, "Note tick sound"),
+    (Page::Sounds, "Tuned lanes"),
+    (Page::Sounds, "Metronome"),
+    (Page::Sounds, "Metronome follows the grid"),
+    (Page::Sounds, "Keep pitch at other speeds"),
+    (Page::Sounds, "Metronome sound"),
+    (Page::Sounds, "Latency"),
+    (Page::Sounds, "Alternate speed"),
+    (Page::Sounds, "Snippet length"),
+    (Page::Sounds, "Music volume"),
+    (Page::Sounds, "Note tick volume"),
+    (Page::Sounds, "Metronome volume"),
+    (Page::Sounds, "Subdivision volume"),
+    (Page::Sounds, "FFmpeg binary"),
+    (Page::Sounds, "Beat This! binary"),
+    (Page::Sounds, "Mapperatorinator binary"),
+    (Page::Autosave, "Autosave unsaved changes"),
+    (Page::Autosave, "Wait before saving"),
+    (Page::Autosave, "Snapshots in a folder"),
+    (Page::Autosave, "Snapshot folder"),
+    (Page::Autosave, "Snapshots beside the song"),
+    (Page::Autosave, "Snapshot every"),
+    (Page::Autosave, "Snapshots kept"),
+];
+
+/// The settings `query` finds on `page`: each whose name holds it anywhere, in any case.
+fn found(page: Page, query: &str) -> Vec<&'static str> {
+    let query = query.trim().to_lowercase();
+    SEARCHED
+        .iter()
+        .filter(|(owner, name)| *owner == page && name.to_lowercase().contains(&query))
+        .map(|(_, name)| *name)
+        .collect()
+}
+
+/// What the sidebar's search holds: what is typed, and the setting last picked from its results,
+/// with whether the page has yet to scroll it into view.
+#[derive(Clone, Debug, Default)]
+struct Search {
+    /// What is typed into the search field.
+    query: String,
+    /// The setting picked from the results, marked on its page.
+    picked: Option<&'static str>,
+    /// Whether the picked setting still has to be scrolled into view.
+    scroll: bool,
+}
+
+/// Where the settings window keeps its search between frames.
+fn search_id() -> egui::Id {
+    egui::Id::unique("settings search")
+}
+
+/// The settings window, while `open` is set: a header, a sidebar of pages under a search that
+/// lists what it finds under each page, the page chosen, and a footer. Choices take effect as
+/// they are made. Says what the window asks of the one around it, if anything.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the window's regions in drawing order"
+)]
 pub(crate) fn show(
     ctx: &egui::Context,
     settings: &mut Settings,
@@ -75,6 +126,9 @@ pub(crate) fn show(
 ) -> Option<Asked> {
     let page_id = egui::Id::unique("settings page");
     let mut page: Page = ctx.data(|data| data.get_temp(page_id)).unwrap_or_default();
+    let mut search: Search = ctx
+        .data(|data| data.get_temp(search_id()))
+        .unwrap_or_default();
     if !*open {
         return None;
     }
@@ -84,199 +138,345 @@ pub(crate) fn show(
     let width = if compact {
         (space.x - 24.0).max(260.0)
     } else {
-        620.0
+        780.0_f32.min(space.x - 24.0)
     };
     let height = if compact {
         (space.y - 24.0).max(180.0)
     } else {
         (space.y - 48.0).clamp(300.0, 640.0)
     };
-    // Its own header, the title over the sidebar and a close button over the page, rather than
-    // egui's title bar, which would sit flush against the edges the window draws to.
-    egui::Window::new("Settings")
+    let window = egui::Window::new("Settings")
         .title_bar(false)
         .collapsible(false)
-        .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
-        .frame(egui::Frame::window(&ctx.global_style()).inner_margin(egui::Margin::same(0)))
+        .frame(
+            egui::Frame::window(&ctx.global_style())
+                .fill(CANVAS)
+                .corner_radius(8)
+                .inner_margin(egui::Margin::same(0)),
+        )
         .default_size([width, height])
         .min_size(if compact {
             [260.0, 180.0]
         } else {
             [SIDEBAR_W + 300.0, 300.0]
-        })
-        .show(ctx, |window_ui| {
-            let mut contents = |content_ui: &mut egui::Ui,
-                                shown_page: &mut Page,
-                                asked_preview: &mut Option<Asked>,
-                                is_open: &mut bool| {
-                egui::Frame::new()
-                    .inner_margin(egui::Margin::symmetric(if compact { 16 } else { 24 }, 18))
-                    .show(content_ui, |page_ui| {
-                        page_ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
-                            ui.set_width(ui.available_width());
-                            if compact {
-                                let caption = ui.weak("Page");
-                                egui::ComboBox::from_id_salt("settings page")
-                                    .selected_text(shown_page.words().0)
-                                    .show_ui(ui, |ui| {
-                                        for choice in Page::ALL {
-                                            ui.selectable_value(
-                                                shown_page,
-                                                choice,
-                                                choice.words().0,
-                                            );
-                                        }
-                                    })
-                                    .response
-                                    .labelled_by(caption.id);
-                            }
-                            let (_, _, title, about) = shown_page.words();
-                            ui.horizontal(|ui| {
-                                ui.label(dialog_title(ui, title));
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| header_buttons(ui, settings, is_open),
-                                );
-                            });
-                            ui.weak(about);
-                            ui.add_space(14.0);
-                            crate::style::solid_scroll_bars(ui);
-                            egui::ScrollArea::vertical()
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| match shown_page {
-                                    Page::Editing => editing(ui, settings),
-                                    Page::Display => display(ui, settings),
-                                    Page::Sounds => {
-                                        *asked_preview = sounds(ui, settings, tools);
-                                    }
-                                    Page::Autosave => {
-                                        *asked_preview = autosave(ui, settings, data_folder);
-                                    }
-                                });
-                        });
-                    });
-            };
-            if compact {
-                contents(window_ui, &mut page, &mut preview, open);
-            } else {
-                window_ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                    sidebar(ui, &mut page);
-                    contents(ui, &mut page, &mut preview, open);
-                });
-            }
         });
-    ctx.data_mut(|data| data.insert_temp(page_id, page));
+    let window = if compact {
+        window
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+    } else {
+        window.default_pos(egui::pos2(
+            ctx.content_rect().min.x + 12.0,
+            ctx.content_rect().min.y + 104.0,
+        ))
+    };
+    window.show(ctx, |window_ui| {
+        header(window_ui, open);
+        egui::Panel::bottom("settings footer")
+            .frame(
+                egui::Frame::new()
+                    .fill(CANVAS)
+                    .inner_margin(egui::Margin::symmetric(16, 12)),
+            )
+            .show(window_ui, |ui| footer(ui, settings, (open, data_folder)));
+        if !compact {
+            egui::Panel::left("settings pages")
+                .resizable(false)
+                .exact_size(SIDEBAR_W)
+                .frame(
+                    egui::Frame::new()
+                        .fill(PANEL)
+                        .inner_margin(egui::Margin::symmetric(10, 14)),
+                )
+                .show(window_ui, |ui| sidebar(ui, &mut page, &mut search));
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().inner_margin(egui::Margin {
+                left: if compact { 16 } else { 26 },
+                right: if compact { 16 } else { 26 },
+                top: 22,
+                bottom: 8,
+            }))
+            .show(window_ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+                if compact {
+                    let caption = ui.weak("Page");
+                    egui::ComboBox::from_id_salt("settings page")
+                        .selected_text(page.words().0)
+                        .show_ui(ui, |ui| {
+                            for choice in Page::ALL {
+                                ui.selectable_value(&mut page, choice, choice.words().0);
+                            }
+                        })
+                        .response
+                        .labelled_by(caption.id);
+                }
+                let title = RichText::new(page.words().0)
+                    .size(20.0)
+                    .strong()
+                    .family(crate::style::titles(ui));
+                ui.label(title);
+                ui.add_space(10.0);
+                crate::style::solid_scroll_bars(ui);
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| match page {
+                        Page::Editing => editing(ui, settings),
+                        Page::Display => display(ui, settings),
+                        Page::Sounds => preview = sounds(ui, settings, tools),
+                        Page::Autosave => preview = autosave(ui, settings, data_folder),
+                    });
+            });
+    });
+    // A row clears the scroll once it has brought itself into view.
+    let scrolled = ctx.data(|data| data.get_temp::<Search>(search_id()));
+    if let Some(after) = scrolled.filter(|after| after.picked == search.picked) {
+        search.scroll = after.scroll;
+    }
+    ctx.data_mut(|data| {
+        data.insert_temp(page_id, page);
+        data.insert_temp(search_id(), search);
+    });
     preview
 }
 
-/// The page header's buttons, right to left: close, then restore the defaults.
-fn header_buttons(ui: &mut egui::Ui, settings: &mut Settings, open: &mut bool) {
-    let tip = "Close settings (Ctrl+Comma)";
-    if quiet_icon(ui, icon::X, "Close settings", tip).clicked() {
-        *open = false;
-    }
-    let defaults_tip = "Review a reset of every setting on every page, except the latency \
-        calibration and recent songs";
-    let restore = quiet_icon(
-        ui,
-        icon::ARROW_COUNTER_CLOCKWISE,
-        "Restore defaults",
-        defaults_tip,
-    );
-    egui::Popup::menu(&restore)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-        .show(|popup_ui| {
-            popup_ui.set_max_width(320.0);
-            popup_ui.label(dialog_title(popup_ui, "Restore defaults?"));
-            popup_ui.add_space(4.0);
-            popup_ui.label("Every setting on every page returns to its default.");
-            popup_ui.label("Latency calibration and recent songs stay.");
-            popup_ui.add_space(10.0);
-            popup_ui.horizontal(|buttons| {
-                if buttons
-                    .add(crate::style::primary("Restore defaults"))
-                    .clicked()
-                {
-                    // Calibration measures this computer; recent songs and first-start help
-                    // are history, not choices.
-                    *settings = Settings {
-                        audio_latency_ms: settings.audio_latency_ms,
-                        input_latency_ms: settings.input_latency_ms,
-                        recent: std::mem::take(&mut settings.recent),
-                        ffmpeg_offered: settings.ffmpeg_offered,
-                        ..Settings::default()
-                    };
-                }
-                if buttons.button("Cancel").clicked() {
-                    buttons.close();
-                }
+/// The window's header: its name and what to expect of it, and the button that closes it.
+fn header(ui: &mut egui::Ui, open: &mut bool) {
+    egui::Frame::new()
+        .fill(PANEL)
+        .inner_margin(egui::Margin {
+            left: 16,
+            right: 8,
+            top: 8,
+            bottom: 8,
+        })
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(28.0);
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.label(glyph(ui, icon::GEAR_SIX).size(16.0).color(ACCENT));
+                let title = RichText::new("Settings")
+                    .strong()
+                    .size(14.0)
+                    .family(crate::style::titles(ui));
+                ui.label(title);
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Changes apply at once")
+                        .size(12.0)
+                        .color(WEAK_TEXT),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let tip = "Close settings (Ctrl+Comma)";
+                    if quiet_icon(ui, icon::X, "Close settings", tip).clicked() {
+                        *open = false;
+                    }
+                });
             });
         });
 }
 
-/// The pages, down the left of the window on a darker strip.
-fn sidebar(ui: &mut egui::Ui, page: &mut Page) {
-    egui::Frame::new()
-        .fill(PANEL)
-        .inner_margin(egui::Margin::symmetric(10, 14))
-        .show(ui, |ui| {
-            ui.vertical(|ui| {
-                ui.set_width(SIDEBAR_W);
-                ui.set_min_height(ui.available_height());
-                ui.spacing_mut().item_spacing.y = 4.0;
-                ui.add_space(4.0);
-                ui.label(dialog_title(ui, "Settings"));
-                ui.add_space(12.0);
-                for choice in Page::ALL {
-                    let (name, symbol, _, _) = choice.words();
-                    let chosen = *page == choice;
-                    let colour = if chosen { ON_ACCENT } else { TEXT };
-                    let item = egui::Button::new((
-                        glyph(ui, symbol).color(colour),
-                        RichText::new(name).color(colour),
-                    ))
-                    .fill(if chosen {
-                        ACCENT_FILL
-                    } else {
-                        egui::Color32::TRANSPARENT
-                    })
-                    .frame_when_inactive(chosen)
-                    .min_size(egui::vec2(130.0, 30.0));
-                    let response = ui.add(item);
-                    response.widget_info(|| {
-                        egui::WidgetInfo::selected(egui::Role::Button, true, chosen, name)
-                    });
-                    if response.clicked() {
-                        *page = choice;
+/// The footer: restoring the defaults, after asking, and closing.
+#[expect(
+    clippy::non_ascii_literal,
+    reason = "the restore button ends in an ellipsis, since it asks before it acts"
+)]
+fn footer(
+    ui: &mut egui::Ui,
+    settings: &mut Settings,
+    (open, data_folder): (&mut bool, Option<&std::path::Path>),
+) {
+    ui.horizontal(|ui| {
+        let defaults_tip = "Review a reset of every setting on every page, except the latency \
+            calibration and recent songs";
+        let restore = ui
+            .add(egui::Button::new("Restore defaults…").min_size(egui::vec2(0.0, 28.0)))
+            .on_hover_text(defaults_tip);
+        restore.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, "Restore defaults")
+        });
+        egui::Popup::menu(&restore)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+            .show(|popup_ui| {
+                popup_ui.set_max_width(320.0);
+                popup_ui.label(dialog_title(popup_ui, "Restore defaults?"));
+                popup_ui.add_space(4.0);
+                popup_ui.label("Every setting on every page returns to its default.");
+                popup_ui.label("Latency calibration and recent songs stay.");
+                popup_ui.add_space(10.0);
+                popup_ui.horizontal(|buttons| {
+                    if buttons
+                        .add(crate::style::primary("Restore defaults"))
+                        .clicked()
+                    {
+                        // Calibration measures this computer; recent songs and first-start help
+                        // are history, not choices.
+                        *settings = Settings {
+                            audio_latency_ms: settings.audio_latency_ms,
+                            input_latency_ms: settings.input_latency_ms,
+                            recent: std::mem::take(&mut settings.recent),
+                            ffmpeg_offered: settings.ffmpeg_offered,
+                            ..Settings::default()
+                        };
                     }
-                }
+                    if buttons.button("Cancel").clicked() {
+                        buttons.close();
+                    }
+                });
+            });
+        // Where the choices are kept, as they take effect.
+        if let Some(folder) = data_folder {
+            ui.add_space(12.0);
+            ui.label(glyph(ui, icon::FLOPPY_DISK).color(WEAK_TEXT));
+            ui.label(
+                RichText::new("Saved to app.ron")
+                    .size(12.0)
+                    .color(WEAK_TEXT),
+            )
+            .on_hover_text(folder.join("app.ron").display().to_string());
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add(egui::Button::new("Close").min_size(egui::vec2(0.0, 28.0)))
+                .clicked()
+            {
+                *open = false;
+            }
+        });
+    });
+}
+
+/// The search over every page, then the pages, down the left of the window. While something is
+/// typed, each page lists the settings it holds that match, the matching part bold, and a page
+/// with none dims; picking one opens its page and marks it there.
+fn sidebar(ui: &mut egui::Ui, page: &mut Page, search: &mut Search) {
+    ui.spacing_mut().item_spacing.y = 2.0;
+    egui::Frame::new()
+        .fill(FIELD)
+        .stroke(egui::Stroke::new(1.0, EDGE))
+        .corner_radius(4)
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(glyph(ui, icon::MAGNIFYING_GLASS).color(WEAK_TEXT));
+                let field = egui::TextEdit::singleline(&mut search.query)
+                    .hint_text("Find a setting")
+                    .frame(egui::Frame::NONE)
+                    .desired_width(f32::INFINITY);
+                let response = ui.add(field);
+                ui.ctx().accesskit_node_builder(response.id, |node| {
+                    node.set_label("Find a setting");
+                });
             });
         });
+    ui.add_space(10.0);
+    let searching = !search.query.trim().is_empty();
+    for choice in Page::ALL {
+        let (name, symbol) = choice.words();
+        let matches = if searching {
+            found(choice, &search.query)
+        } else {
+            Vec::new()
+        };
+        let chosen = *page == choice;
+        let dim = searching && matches.is_empty();
+        if crate::style::nav_item(ui, (name, symbol), (chosen, dim, true)).clicked() {
+            *page = choice;
+        }
+        for setting in matches {
+            if result_button(ui, setting, &search.query).clicked() {
+                *page = choice;
+                search.picked = Some(setting);
+                search.scroll = true;
+            }
+        }
+    }
+}
+
+/// A setting search found, under its page, the part matching `query` in bold.
+fn result_button(ui: &mut egui::Ui, setting: &str, query: &str) -> egui::Response {
+    let mut job = egui::text::LayoutJob::default();
+    let plain = egui::TextFormat::simple(egui::FontId::proportional(12.5), WEAK_TEXT);
+    let bold = egui::TextFormat::simple(egui::FontId::new(12.5, crate::style::titles(ui)), TEXT);
+    let lower = setting.to_lowercase();
+    let needle = query.trim().to_lowercase();
+    match lower.find(&needle).filter(|_| lower.len() == setting.len()) {
+        Some(start) => {
+            let end = start.saturating_add(needle.len());
+            job.append(setting.get(..start).unwrap_or_default(), 0.0, plain.clone());
+            job.append(setting.get(start..end).unwrap_or_default(), 0.0, bold);
+            job.append(setting.get(end..).unwrap_or_default(), 0.0, plain);
+        }
+        None => job.append(setting, 0.0, plain),
+    }
+    ui.horizontal(|ui| {
+        ui.add_space(30.0);
+        let button = egui::Button::new(job).frame_when_inactive(false);
+        let response = ui.add(button);
+        let named = setting.to_owned();
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &named));
+        response
+    })
+    .inner
 }
 
 /// One setting: its name and what it does on the left, its control on the right, labelled by
 /// the name.
 fn row(ui: &mut egui::Ui, name: &str, about: &str, control: impl FnOnce(&mut egui::Ui, egui::Id)) {
-    ui.horizontal(|ui| {
-        let caption_width = (ui.available_width() - CONTROL_W).max(80.0);
+    let mut search: Search = ui
+        .data(|data| data.get_temp(search_id()))
+        .unwrap_or_default();
+    let picked = search.picked == Some(name);
+    ui.add_space(10.0);
+    // The control's width as it last drew, so the words take all the room it leaves.
+    let measured = ui.scope_id().with(("control width", name));
+    let control_w = ui
+        .data(|data| data.get_temp::<f32>(measured))
+        .unwrap_or(CONTROL_W);
+    let shown = ui.horizontal(|ui| {
+        let caption_width = (ui.available_width() - control_w - 24.0).max(80.0);
         let caption = ui
             .vertical(|ui| {
                 ui.set_width(caption_width);
-                let caption = ui.label(name).id;
-                ui.label(RichText::new(about).small().color(WEAK_TEXT));
+                ui.spacing_mut().item_spacing.y = 4.0;
+                let caption = ui
+                    .horizontal(|ui| {
+                        let title = RichText::new(name)
+                            .size(13.0)
+                            .family(crate::style::titles(ui))
+                            .color(TEXT);
+                        let caption = ui.label(title).id;
+                        if picked {
+                            let (dot, _) = ui
+                                .allocate_exact_size(egui::Vec2::splat(6.0), egui::Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 3.0, FOCUS);
+                        }
+                        caption
+                    })
+                    .inner;
+                ui.label(RichText::new(about).size(12.0).color(WEAK_TEXT));
                 caption
             })
             .inner;
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            control(ui, caption);
-        });
+        let drawn = ui
+            .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let start = ui.cursor().right();
+                control(ui, caption);
+                start - ui.min_rect().left()
+            })
+            .inner;
+        ui.data_mut(|data| data.insert_temp(measured, drawn.min(CONTROL_W * 2.0)));
     });
-    ui.add_space(6.0);
-    ui.separator();
-    ui.add_space(6.0);
+    if picked && search.scroll {
+        shown.response.scroll_to_me(Some(egui::Align::Center));
+        search.scroll = false;
+        ui.data_mut(|data| data.insert_temp(search_id(), search));
+    }
+    ui.add_space(10.0);
+    let line = ui.available_rect_before_wrap();
+    ui.painter()
+        .hline(line.x_range(), line.top(), egui::Stroke::new(1.0, EDGE));
+    ui.add_space(1.0);
 }
 
 /// Controls for placing notes and for opening a chart.
@@ -305,10 +505,12 @@ fn editing(ui: &mut egui::Ui, settings: &mut Settings) {
         "The snap a song opens on.",
         |ui, caption| {
             egui::ComboBox::from_id_salt("snap")
-                .selected_text(format!("{} snap", ordinal(settings.snap)))
+                .selected_text(format!("1/{}", settings.snap.get()))
+                .icon(crate::style::chevron_icon)
+                .width(140.0)
                 .show_ui(ui, |ui| {
                     for snap in SNAPS {
-                        let text = format!("{} snap", ordinal(snap));
+                        let text = format!("1/{}", snap.get());
                         ui.selectable_value(&mut settings.snap, snap, text);
                     }
                 })
@@ -321,11 +523,11 @@ fn editing(ui: &mut egui::Ui, settings: &mut Settings) {
         "Default zoom",
         "How close the notefield opens.",
         |ui, caption| {
-            let mut percent = settings.zoom.percent();
-            let zoom =
-                egui::Slider::new(&mut percent, ZoomPercent::MIN..=ZoomPercent::MAX).suffix("%");
-            if ui.add(zoom).labelled_by(caption).changed() {
-                settings.zoom = percent.into();
+            let mut percent = f64::from(settings.zoom.percent());
+            let range = f64::from(ZoomPercent::MIN)..=f64::from(ZoomPercent::MAX);
+            let zoom = crate::style::slider(ui, &mut percent, range, ("%", 0));
+            if zoom.labelled_by(caption).changed() {
+                settings.zoom = round_percent(percent).into();
             }
         },
     );
@@ -626,14 +828,10 @@ fn playback_speed(ui: &mut egui::Ui, settings: &mut Settings) {
     let speed_about = "The speed R switches to in the timing window, to hear flams slowed down.";
     row(ui, "Alternate speed", speed_about, |ui, caption| {
         let mut percent = settings.rate_b.factor() * 100.0;
-        let slider = egui::Slider::new(
-            &mut percent,
-            (AlternateRate::MIN * 100.0)..=(AlternateRate::MAX * 100.0),
-        )
-        .suffix("%")
-        .fixed_decimals(0);
-        if ui.add(slider).labelled_by(caption).changed() {
-            settings.rate_b = (percent / 100.0).into();
+        let range = (AlternateRate::MIN * 100.0)..=(AlternateRate::MAX * 100.0);
+        let slider = crate::style::slider(ui, &mut percent, range, ("%", 0));
+        if slider.labelled_by(caption).changed() {
+            settings.rate_b = (percent.round() / 100.0).into();
         }
     });
 }
@@ -642,12 +840,11 @@ fn playback_speed(ui: &mut egui::Ui, settings: &mut Settings) {
 fn snippet_length(ui: &mut egui::Ui, settings: &mut Settings) {
     let about = "How much Q and W play before and after the cursor.";
     row(ui, "Snippet length", about, |ui, caption| {
-        let mut ms = settings.snippet_ms.get();
-        let slider = egui::Slider::new(&mut ms, SnippetMs::MIN..=SnippetMs::MAX)
-            .suffix(" ms")
-            .step_by(10.0);
-        if ui.add(slider).labelled_by(caption).changed() {
-            settings.snippet_ms = ms.into();
+        let mut ms = f64::from(settings.snippet_ms.get());
+        let range = f64::from(SnippetMs::MIN)..=f64::from(SnippetMs::MAX);
+        let slider = crate::style::slider(ui, &mut ms, range, (" ms", 0));
+        if slider.labelled_by(caption).changed() {
+            settings.snippet_ms = whole_tens(ms).into();
         }
     });
 }
@@ -681,16 +878,33 @@ fn volume_rows(ui: &mut egui::Ui, settings: &mut Settings) {
 
 /// A slider setting `gain` in percent.
 pub(crate) fn volume(ui: &mut egui::Ui, gain: &mut Gain) -> egui::Response {
-    let mut percent = gain.amplitude() * 100.0;
-    let slider = egui::Slider::new(&mut percent, 0.0..=100.0)
-        .trailing_fill(true)
-        .suffix("%")
-        .fixed_decimals(0);
-    let response = ui.add(slider);
+    let mut percent = f64::from(gain.amplitude()) * 100.0;
+    let response = crate::style::slider(ui, &mut percent, 0.0..=100.0, ("%", 0));
     if response.changed() {
-        *gain = Gain::from(percent / 100.0);
+        *gain = Gain::from(round_percent(percent) / 100.0);
     }
     response
+}
+
+/// `percent` to the nearest whole percent, as a setting holds it.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "a whole percentage from a slider, well inside an f32"
+)]
+const fn round_percent(percent: f64) -> f32 {
+    percent.round() as f32
+}
+
+/// `ms` to the nearest ten milliseconds, as the snippet length steps.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a slider's milliseconds, kept between zero and a second"
+)]
+fn whole_tens(ms: f64) -> u32 {
+    ((ms / 10.0).round().clamp(0.0, 1000.0) as u32).saturating_mul(10)
 }
 
 /// The autosave page: the crash-recovery file, then snapshots. Says when the user asked to choose
@@ -916,8 +1130,41 @@ mod tests {
     }
 
     fn page(harness: &mut Harness<'_, (Settings, bool)>, name: &str) {
-        harness.get_by_label(name).click();
+        harness.get_by_role_and_label(Role::Button, name).click();
         harness.run();
+    }
+
+    #[test]
+    fn searching_lists_each_match_under_its_page_and_a_match_opens_its_page() {
+        let mut harness = settings_window();
+        harness.get_by_label("Find a setting").click();
+        harness.run();
+        harness.get_by_label("Find a setting").type_text("folder");
+        harness.run();
+        assert!(
+            harness.query_by_label("Snapshots kept").is_none(),
+            "Editing shows"
+        );
+        assert!(harness.query_by_label("Snapshots in a folder").is_some());
+        harness.get_by_label("Snapshot folder").click();
+        harness.run();
+        assert!(harness.query_by_label("Snapshots kept").is_some());
+    }
+
+    #[test]
+    fn every_setting_search_finds_is_a_row_on_its_page() {
+        let mut harness = settings_window();
+        for chosen in Page::ALL {
+            page(&mut harness, chosen.words().0);
+            for (owner, name) in SEARCHED {
+                if *owner == chosen {
+                    assert!(
+                        harness.query_all_by_label(name).next().is_some(),
+                        "{name} is not on {chosen:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -938,7 +1185,7 @@ mod tests {
         assert!(!harness.state().0.notes_keep_time);
         harness.get_by_label("Default snap").click();
         harness.run();
-        harness.get_by_label("24th snap").click();
+        harness.get_by_label("1/24").click();
         harness.run();
         assert_eq!(harness.state().0.snap.get(), 24);
 
@@ -1084,6 +1331,8 @@ mod tests {
         );
         harness.run();
         harness.get_by_label("Sounds").click();
+        harness.run();
+        harness.get_by_label("Metronome sound").scroll_to_me();
         harness.run();
         harness.get_by_label("Metronome sound").click();
         harness.run();

@@ -140,7 +140,9 @@ pub(crate) fn section(
     actions: &mut Vec<Action>,
 ) -> Option<String> {
     let mut refused = None;
-    style::section(ui, "Timing", |ui| {
+    let own = song.chart().is_some_and(|chart| chart.timing.is_some());
+    let whose = if own { "chart timing" } else { "song timing" };
+    style::headed_section(ui, style::Heading::new("Timing").note(whose), |ui| {
         refused = body(ui, song, drafts, actions);
     });
     refused

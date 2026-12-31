@@ -36,18 +36,22 @@ of the repository. [Packaging](../packaging.md) covers release builds.
 
 ## The first screen
 
-With no song open, charter lists the ways to start on the left and the songs you opened last on
-the right.
+With no song open, charter shows its songs page. The songs you opened last show as cards under
+**Recent**, with a search over their names; **Start something new** lists the ways to start, each
+with its shortcut. The bar along the bottom offers the demo song, import, open and a new song
+whichever tab is showing, and the navigation down the left opens this guide and the settings.
 
-![The welcome screen: a Start column with New song, Open song, Import song and Open the demo song, and a Recent column](images/welcome.png)
+![The songs page: navigation down the left, a recent song as a card under the Recent tab, a search over the songs, and a bar of Demo song, Import, Open and New song along the bottom](images/welcome.png)
 
 **Open the demo song** needs no files of its own: it is a made-up song with two charts, a tempo
 change, a stop and a spell of 7/8, and it is the safest thing to try an unfamiliar command on.
 Help > Open the demo song opens it again later.
 
-Each recent song shows the folder it lives in, with the whole path on hover. A song stays in the
-list after a permission error or a drive that was not plugged in, so you can try it again; only a
-file the system reports as missing drops out.
+Each recent song's card shows a glimpse of its first chart's opening notes under its game and
+lane count, then its title, artist, charts and the folder it lives in, with the whole path on
+hover. The buttons beside the tabs switch between these cards and a compact list. A song stays in
+the list after a permission error or a drive that was not plugged in: its card says it can't read
+the song and offers to try again. Only a file the system reports as missing drops out.
 
 Under Windows and X11 you can also drop files on the window: a `.json` song opens it, and an
 audio file starts a new song around that audio. Wayland cannot deliver dropped files to charter
@@ -68,7 +72,7 @@ notes, but not change them or its audio.
 
 ## The parts of the window
 
-[![The charter window: menu bar, transport toolbar, song panel on the left, notefield in the middle, minimap on the right, status bar along the bottom](images/window.png)](images/window.png)
+[![The charter window: menu bar, transport, song panel of cards on the left, notefield in the middle with the cursor plate beside its lanes, minimap on the right, status bar along the bottom](images/window.png)](images/window.png)
 
 Five regions, from the top down.
 
@@ -93,20 +97,29 @@ line in bug reports. The window also gives the licence and credits:
 
 ![The About charter window: version, a one-line description, the licence, links to the guide, source, releases and issue tracker, and the credits](images/about.png)
 
-### The transport toolbar
+### The transport
 
-- The **readout** is where the cursor is, twice over: `64:0:0` is measure 64, beat 0, tick 0, and
-  `01:53.801` is the same place in the audio.
-- **135 BPM** is the tempo in force at the cursor, not the song's average.
-- **Snap 16th** is how far one press of Up or Down moves the cursor. The arrows beside it, and
+- The **readout** is where the cursor is, twice over: `064:0:000` is measure 64, beat 0, tick 0,
+  and `01:53.801` under it is the same place in the audio. It keeps one width as the cursor
+  moves.
+- Play is the coral button, green while the song plays; the buttons either side jump to the start
+  and the end.
+- Each field after that wears its function's colour on its label. **BPM** is the tempo in force
+  at the cursor, not the song's average, and **Signature** the meter there.
+- **Snap** `1/16` is how far one press of Up or Down moves the cursor. The arrows beside it, and
   the Left and Right keys, make it coarser or finer. The notefield grid follows the snap.
 - **Speed** and **Zoom** change how the song plays and how close the notefield sits. Neither
   touches the chart.
-- On the right: the volumes, the metronome, tuned lanes, note ticks and the settings window.
+- **Lane width** is `auto` while the lanes share the room the notefield has. Its − and +, or
+  dragging the edge of a lane's numbered key above the notefield, give every lane a width of your
+  own, kept between sessions; double-click the value or that edge to go back to `auto`.
+- **Click**, **Ticks**, **Tuned** and **Spectrum** turn the metronome, note ticks, a pitch per
+  lane and the frequencies view on and off; each lights green while it is on. The volumes and the
+  settings window sit at the right.
 
-As the window narrows the toolbar drops controls rather than squeezing them: zoom goes
-below 1200 points of width, speed below 950, and the tempo and snap below 800. The menus still
-have all of them.
+As the window narrows the transport folds rather than squeezes: the listening toggles keep only
+their icons below 1440 points of width, the signature joins the BPM label below 1260, speed,
+zoom and lane width go below 1180, and snap below 900. The menus still have all of them.
 
 ### The song panel
 
@@ -118,11 +131,16 @@ timing and its markers. Ctrl+\\ folds it away when you want the room.
 
 The middle of the window, and where the chart actually is.
 
-![The notefield: the measure ruler, the song timing column, the audio strip, three lanes of notes and the cursor line](images/notefield.png)
+![The notefield: the measure ruler, the audio strip with a tempo across both, four lanes of notes under their coral keys, the cursor line and the cursor plate beside the lanes](images/notefield.png)
 
-From left to right: the **ruler** with measure numbers and section names, the **song timing**
-column where each timing point draws its line, the **audio** strip, and then the **lanes**. The
-bright line across all of them is the cursor. Time runs downward to start with, so the notes
+Above it, the chart's name and lane count, in the coral that marks the chart you are editing; its
+lanes carry coral numbered keys and a coral rule along their top. From left to right: the
+**ruler** (Bar) with measure numbers, the **audio** strip, and then the **lanes**. Sections,
+bookmarks and timing points draw their lines across them all, and are named on the audio strip:
+sections in green tags, bookmarks in lilac and tempos in yellow above their line. The coral line across all of them is the cursor, with a dot on
+the ruler to drag it by; beside the lanes, where there is room, a coral plate says where the
+cursor is and a card under it gives the section, tempo and layer there and how many notes are
+selected. Time runs downward to start with, so the notes
 below the cursor come later in the song; the Display settings can turn the notefield the other
 way up, or on its side.
 
@@ -133,11 +151,11 @@ sections as green lines. Click or drag it to jump.
 
 ### The status bar
 
-![The status bar: playing state, audio state, the active layer, the selection count, and the editing state](images/statusbar.png)
+![The status bar: playing state, audio state and the active layer, then song timing and the editing state at the right](images/statusbar.png)
 
 Whether the song is playing, whether its audio is ready, which layer new notes go on, how many
-notes are selected, and whether the song can be edited at all. Click the layer name to switch
-layers.
+notes are selected, and a reminder of the keys that place notes; at the right, whether the chart uses the song's timing or its own and
+whether the song can be edited at all. Click the layer name to switch layers.
 
 Messages appear over the notefield rather than in the status bar, each with a button to dismiss
 it:

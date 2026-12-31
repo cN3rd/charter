@@ -17,35 +17,46 @@ pub(crate) fn song_panel(
 ) -> Option<String> {
     let document = song.document().document();
     let mut refused = None;
-    style::section(ui, "Song", |ui| {
+    style::section_with_actions(ui, style::Heading::new("Song"), |ui, header| {
+        if header {
+            let tip = "Hide the song panel (Ctrl+\\)";
+            if style::quiet_icon(ui, icon::CARET_DOUBLE_LEFT, "Hide the song panel", tip).clicked()
+            {
+                actions.push(Action::ToggleSongPanel);
+            }
+            return;
+        }
+        refused = artwork_tile(ui, song, (drafts, artwork), actions);
+        ui.add_space(6.0);
         table(ui, "song", |ui| {
-            refused = song_rows(ui, song, (drafts, artwork), actions);
+            let offered = song_rows(ui, song, drafts, actions);
+            refused = refused.take().or(offered);
         });
     });
-    style::section(ui, "Charts", |ui| {
+    let charts = style::Heading::new("Charts").count(document.charts.len());
+    style::headed_section(ui, charts, |ui| {
         if document.charts.is_empty() {
             ui.weak("No charts yet");
         }
-        table(ui, "charts", |ui| {
-            for (index, chart) in document.charts.iter().enumerate() {
-                let index = ChartIndex::new(index);
-                let open = index == song.chart_index();
-                if ui.selectable_label(open, &chart.name).clicked() {
-                    actions.push(Action::OpenChart(index));
-                }
-                ui.weak(
-                    chart
-                        .lanes
-                        .map_or_else(|| "no lanes".to_owned(), |lanes| format!("{lanes} lanes")),
-                );
-                ui.end_row();
+        ui.spacing_mut().item_spacing.y = 4.0;
+        for (index, chart) in document.charts.iter().enumerate() {
+            let index = ChartIndex::new(index);
+            let open = index == song.chart_index();
+            let lanes = chart
+                .lanes
+                .map_or_else(|| "no lanes".to_owned(), |lanes| format!("{lanes} lanes"));
+            if style::list_row(ui, (&chart.name, &lanes), open).clicked() {
+                actions.push(Action::OpenChart(index));
             }
+        }
+        table(ui, "charts", |ui| {
             let offered = setting_rows(ui, song, SettingScope::Chart, drafts, actions);
             refused = refused.take().or(offered);
         });
     });
     if song.chart().is_some() {
-        style::section_with_actions(ui, "Layers", |ui, header| {
+        let heading = style::Heading::new("Layers").count(song.layers().len());
+        style::section_with_actions(ui, heading, |ui, header| {
             if header {
                 let read_only = song.read_only().map(|why| format!("Read only: {why}"));
                 ui.menu_button(style::glyph(ui, icon::DOTS_THREE), |ui| {
@@ -99,15 +110,14 @@ pub(crate) struct SongDrafts {
 }
 
 /// How wide the song section's text fields are.
-pub(super) const WIDE: f32 = 180.0;
+pub(super) const WIDE: f32 = 188.0;
 
 /// The song's title, artist, audio, preview and ruleset, each that can change a field of its
 /// own. Says why something typed is not a value.
-#[expect(clippy::too_many_lines, reason = "one row per fact")]
 fn song_rows(
     ui: &mut Ui,
     song: &Song,
-    (drafts, preview): (&mut SongDrafts, Option<Result<&egui::TextureHandle, &str>>),
+    drafts: &mut SongDrafts,
     actions: &mut Vec<Action>,
 ) -> Option<String> {
     let document = song.document().document();
@@ -119,7 +129,7 @@ fn song_rows(
                         current: &str,
                         draft: &mut Option<String>,
                         set: fn(&mut Metadata, &str)| {
-        let caption = row_ui.weak(label);
+        let caption = row_caption(row_ui, label);
         if editable {
             let read = |typed: &str| Ok(changed(metadata, |new| set(new, typed)));
             let offered = entry_sized(row_ui, (caption.id, WIDE), current, draft, read, actions);
@@ -154,9 +164,12 @@ fn song_rows(
         &mut drafts.genre,
         |new, typed| new.genre = (!typed.is_empty()).then(|| typed.to_owned()),
     );
-    ui.weak("Audio");
+    row_caption(ui, "Audio");
     ui.horizontal(|ui| {
-        ui.label(audio_name(metadata.audio.as_str()));
+        ui.set_max_width(WIDE);
+        let name = audio_name(metadata.audio.as_str());
+        ui.add(egui::Label::new(name).truncate())
+            .on_hover_text(name);
         if editable
             && style::quiet_icon(
                 ui,
@@ -170,63 +183,9 @@ fn song_rows(
         }
     });
     ui.end_row();
-    let caption = ui
-        .weak("Artwork")
-        .on_hover_text("The song's picture, a file beside the song, such as artwork.png");
-    let artwork = metadata.artwork.as_ref().map(ToString::to_string);
-    let artwork = artwork.as_deref().unwrap_or_default();
-    if editable {
-        let read = |typed: &str| {
-            if typed.is_empty() {
-                return Ok(changed(metadata, |new| new.artwork = None));
-            }
-            let path = ResourcePath::new(typed)
-                .map_err(|_invalid_path| format!("{typed} is not a file beside the song"))?;
-            Ok(changed(metadata, |new| new.artwork = Some(path)))
-        };
-        ui.horizontal(|ui| {
-            let offered = entry_sized(
-                ui,
-                (caption.id, WIDE - 28.0),
-                artwork,
-                &mut drafts.artwork,
-                read,
-                actions,
-            );
-            refused = refused.take().or(offered);
-            if style::quiet_icon(
-                ui,
-                icon::FOLDER_OPEN,
-                "Choose the song's artwork",
-                "Choose a PNG or JPEG picture",
-            )
-            .clicked()
-            {
-                actions.push(Action::ChooseArtwork);
-            }
-        });
-    } else {
-        ui.label(if artwork.is_empty() { "none" } else { artwork });
-    }
-    ui.end_row();
-    if let Some(preview) = preview {
-        ui.label("");
-        match preview {
-            Ok(texture) => {
-                let image = egui::Image::new(texture)
-                    .max_size(egui::vec2(WIDE, 120.0))
-                    .corner_radius(4);
-                ui.add(image).on_hover_text(artwork);
-            }
-            Err(why) => {
-                ui.weak(why);
-            }
-        }
-        ui.end_row();
-    }
     let offered = preview_rows(ui, (metadata, editable), drafts, actions);
     refused = refused.take().or(offered);
-    ui.weak("Ruleset");
+    row_caption(ui, "Ruleset");
     ui.label(format!(
         "{} {}",
         document.ruleset.id, document.ruleset.version
@@ -234,6 +193,107 @@ fn song_rows(
     ui.end_row();
     let settings_offered = setting_rows(ui, song, SettingScope::Song, drafts, actions);
     refused.take().or(settings_offered)
+}
+
+/// The song's artwork as a tile at the head of the song section, `preview` drawn in it or a
+/// picture's outline while there is none, and beside it the file it comes from, which can be typed
+/// or chosen. Says why something typed is not a file beside the song.
+fn artwork_tile(
+    ui: &mut Ui,
+    song: &Song,
+    (drafts, preview): (&mut SongDrafts, Option<Result<&egui::TextureHandle, &str>>),
+    actions: &mut Vec<Action>,
+) -> Option<String> {
+    const TILE: f32 = 88.0;
+    let metadata = &song.document().document().metadata;
+    let editable = song.read_only().is_none();
+    let artwork = metadata.artwork.as_ref().map(ToString::to_string);
+    let artwork = artwork.as_deref().unwrap_or_default();
+    let mut refused = None;
+    ui.horizontal_top(|ui| {
+        let (tile, art) = ui.allocate_exact_size(egui::Vec2::splat(TILE), egui::Sense::hover());
+        // The tile names the field beside it, which shows only the file's name.
+        art.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Artwork"));
+        let art =
+            art.on_hover_text("The song's picture, a file beside the song, such as artwork.png");
+        ui.painter().rect_filled(tile, 6.0, style::ROW_HOVER);
+        match preview {
+            Some(Ok(texture)) => {
+                egui::Image::new(texture)
+                    .fit_to_exact_size(egui::Vec2::splat(TILE))
+                    .maintain_aspect_ratio(true)
+                    .corner_radius(6)
+                    .paint_at(ui, tile);
+            }
+            Some(Err(_)) | None => {
+                ui.painter().text(
+                    tile.center(),
+                    egui::Align2::CENTER_CENTER,
+                    icon::IMAGE,
+                    egui::FontId::new(22.0, egui::FontFamily::Name("phosphor".into())),
+                    style::WEAK_TEXT,
+                );
+            }
+        }
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.add_space(TILE / 2.0 - 14.0);
+            ui.horizontal(|ui| {
+                // A file name until it is clicked to type another.
+                let quiet = ui.visuals_mut();
+                quiet.extreme_bg_color = egui::Color32::TRANSPARENT;
+                quiet.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+                if editable {
+                    let read = |typed: &str| {
+                        if typed.is_empty() {
+                            return Ok(changed(metadata, |new| new.artwork = None));
+                        }
+                        let path = ResourcePath::new(typed).map_err(|_invalid_path| {
+                            format!("{typed} is not a file beside the song")
+                        })?;
+                        Ok(changed(metadata, |new| new.artwork = Some(path)))
+                    };
+                    // As wide as the table's fields leave beside the tile, so the panel keeps
+                    // its width.
+                    let width = WIDE - TILE + 52.0;
+                    refused = entry_sized(
+                        ui,
+                        (art.id, width),
+                        artwork,
+                        &mut drafts.artwork,
+                        read,
+                        actions,
+                    );
+                    if style::quiet_icon(
+                        ui,
+                        icon::FOLDER_SIMPLE,
+                        "Choose the song's artwork",
+                        "Choose a PNG or JPEG picture",
+                    )
+                    .clicked()
+                    {
+                        actions.push(Action::ChooseArtwork);
+                    }
+                } else {
+                    ui.label(if artwork.is_empty() { "none" } else { artwork });
+                }
+            });
+            if let Some(Err(why)) = preview {
+                ui.add(egui::Label::new(egui::RichText::new(why).small().weak()).wrap());
+            }
+        });
+    });
+    refused
+}
+
+/// A row's caption in the song section, smaller and quieter than the value it names.
+fn row_caption(ui: &mut Ui, text: &str) -> egui::Response {
+    ui.label(caption_text(text))
+}
+
+/// The look of a row's caption: small and in the secondary grey.
+fn caption_text(text: &str) -> egui::RichText {
+    egui::RichText::new(text).size(12.0).color(style::WEAK_TEXT)
 }
 
 /// The display name of `audio`, substituting a label for the new-song placeholder.
@@ -270,7 +330,7 @@ fn setting_rows(
             SettingScope::Song => setting.name,
             SettingScope::Chart => format!("Chart {}", setting.name.to_lowercase()),
         };
-        let caption = ui.weak(&name).on_hover_text(&setting.about);
+        let caption = row_caption(ui, &name).on_hover_text(&setting.about);
         let current = settings
             .get(&setting.key)
             .and_then(|value| value.as_str())
@@ -310,7 +370,7 @@ fn preview_rows(
 ) -> Option<String> {
     let mut refused = None;
     let caption = ui
-        .weak("Preview")
+        .label(caption_text("Preview"))
         .on_hover_text("Where a song list starts playing the song. Clear it for none.");
     let start = metadata.preview.map_or_else(String::new, |preview| {
         style::clock(ResolvedTime::from(preview.start_seconds).seconds())
@@ -349,7 +409,7 @@ fn preview_rows(
     }
     ui.end_row();
     if let Some(preview) = metadata.preview {
-        let length_caption = ui.weak("Preview length");
+        let length_caption = row_caption(ui, "Preview length");
         let length = preview
             .length_seconds
             .map_or_else(String::new, |length| length.to_string());
@@ -641,17 +701,24 @@ mod tests {
         let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
             |ui, actions: &mut Vec<Action>| {
                 style::apply(ui.ctx(), &[]);
-                empty(ui, (false, &[], &[std::path::PathBuf::from("/")]), actions);
+                empty(
+                    ui,
+                    (false, &[], &[std::path::PathBuf::from("/")]),
+                    &std::collections::HashMap::new(),
+                    actions,
+                );
             },
             Vec::new(),
         );
         harness.run();
         harness.get_by_label("/").click();
         harness.run();
-        assert_eq!(
-            harness.state().as_slice(),
-            [Action::OpenRecent(std::path::PathBuf::from("/"))]
-        );
+        let opened: Vec<_> = harness
+            .state()
+            .iter()
+            .filter(|action| **action != Action::LookAtRecent)
+            .collect();
+        assert_eq!(opened, [&Action::OpenRecent(std::path::PathBuf::from("/"))]);
     }
 
     #[test]
@@ -787,8 +854,8 @@ mod tests {
         let mut harness = editable_panel();
         harness.state_mut().0.add_layer().unwrap();
         harness.run();
-        let rect = harness.get_by_label("Layer row Layer 0").rect();
-        let at = egui::pos2(rect.right() - 3.0, rect.center().y);
+        // The middle of the row, between the name and the controls at its end.
+        let at = harness.get_by_label("Layer row Layer 0").rect().center();
         harness.hover_at(at);
         for pressed in [true, false] {
             harness.event(egui::Event::PointerButton {
@@ -847,8 +914,8 @@ mod tests {
         let mut harness = editable_panel();
         harness.state_mut().0.add_layer().unwrap();
         harness.run();
-        let rect = harness.get_by_label("Layer row Layer 0").rect();
-        let at = egui::pos2(rect.right() - 3.0, rect.center().y);
+        // The middle of the row, between the name and the controls at its end.
+        let at = harness.get_by_label("Layer row Layer 0").rect().center();
         harness.hover_at(at);
         for pressed in [true, false] {
             harness.event(egui::Event::PointerButton {
@@ -1345,7 +1412,12 @@ mod tests {
                         ui,
                         Some(song),
                         (Zoom::default(), Rate::default(), false, true),
-                        (false, (false, false), charter_audio::Volumes::default()),
+                        (
+                            false,
+                            (false, false, false),
+                            charter_audio::Volumes::default(),
+                        ),
+                        (None, 144.0),
                         actions,
                     );
                 },
@@ -1358,6 +1430,61 @@ mod tests {
         harness.get_by_label("Play").click();
         harness.run();
         assert_eq!(harness.state().1, [Action::TogglePlay]);
+    }
+
+    #[test]
+    fn lane_width_steps_from_the_width_the_lanes_drew_and_a_double_click_restores_auto() {
+        let transport = |lane_width| {
+            let song = Song::open(
+                &charter_stepmania::demo::song().to_json().unwrap(),
+                &[&charter_stepmania::Plugin],
+            )
+            .unwrap();
+            let mut harness = Harness::builder()
+                .allow_missing_glyphs()
+                .with_size(egui::vec2(1600.0, 200.0))
+                .build_ui_state(
+                    move |ui, (song, actions): &mut (Song, Vec<Action>)| {
+                        transport_bar(
+                            ui,
+                            Some(song),
+                            (Zoom::default(), Rate::default(), false, true),
+                            (
+                                false,
+                                (false, false, false),
+                                charter_audio::Volumes::default(),
+                            ),
+                            (lane_width, 100.5),
+                            actions,
+                        );
+                    },
+                    (song, Vec::new()),
+                );
+            harness.run();
+            harness
+        };
+        let mut auto = transport(None);
+        auto.get_by_label("Wider lanes").click();
+        auto.run();
+        let wider = charter_session::LaneWidth::from(108_u32);
+        assert_eq!(auto.state().1, [Action::SetLaneWidth(Some(wider))]);
+        let sixty = Some(charter_session::LaneWidth::from(60_u32));
+        let mut stepped = transport(sixty);
+        stepped.get_by_label("Narrower lanes").click();
+        stepped.run();
+        let narrower = charter_session::LaneWidth::from(52_u32);
+        assert_eq!(stepped.state().1, [Action::SetLaneWidth(Some(narrower))]);
+        // Clicks count across widgets, so the double click gets a window of its own; harness
+        // frames are far apart in time, so it gets room to be one.
+        let mut set = transport(sixty);
+        set.ctx
+            .options_mut(|options| options.input_options.max_double_click_delay = 2.0);
+        for _ in 0..2 {
+            set.get_by_label("Lane width 60").click();
+            set.step();
+        }
+        set.run();
+        assert_eq!(set.state().1, [Action::SetLaneWidth(None)]);
     }
 
     #[test]
@@ -1377,7 +1504,8 @@ mod tests {
                             ui,
                             Some(song),
                             (Zoom::default(), Rate::default(), on, on),
-                            (on, (on, on), charter_audio::Volumes::default()),
+                            (on, (on, on, on), charter_audio::Volumes::default()),
+                            (None, 144.0),
                             actions,
                         );
                     },
@@ -1390,6 +1518,7 @@ mod tests {
                 "Metronome",
                 "Note ticks",
                 "Tuned lanes",
+                "Frequencies view",
                 "Show the song panel",
                 "Play",
             ] {

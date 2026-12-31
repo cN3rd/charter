@@ -988,7 +988,7 @@ mod tests {
     }
     #[test]
     fn fallback_fonts_are_installed_in_the_windows_text_families() {
-        let bytes = include_bytes!("../../../charter-style/assets/fonts/Inter-Regular.ttf");
+        let bytes = include_bytes!("../../../charter-style/assets/fonts/Figtree-Regular.ttf");
         let app =
             Editor::new(&[]).with_fallback_fonts(vec![("fallback".to_owned(), bytes.to_vec())]);
         let harness = window(app);

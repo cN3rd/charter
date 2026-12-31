@@ -128,7 +128,7 @@
       { "name": "The Lanes Lead Rule", "body": "Note placement is the focus. The panel collapses and lanes absorb its width; surrender contextual readouts, secondary chrome and audio width before squeezing playable columns.", "section": "layout" }
     ],
     "dos": [
-      "Do align ruler, waveform/stems and lanes to one time axis and keep panel/readout edges shared.",
+      "Do align ruler, waveform/stems and lanes to one time axis and keep panel edges shared.",
       "Do pair state colours with a dot/ring, fill/outline, text or explicit accessibility state.",
       "Do port CSS tints to premixed/translucent `Color32`, dashed lines to painter segments, and fonts to bundled OFL TTFs; use egui's existing `egui_phosphor` icon mapping.",
       "Do keep home and editor on the same graphite, coral, aqua, rounded-control and numeric-type system."

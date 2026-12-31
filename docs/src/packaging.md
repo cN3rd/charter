@@ -40,7 +40,8 @@ the dependencies in `docs/requirements.txt`.
 |---|---|
 | `charter`, `charter.exe` | The editor, including its built-in visual resources and click sounds. |
 | `LICENSE-MIT`, `LICENSE-APACHE` | Charter's licences. |
-| `licenses/Inter-OFL.txt` | the Inter font's licence |
+| `licenses/Figtree-OFL.txt` | the Figtree font's licence |
+| `licenses/JetBrainsMono-OFL.txt` | the JetBrains Mono font's licence |
 | `licenses/metronome-sounds-*` | the click sounds' licence, CC0 text and provenance |
 | `licenses/hit-sounds-*` | the note-tick hit sounds' licence, CC0 text and provenance |
 | `licenses/THIRD-PARTY.md` | Linked crates and the versions/licences reported by Cargo. |
@@ -90,7 +91,7 @@ These controls belong to `just dist`, not a plain `cargo build --release`. A rel
 still records the Git commit for About, but does not apply all package remapping and archive
 settings.
 
-CI sets `CHARTER_BUILD=ci-<run>`; About, the welcome screen and `BUILD.txt` expose that build
+CI sets `CHARTER_BUILD=ci-<run>`; About, the songs page and `BUILD.txt` expose that build
 identity.
 
 ## CI and publication

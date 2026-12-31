@@ -18,7 +18,7 @@ use egui::{self, FontId, Pos2, Rangef, Rect, Sense, Stroke, StrokeKind, Ui, Visu
 use crate::flip::{Canvas, Flip};
 use crate::style;
 use crate::{Action, Note};
-use charter_session::Direction;
+use charter_session::{Direction, LaneWidth};
 
 /// Grid, audio, marker and object drawing.
 mod draw;
@@ -32,8 +32,8 @@ mod spectrum;
 mod wheel;
 
 use draw::{
-    backdrop, draw_object, drop_guide, events, ghost, grid, header, hold_preview_rect, markers,
-    now_line, waveform,
+    backdrop, cursor_plate, draw_object, drop_guide, events, ghost, grid, header,
+    hold_preview_rect, markers, now_line, selection_box, waveform,
 };
 use gesture::{anchored, grab, handle_at, pointer, snap_line};
 use menu::menu;
@@ -146,19 +146,24 @@ pub(crate) fn earliest_tick_from(timing: TimingView<'_>, at: ResolvedTime) -> Ti
         .unwrap_or(latest)
 }
 
-/// Column widths: the ruler; the timing gutter at its widest and narrowest; a lane at its widest
-/// and narrowest.
-const RULER_W: f32 = 80.0;
-/// Preferred timing gutter width, in points.
-const TIMING_W: f32 = 160.0;
-/// Preferred minimum timing gutter width, in points.
-const TIMING_MIN_W: f32 = 72.0;
-/// Preferred width of each note lane, in points.
-const LANE_W: f32 = 56.0;
-/// How wide the waveform strip is, when there is a waveform to show.
-const WAVE_W: f32 = 64.0;
-/// Preferred minimum width of each note lane, in points.
+/// Width of the ruler, where bar numbers and markers sit.
+const RULER_W: f32 = 64.0;
+/// Share of the canvas the audio strip takes, within its narrowest and widest.
+const WAVE_SHARE: f32 = 0.1;
+/// Narrowest the audio strip draws, in points.
+const WAVE_MIN_W: f32 = 110.0;
+/// Widest the audio strip draws, in points.
+const WAVE_MAX_W: f32 = 200.0;
+/// Widest a note lane grows, in points.
+const LANE_W: f32 = 144.0;
+/// Narrowest a lane goes while there is room for the cursor plate beside the lanes, in points.
+const LANE_AUTO_W: f32 = 92.0;
+/// Room kept beside the lanes for the cursor plate, while the lanes can spare it.
+const PLATE_W: f32 = 240.0;
+/// Preferred minimum width of each note lane, in points, below which the audio strip yields.
 const LANE_MIN_W: f32 = 20.0;
+/// How near a lane key's edge the pointer grabs it, in points either side.
+const EDGE_GRAB: f32 = 5.0;
 /// Narrowest useful lane width when there is room, in points.
 const LANE_FLOOR_W: f32 = 4.0;
 /// Space above the timeline for lane labels, in points.
@@ -175,7 +180,7 @@ const MOST_BEATS: usize = 64;
 pub(crate) struct Columns {
     /// Screen range reserved for measure numbers and markers.
     ruler: Rangef,
-    /// Screen range reserved for timing events.
+    /// Screen range timing marks span: the ruler and the audio strip.
     timing: Rangef,
     /// The waveform strip, empty when there is no waveform.
     wave: Rangef,
@@ -186,35 +191,50 @@ pub(crate) struct Columns {
 }
 
 impl Columns {
-    /// Centres the columns in `across`. Short of room, the timing gutter narrows first, the
-    /// waveform disappears, then the lanes narrow. The ruler and finally the timing gutter yield
-    /// before the lanes leave the canvas.
+    /// Centres the ruler, the audio strip and the lanes in `across`. The lanes take what the
+    /// ruler, the audio and the cursor plate leave, up to [`LANE_W`]; short of room the plate
+    /// yields first, then the lanes narrow, the audio strip disappears and the ruler yields
+    /// before the lanes leave the canvas. Timing marks share the ruler and the audio strip.
+    #[cfg(test)]
     fn laid_out(across: Rangef, lanes: u16, wave: bool) -> Self {
+        Self::laid_out_at(across, lanes, wave, None)
+    }
+
+    /// The columns, with every lane `fixed` points wide where the author chose a width, as far
+    /// as the canvas has room for it.
+    fn laid_out_at(across: Rangef, lanes: u16, wave: bool, fixed: Option<f32>) -> Self {
         let count = f32::from(lanes);
         let available = across.span().max(0.0);
-        let wave_w = if wave && available >= RULER_W + TIMING_MIN_W + WAVE_W + LANE_MIN_W * count {
-            WAVE_W
+        let wave_w = (available * WAVE_SHARE).clamp(WAVE_MIN_W, WAVE_MAX_W);
+        let wave_w = if wave && available >= RULER_W + wave_w + LANE_MIN_W * count {
+            wave_w
         } else {
             0.0
         };
         // ponytail: below four points per lane, even this floor yields; add horizontal scrolling
         // if editing charts in such tiny canvases becomes necessary.
-        let lane_w = if lanes == 0 {
-            0.0
+        let room = available - RULER_W - wave_w;
+        let beside_plate = ((room - PLATE_W) / count).min(LANE_W);
+        let floor = LANE_FLOOR_W.min(available / count.max(1.0));
+        let (lane_w, reserve) = if lanes == 0 {
+            (0.0, 0.0)
+        } else if let Some(fixed) = fixed {
+            let lane_w = fixed.min(room / count).max(floor);
+            let spare = room - lane_w * count;
+            (lane_w, if spare >= PLATE_W { PLATE_W } else { 0.0 })
+        } else if beside_plate >= LANE_AUTO_W {
+            (beside_plate, PLATE_W)
         } else {
-            let floor = LANE_FLOOR_W.min(available / count);
-            ((available - RULER_W - TIMING_MIN_W - wave_w) / count).clamp(floor, LANE_W)
+            ((room / count).min(LANE_AUTO_W).max(floor), 0.0)
         };
-        let ruler = RULER_W.min((available - TIMING_MIN_W - wave_w - lane_w * count).max(0.0));
-        let timing = (available - ruler - wave_w - lane_w * count).clamp(0.0, TIMING_W);
-        let total = ruler + timing + wave_w + lane_w * count;
-        let left = (across.center() - total / 2.0).max(across.min);
+        let ruler = RULER_W.min((available - wave_w - lane_w * count).max(0.0));
+        let total = ruler + wave_w + lane_w * count;
+        let left = (across.min + (available - reserve - total) / 2.0).max(across.min);
         let ruler = Rangef::new(left, left + ruler);
-        let timing = Rangef::new(ruler.max, ruler.max + timing);
-        let waveform = Rangef::new(timing.max, timing.max + wave_w);
+        let waveform = Rangef::new(ruler.max, ruler.max + wave_w);
         Self {
             ruler,
-            timing,
+            timing: Rangef::new(ruler.min, waveform.max),
             wave: waveform,
             lanes: Rangef::new(waveform.max, waveform.max + lane_w * count),
             lane_w,
@@ -227,7 +247,7 @@ impl Columns {
         Rangef::new(left, left + f32::from(u16::from(width)) * self.lane_w)
     }
 
-    /// The middle of the timing gutter, where its events are grabbed.
+    /// The middle of the span timing marks cross, where they are grabbed.
     #[cfg(test)]
     pub(crate) fn timing_x(&self) -> f32 {
         self.timing.center()
@@ -239,14 +259,14 @@ impl Columns {
         self.ruler.center()
     }
 
-    /// The middle of the cursor's handle on the ruler.
-    pub(crate) fn handle_x(&self) -> f32 {
-        self.ruler.max - 5.0
+    /// The middle of the cursor's handle, where the ruler meets the audio strip.
+    pub(crate) const fn handle_x(&self) -> f32 {
+        self.ruler.max
     }
 
     /// Every column on the time axis.
     fn timeline(&self) -> Rangef {
-        Rangef::new(self.ruler.min, self.lanes.max.max(self.timing.max))
+        Rangef::new(self.ruler.min, self.lanes.max)
     }
 }
 
@@ -264,14 +284,45 @@ pub(crate) struct Field {
 
 impl Field {
     /// The notefield filling `area` for a chart of `lanes` lanes, with the cursor at `now`.
+    #[cfg(test)]
     pub(crate) fn new(area: Rect, lanes: u16, now: ResolvedTime, zoom: Zoom, wave: bool) -> Self {
+        Self::sized(area, lanes, (now, zoom), (wave, None))
+    }
+
+    /// The notefield filling `area` for a chart of `lanes` lanes, with the cursor at `now`, and
+    /// every lane `fixed` points wide where the author chose a width.
+    pub(crate) fn sized(
+        area: Rect,
+        lanes: u16,
+        (now, zoom): (ResolvedTime, Zoom),
+        (wave, fixed): (bool, Option<f32>),
+    ) -> Self {
         let rows = Rangef::new(area.top() + HEADER_H, area.bottom());
         Self {
-            columns: Columns::laid_out(area.x_range(), lanes, wave),
+            columns: Columns::laid_out_at(area.x_range(), lanes, wave, fixed),
             rows,
             view: View::new(rows.min + rows.span() * NOW_AT, now, zoom),
             lanes,
         }
+    }
+
+    /// The lane whose key's trailing edge `pos` is on, in the row above the chart, which drags
+    /// to set every lane's width.
+    pub(crate) fn lane_edge_at(&self, pos: Pos2) -> Option<LaneIndex> {
+        let head = Rangef::new(self.rows.min - HEADER_H, self.rows.min);
+        if !head.contains(pos.y) {
+            return None;
+        }
+        (0..self.lanes).map(LaneIndex::new).find(|lane| {
+            let edge = self.columns.span(*lane, LaneCount::ONE).max;
+            (pos.x - edge).abs() <= EDGE_GRAB
+        })
+    }
+
+    /// The middle of the row the lanes' keys sit in, above the chart.
+    #[cfg(test)]
+    pub(crate) fn head_y(&self) -> f32 {
+        self.rows.min - HEADER_H / 2.0
     }
 
     /// The lane under `x`, if the chart has one there.
@@ -330,11 +381,13 @@ pub(crate) fn show(
         direction,
         strip,
         colour_notes_by_layer,
+        lane_width,
     }: Shown<'_>,
     State {
         scrolled,
         gesture,
         order: object_order,
+        lane_w: drawn_lane_w,
     }: &mut State,
     actions: &mut Vec<Action>,
 ) -> Option<(f64, f64)> {
@@ -343,25 +396,35 @@ pub(crate) fn show(
         return None;
     };
     let lanes = chart.lanes.map_or(0, u16::from);
-    let across = ui.available_rect_before_wrap().x_range();
-    let indent = match direction {
-        Direction::Up | Direction::Down => {
-            Columns::laid_out(across, lanes, strip.is_some()).ruler.min
-        }
-        Direction::Left | Direction::Right => across.min,
-    };
     let planar = chart
         .objects
         .iter()
         .filter(|object| matches!(object.position, Position::Plane { .. }))
         .count();
     ui.horizontal(|ui| {
-        ui.add_space((indent - ui.cursor().left()).max(0.0));
-        ui.strong(chart.name.as_str());
-        ui.weak(
-            chart
-                .lanes
-                .map_or_else(|| "no lanes".to_owned(), |count| format!("{count} lanes")),
+        ui.set_min_height(36.0);
+        ui.add_space(8.0);
+        // The chart being edited owns the coral, from this mark to the rule over its lanes.
+        let (mark, _) = ui.allocate_exact_size(egui::Vec2::splat(10.0), Sense::hover());
+        ui.painter().rect_filled(mark, 2.0, style::ACCENT);
+        ui.add_space(2.0);
+        ui.label(
+            egui::RichText::new(chart.name.as_str())
+                .size(20.0)
+                .family(style::titles(ui))
+                .color(style::TEXT),
+        );
+        let lane_words = chart
+            .lanes
+            .map_or_else(|| "no lanes".to_owned(), |count| format!("{count} lanes"));
+        let about = song.plugin().map_or_else(
+            || lane_words.clone(),
+            |game| format!("{} \u{b7} {lane_words}", game.name()),
+        );
+        ui.label(
+            egui::RichText::new(about)
+                .size(12.0)
+                .color(style::WEAK_TEXT),
         );
         if planar > 0 {
             let ruleset = &song.document().document().ruleset.id;
@@ -417,24 +480,22 @@ pub(crate) fn show(
     let painter = Canvas::new(ui.painter_at(response.rect), flip);
     let area = flip.field();
     let timing = song.timing();
-    let field = Field::new(
+    let field = Field::sized(
         area,
         lanes,
-        timing.time_at(song.cursor()),
-        zoom,
-        strip.is_some(),
+        (timing.time_at(song.cursor()), zoom),
+        (strip.is_some(), lane_width),
     );
+    *drawn_lane_w = field.columns.lane_w;
     let (columns, rows, view) = (&field.columns, field.rows, field.view);
     // ponytail: every visible item still resolves its time from tick 0, which is slow once a
     // timing map holds thousands of events; walk the map once per frame when that shows.
     let first = timing.latest_tick_by(view.seconds_at(rows.min - MARGIN));
     let last = timing.latest_tick_by(view.seconds_at(rows.max + MARGIN));
-    let own_timing = chart.timing.is_some();
     header(
         &painter,
         columns,
         lanes,
-        own_timing,
         Rangef::new(area.top(), rows.min),
         ui.visuals(),
     );
@@ -450,13 +511,23 @@ pub(crate) fn show(
         }
     }
     grid(&clipped, columns, song, view, rows);
-    markers(&clipped, columns, song, view, rows, (first, last));
-    events(&clipped, columns, song, view, rows, (first, last));
+    let tags = markers(&clipped, columns, song, view, rows, (first, last));
+    events(&clipped, columns, song, (view, rows), (first, last), tags);
     let band = Rect::from_x_y_ranges(columns.timeline(), view.now_y - 12.0..=view.now_y + 12.0);
     clipped.rect_filled(band, 0.0, style::NOW_BAND);
     // ponytail: cached by viewport ticks, so smooth scrolling still invalidates each tick range;
     // move to a wider time bucket if profiling says this remains hot.
-    for &index in object_order.indices(song, (first, last)) {
+    let shown = object_order.indices(song, (first, last)).to_vec();
+    // Two or more notes chosen stay boxed, as the marquee that chose them drew them.
+    let several = song.selection().nth(1).is_some();
+    if let Some(chosen) =
+        selection_box(song, &chart.objects, &shown, (columns, timing, view)).filter(|_| several)
+    {
+        let chosen = chosen.expand2(vec2(4.0, 2.0));
+        clipped.rect_filled(chosen, 2.0, style::MARQUEE_FILL);
+        clipped.dashed_rect(chosen, Stroke::new(1.0, style::FOCUS));
+    }
+    for &index in &shown {
         let Some(object) = chart.objects.get(index) else {
             continue;
         };
@@ -537,44 +608,21 @@ pub(crate) fn show(
             ghost(&clipped, (columns, timing, view), object, by, (first, last));
         }
     }
-    let (hovered, modifiers) = ui.input(|input| {
-        let hovered = input.pointer.hover_pos().map(|at| flip.back(at));
-        (hovered, input.modifiers)
-    });
-    if matches!(
-        gesture.as_ref(),
-        Some(Gesture::MoveNotes { .. } | Gesture::Pan { .. })
-    ) {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-    } else if gesture.is_none()
-        && response.hovered()
-        && hovered
-            .is_some_and(|at| grab(song, &field, at, (first, last), modifiers, line).is_some())
-    {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-    }
-    if gesture.is_some()
-        || hovered.is_some_and(|at| response.hovered() && handle_at(song, &field, at).is_some())
-    {
-        let horizontal = matches!(direction, Direction::Left | Direction::Right);
-        let icon = if horizontal {
-            egui::CursorIcon::ResizeHorizontal
-        } else {
-            egui::CursorIcon::ResizeVertical
-        };
-        if !matches!(
-            gesture.as_ref(),
-            Some(
-                Gesture::Marquee { .. }
-                    | Gesture::Hold { .. }
-                    | Gesture::MoveNotes { .. }
-                    | Gesture::Pan { .. }
-            )
-        ) {
-            ui.ctx().set_cursor_icon(icon);
-        }
-    }
+    pointer_icon(
+        ui,
+        &response,
+        (song, &field, gesture.as_ref()),
+        (flip, direction),
+        (first, last),
+    );
     now_line(&clipped, columns, view.now_y);
+    let upright = matches!(direction, Direction::Up | Direction::Down);
+    cursor_plate(
+        &painter.clipped(area),
+        columns,
+        song,
+        (view.now_y, area.right(), upright),
+    );
     let (top, bottom) = (view.seconds_at(rows.min), view.seconds_at(rows.max));
     let (earlier, later) = if top <= bottom {
         (top, bottom)
@@ -597,6 +645,24 @@ pub(crate) struct State {
     gesture: Option<Gesture>,
     /// Cached visible-object paint order.
     order: ObjectOrder,
+    /// How wide each lane drew last, which the lane width steps start from.
+    lane_w: f32,
+}
+
+/// The lane width nearest `points`, within the widths a lane can be given.
+pub(crate) fn lane_width_near(points: f32) -> LaneWidth {
+    let whole = (LaneWidth::MIN..=LaneWidth::MAX)
+        .rev()
+        .find(|width| u16::try_from(*width).is_ok_and(|width| f32::from(width) <= points + 0.5))
+        .unwrap_or(LaneWidth::MIN);
+    LaneWidth::from(whole)
+}
+
+impl State {
+    /// How wide each lane drew last, in points.
+    pub(crate) const fn lane_width(&self) -> f32 {
+        self.lane_w
+    }
 }
 
 /// How the notefield is shown: how close, which way it runs, and the waveform of the song's
@@ -611,6 +677,72 @@ pub(crate) struct Shown<'a> {
     pub strip: Option<Strip<'a>>,
     /// Tint whole notes by layer instead of marking their leading edge.
     pub colour_notes_by_layer: bool,
+    /// The width the author gave every lane, or `None` for lanes that fill the canvas.
+    pub lane_width: Option<f32>,
+}
+
+/// The pointer's shape over the notefield: a hand over notes it can move and while moving them,
+/// a resize across the lanes on a lane key's edge, and along the time axis on a handle.
+fn pointer_icon(
+    ui: &Ui,
+    response: &egui::Response,
+    (song, field, gesture): (&Song, &Field, Option<&Gesture>),
+    (flip, direction): (Flip, Direction),
+    (first, last): (Tick, Tick),
+) {
+    let (hovered, modifiers) = ui.input(|input| {
+        let hovered = input.pointer.hover_pos().map(|at| flip.back(at));
+        (hovered, input.modifiers)
+    });
+    if matches!(
+        gesture,
+        Some(Gesture::MoveNotes { .. } | Gesture::Pan { .. })
+    ) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else if gesture.is_none()
+        && response.hovered()
+        && hovered.is_some_and(|at| {
+            grab(song, field, at, (first, last), modifiers, |at| {
+                snap_line(song, field.view, at)
+            })
+            .is_some()
+        })
+    {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    let horizontal = matches!(direction, Direction::Left | Direction::Right);
+    // Lanes run across the time axis, so their edges resize the other way to the handles on it.
+    if matches!(gesture, Some(Gesture::LaneWidth { .. }))
+        || (gesture.is_none()
+            && response.hovered()
+            && hovered.is_some_and(|at| field.lane_edge_at(at).is_some()))
+    {
+        ui.ctx().set_cursor_icon(if horizontal {
+            egui::CursorIcon::ResizeVertical
+        } else {
+            egui::CursorIcon::ResizeHorizontal
+        });
+    } else if gesture.is_some()
+        || hovered.is_some_and(|at| response.hovered() && handle_at(song, field, at).is_some())
+    {
+        let icon = if horizontal {
+            egui::CursorIcon::ResizeHorizontal
+        } else {
+            egui::CursorIcon::ResizeVertical
+        };
+        if !matches!(
+            gesture,
+            Some(
+                Gesture::Marquee { .. }
+                    | Gesture::Hold { .. }
+                    | Gesture::MoveNotes { .. }
+                    | Gesture::Pan { .. }
+                    | Gesture::LaneWidth { .. }
+            )
+        ) {
+            ui.ctx().set_cursor_icon(icon);
+        }
+    }
 }
 
 /// What the audio strip beside the lanes draws.

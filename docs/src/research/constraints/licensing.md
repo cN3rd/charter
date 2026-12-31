@@ -28,7 +28,7 @@ preserve the recipient's choice of either licence (see [Contributing](../../cont
 Project policy keeps copyleft dependencies whose terms would bind the distributed application
 beyond that choice out of the shipped link path.
 
-Bundled assets (Inter font under SIL OFL 1.1, Phosphor icons under MIT, and independently
+Bundled assets (Figtree and JetBrains Mono fonts under SIL OFL 1.1, Phosphor icons under MIT, and independently
 synthesised metronome and hit sounds under CC0-1.0) keep their own terms and ship with their
 licence notices in release packages; see [Packaging](../../packaging.md).
 

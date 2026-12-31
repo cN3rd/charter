@@ -111,7 +111,8 @@ dist:
 
     cp LICENSE-MIT LICENSE-APACHE "$folder/"
     while read -r from to; do cp "$from" "$folder/licenses/$to"; done <<'END'
-    crates/charter-style/assets/fonts/Inter-LICENSE.txt         Inter-OFL.txt
+    crates/charter-style/assets/fonts/Figtree-LICENSE.txt       Figtree-OFL.txt
+    crates/charter-style/assets/fonts/JetBrainsMono-LICENSE.txt JetBrainsMono-OFL.txt
     crates/charter-audio/assets/clicks/LICENSE-AUDIO            metronome-sounds-LICENSE.txt
     crates/charter-audio/assets/clicks/CC0-1.0.txt              metronome-sounds-CC0-1.0.txt
     crates/charter-audio/assets/clicks/PROVENANCE.md            metronome-sounds-PROVENANCE.md
