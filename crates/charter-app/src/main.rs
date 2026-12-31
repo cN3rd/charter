@@ -784,6 +784,24 @@ mod tests {
     }
 
     #[test]
+    fn the_host_reads_a_recent_song_for_the_songs_page_or_says_why_it_cannot() {
+        let mut host = host(Memory::with(&[("/s/song.json", SONG)]));
+        host.answer(Request::LookAtSong {
+            path: PathBuf::from("/s/song.json"),
+        });
+        host.answer(Request::LookAtSong {
+            path: PathBuf::from("/usb/gone.json"),
+        });
+        assert!(matches!(
+            host.answers.as_slice(),
+            [
+                Answer::Looked { path, bytes: Ok(bytes) },
+                Answer::Looked { bytes: Err(_), .. },
+            ] if path == Path::new("/s/song.json") && bytes == SONG
+        ));
+    }
+
+    #[test]
     fn a_recent_song_opens_through_the_host_and_one_gone_leaves_the_list() {
         let mut host = host(Memory::with(&[("/s/song.json", SONG)]));
         host.answer(Request::OpenPath {

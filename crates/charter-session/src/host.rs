@@ -21,6 +21,11 @@ pub enum Request {
         /// Identity of this paste request.
         ticket: Ticket,
     },
+    /// Read the recent song at `path` for the songs page, answering [`Answer::Looked`].
+    LookAtSong {
+        /// Recent song to read.
+        path: PathBuf,
+    },
     /// Write `bytes`, the song as it stands, to `path`.
     Write {
         /// Destination file of the open song.
@@ -253,6 +258,13 @@ pub enum Answer {
         path: PathBuf,
         /// The song as it was stored.
         bytes: Vec<u8>,
+    },
+    /// The recent song at `path` was read for the songs page, or why it could not be.
+    Looked {
+        /// Recent song that was read.
+        path: PathBuf,
+        /// What the file holds, or why it could not be read.
+        bytes: Result<Vec<u8>, String>,
     },
     /// No song was named to open at startup, so the demo song stands in.
     OpenedDemo,

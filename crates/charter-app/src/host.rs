@@ -677,6 +677,10 @@ impl<D: Disk> Service<D> {
                 });
             }
             Request::OpenPath { path } => self.read(&path, answers),
+            Request::LookAtSong { path } => {
+                let bytes = self.disk.read(&path).map_err(|error| error.to_string());
+                answers.push(Answer::Looked { path, bytes });
+            }
             Request::DropAutosave => {
                 if let Err(why) = self.recovery.drop(&self.disk) {
                     answers.push(Answer::Failed { why });

@@ -77,6 +77,7 @@ mod edit;
 mod files;
 mod formats;
 mod playback;
+pub(crate) mod recent;
 mod timing;
 
 /// One question from an activity, ordered by the session before the view handles keys.
@@ -345,6 +346,8 @@ pub struct Session {
     timing_grid: Option<charter_document::NoteValue>,
     /// Whether files dropped on the window never arrive, so messages offer choosing instead.
     no_drops: bool,
+    /// What the songs page shows of each recent song.
+    recent_looks: recent::RecentLooks,
 }
 
 impl Session {
@@ -426,6 +429,8 @@ impl Session {
             }
             Action::SetVolumes(volumes) => self.settings.volumes = volumes,
             Action::SetLaneWidth(width) => self.settings.lane_width = width,
+            Action::LookAtRecent => self.look_at_recent(),
+            Action::RetryRecent(path) => self.retry_recent(&path),
             Action::ZoomBy(_)
             | Action::Settings
             | Action::Calibrate
@@ -798,6 +803,7 @@ impl Session {
                 return Some(self.answer_tracker_install(tracker, result));
             }
             Answer::Opened { path, bytes } => self.open_bytes(&path, &bytes),
+            Answer::Looked { path, bytes } => self.looked(path, bytes),
             Answer::OpenedDemo => self.open_demo(),
             Answer::UsedAudio { file } => self.use_audio(&file),
             Answer::TagsRead {

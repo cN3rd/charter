@@ -336,6 +336,7 @@ impl Player {
             | Request::SaveAs { .. }
             | Request::Open
             | Request::OpenPath { .. }
+            | Request::LookAtSong { .. }
             | Request::ChooseSnapshotFolder
             | Request::ChooseFfmpeg
             | Request::DropAutosave

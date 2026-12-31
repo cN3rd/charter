@@ -29,6 +29,7 @@ pub use files::{
 };
 pub use host::{Answer, AudioJob, InstallJob, Request, Ticket, TimingJob};
 pub use playback::{EmbeddedArtwork, Playback, Sounds};
+pub use session::recent::{RecentLook, RecentSong};
 pub use session::{Clipboard, Clipped, Opened, Outcome, Question, RecoveryPlan, Session};
 pub use settings::{
     AlternateRate, AutosaveSeconds, BoundedU32, InterfaceScale, LaneWidth, LatencyMs, Settings,

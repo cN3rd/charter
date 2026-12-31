@@ -281,6 +281,10 @@ pub enum Action {
     SetRate(f64),
     /// Apply the user's playback volume settings.
     SetVolumes(charter_audio::Volumes),
+    /// Asks the host for what the songs page shows of each recent song not yet read.
+    LookAtRecent,
+    /// Reads the recent song at this path again, after it could not be read.
+    RetryRecent(PathBuf),
     /// Draws every note lane this wide, or as wide as the canvas allows for `None`.
     SetLaneWidth(Option<crate::LaneWidth>),
     /// Gives the timing point on the tick this tempo.
