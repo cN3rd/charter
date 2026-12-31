@@ -167,6 +167,9 @@ definition_in_module_root = "allow"
 # Wants `assert_eq!(x, [] as [T; 0])` for `assert!(x.is_empty())`, new in Rust 1.99: the cast
 # trips `as_conversions`, and a failing test names the line either way.
 assert_is_empty = "allow"
+# Wants a reason in every `#[must_use]`, new in Rust 1.101: the codebase writes them bare, 382 at
+# the time, where the function's name and docs already say what dropping the value loses.
+must_use_without_reason = "allow"
 # LTO in the dist profile inlines across crates already; `#[inline]` everywhere is noise.
 missing_inline_in_public_items = "allow"
 # Checked and left as the house style: short closure names, inline paths, `'a`, `pub(crate)`
