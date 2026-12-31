@@ -341,11 +341,31 @@ pub fn mix(track: &Track, clicks: &[(f64, Tone)], volumes: Volumes) -> Track {
 #[derive(Clone, Debug, Default)]
 pub struct Clicks {
     /// Each kind of tone once, rendered.
-    sounds: Vec<(Tone, Vec<[f32; 2]>)>,
+    sounds: Vec<Rendered>,
     /// Each tone's first frame in what is heard, which sound it is, and its gain, by start.
-    placed: Vec<(usize, usize, f32)>,
+    placed: Vec<Placement>,
     /// Frames in the longest sound.
     longest: usize,
+}
+
+/// One tone rendered once and reused at every matching placement.
+#[derive(Clone, Debug)]
+struct Rendered {
+    /// The tone represented by this cache entry.
+    tone: Tone,
+    /// Stereo frames of the rendered tone.
+    frames: Vec<[f32; 2]>,
+}
+
+/// One tone scheduled in the output stream.
+#[derive(Clone, Copy, Debug)]
+struct Placement {
+    /// First output frame containing the tone.
+    start: usize,
+    /// Index of the tone in the rendered-sound cache.
+    sound: usize,
+    /// Group gain applied to the tone.
+    gain: f32,
 }
 
 impl Clicks {
@@ -354,29 +374,33 @@ impl Clicks {
     /// the start or at a time that is not a number are left out.
     #[must_use]
     pub fn new(clicks: &[(f64, Tone)], volumes: Volumes, rate: u32, speed: f64) -> Self {
-        let mut sounds: Vec<(Tone, Vec<[f32; 2]>)> = Vec::new();
+        let mut sounds: Vec<Rendered> = Vec::new();
         let mut placed = Vec::with_capacity(clicks.len());
         for &(at, tone) in clicks {
             let start = at / speed * f64::from(rate);
             if !start.is_finite() || start < 0.0 {
                 continue;
             }
-            let index = if let Some(index) = sounds.iter().position(|(kind, _)| *kind == tone) {
-                index
-            } else {
-                sounds.push((tone, render(tone, rate)));
-                sounds.len().saturating_sub(1)
-            };
-            placed.push((
-                cast::f64_usize(start.round()),
-                index,
-                volumes.of(tone).amplitude(),
-            ));
+            let index =
+                if let Some(index) = sounds.iter().position(|rendered| rendered.tone == tone) {
+                    index
+                } else {
+                    sounds.push(Rendered {
+                        tone,
+                        frames: render(tone, rate),
+                    });
+                    sounds.len().saturating_sub(1)
+                };
+            placed.push(Placement {
+                start: cast::f64_usize(start.round()),
+                sound: index,
+                gain: volumes.of(tone).amplitude(),
+            });
         }
-        placed.sort_by_key(|&(start, _, _)| start);
+        placed.sort_by_key(|placement| placement.start);
         let longest = sounds
             .iter()
-            .map(|(_, sound)| sound.len())
+            .map(|rendered| rendered.frames.len())
             .max()
             .unwrap_or(0);
         Self {
@@ -397,20 +421,22 @@ impl Clicks {
         let end = first.saturating_add(frames.len());
         let from = self
             .placed
-            .partition_point(|&(start, _, _)| start.saturating_add(self.longest) <= first);
-        let until = self.placed.partition_point(|&(start, _, _)| start < end);
-        for &(start, index, gain) in self.placed.get(from..until).unwrap_or_default() {
-            let Some((_, sound)) = self.sounds.get(index) else {
+            .partition_point(|placement| placement.start.saturating_add(self.longest) <= first);
+        let until = self
+            .placed
+            .partition_point(|placement| placement.start < end);
+        for placement in self.placed.get(from..until).unwrap_or_default() {
+            let Some(rendered) = self.sounds.get(placement.sound) else {
                 continue;
             };
-            let skip = first.saturating_sub(start);
-            let into = start.saturating_sub(first);
+            let skip = first.saturating_sub(placement.start);
+            let into = placement.start.saturating_sub(first);
             let Some(under) = frames.get_mut(into..) else {
                 continue;
             };
-            for (frame, added) in under.iter_mut().zip(sound.iter().skip(skip)) {
+            for (frame, added) in under.iter_mut().zip(rendered.frames.iter().skip(skip)) {
                 for (sample, add) in frame.iter_mut().zip(added) {
-                    *sample = (*sample + add * gain).clamp(-1.0, 1.0);
+                    *sample = (*sample + add * placement.gain).clamp(-1.0, 1.0);
                 }
             }
         }
