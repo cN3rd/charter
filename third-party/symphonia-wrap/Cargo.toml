@@ -10,3 +10,6 @@ crate-type = ["dylib", "rlib"]
 
 [dependencies]
 symphonia.workspace = true
+
+[lints]
+workspace = true
